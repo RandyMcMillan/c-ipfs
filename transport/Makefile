@@ -20,8 +20,11 @@ BORINGSSL_BUILD_DIR = ../boringssl/build-c-ipfs
 BORINGSSL_LIB = $(BORINGSSL_BUILD_DIR)/libssl.a $(BORINGSSL_BUILD_DIR)/libcrypto.a
 BORINGSSL_INC = -I../boringssl/include
 
-ifneq ($(wildcard $(LSQUIC_LIB)),)
-HAS_LSQUIC = 1
+# HAS_LSQUIC is opt-in via the environment (e.g. `HAS_LSQUIC=true make all`),
+# matching core/crypto/main/test. Auto-detecting the archive here breaks the
+# default OpenSSL link: quic_transport.o would reference lsquic symbols while
+# main links without the lsquic/BoringSSL archives.
+ifdef HAS_LSQUIC
 CFLAGS += -DHAS_LSQUIC $(LSQUIC_INC) $(BORINGSSL_INC)
 LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz
 endif
