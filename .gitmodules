@@ -1,6 +1,7 @@
 [submodule "c-libp2p"]
 	path = c-libp2p
 	url = git@github.com:RandyMcMillan/c-libp2p.git
+    branch = master
 [submodule "lmdb"]
 	path = lmdb
 	url = git@github.com:RandyMcMillan/lmdb.git
@@ -17,7 +18,9 @@
 	url = git@github.com:RandyMcMillan/libwebsockets.git
 [submodule "boringssl"]
 	path = boringssl
-	url = git@github.com:RandyMcMillan/boringssl.git
+    url = git@github.com:RandyMcMillan/boringssl.git
+    branch = main
+    ignore = dirty
 [submodule "c-libnostr"]
 	path = c-libnostr
 	url = git@github.com:RandyMcMillan/c-libnostr.git
