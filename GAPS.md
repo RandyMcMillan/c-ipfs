@@ -152,4 +152,6 @@ Generated: 2026-09-04
   integration pending)
 - [ ] **NIP-65** — Relay list metadata (c-libnostr supports it, not wired)
 - [ ] **IPNS over PubSub** — `pubsub/ipns_pubsub.o` exists but needs DHT
-  fallback and Kubo interop verification.
+  fallback and Kubo interop verification. `test/scripts/test_kubo_ipns_pubsub.sh`
+  skips its IPNS/PubSub checks until c-ipfs implements the `key` and `pubsub`
+  CLI commands; set `REQUIRE_IPNS_PUBSUB=true` to make missing support fail.
