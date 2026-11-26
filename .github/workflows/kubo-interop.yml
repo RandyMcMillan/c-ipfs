@@ -35,6 +35,11 @@ on:
         type: string
         required: false
         default: ''
+      cache_key:
+        description: Exact shared cache key produced by the Cache Factory to wait for
+        type: string
+        required: false
+        default: ''
   workflow_call:
     inputs:
       interop_mode:

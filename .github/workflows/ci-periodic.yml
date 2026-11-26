@@ -34,6 +34,12 @@ jobs:
           echo "ubuntu=Linux-shared-cache-${{ github.sha }}" >> "$GITHUB_OUTPUT"
           echo "macos=macOS-shared-cache-${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
+      - name: Checkout local actions
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
       - uses: ./.github/actions/trigger-workflow
         with:
           workflow: cache-factory.yml
@@ -44,6 +50,12 @@ jobs:
     needs: cache-factory
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout local actions
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
       - uses: ./.github/actions/trigger-workflow
         with:
           workflow: ci.yml
@@ -56,6 +68,12 @@ jobs:
     needs: cache-factory
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout local actions
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+
       - uses: ./.github/actions/trigger-workflow
         with:
           workflow: kubo-interop.yml
