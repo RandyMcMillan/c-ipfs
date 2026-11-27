@@ -1,6 +1,7 @@
 # c-ipfs Protocol Implementation Gaps
 
-Generated: 2026-09-04
+Generated: 2026-09-04  
+Revised: 2026-11-27 (items re-derived from source; see PROTOCOL_COMPLIANCE_REPORT.md "Revision notes" for the full code-based re-assessment)
 
 ## Critical Blockers (Fixed)
 - [x] **v2/legacy libp2p symbol collision** — `libp2p_peerstore_new` et al. from
@@ -26,32 +27,44 @@ Generated: 2026-09-04
   name in addition to architecture.
 
 ## P2P Transport Stack
-- [~] **QUIC transport** — `transport/quic_transport.c` compiles and links.
-  lsquic engine stub is present; needs end-to-end handshake verification.
-- [~] **WebSocket transport** — `transport/ws_transport.c` compiles and links.
-  libwebsockets integration is stubbed; needs event loop wiring.
+- [~] **QUIC transport** — lsquic dial (`c-libp2p/v2/src/net/quic_dial.c`) and
+  listen (`c-libp2p/v2/src/net/quic_listen.c`) are wired into the daemon behind
+  `HAS_LSQUIC`; the listener thread starts per configured `/quic-v1` swarm
+  address (`core/null.c:156-224`). Remaining: end-to-end interop verification
+  against Kubo, then inbound dispatch of non-Identify protocols (P0 #5 in
+  PROTOCOL_GAPS.md).
+- [~] **WebSocket transport** — dial side implemented (`ws_dial`,
+  `transport/ws_transport.c`) and used as a swarm-connect fallback
+  (`core/http_request.c:498`). The daemon never starts `ws_listen`
+  (`transport/ws_transport.c:127` has no caller in the daemon path).
 - [~] **Transport registry dial dispatch** — `transport/registry.c`,
   `transport/dnsaddr_resolver.c`, and `transport/swarm_dialer_v2_bridge.c`
   compile and link. The registry iterates transports, but bitswap engine
   still uses the legacy TCP-only path for the actual block exchange.
-- [~] **Swarm dialer protocol upgrade** — Outbound dialer runs TCP →
-  multistream → `/noise` → Noise handshake → multistream over noise → yamux.
-  Full end-to-end `swarm connect` verify against Kubo blocked by
-  `libp2p_stream_get_latest_stream` bridge stream bug.
+- [x] **Swarm dialer protocol upgrade** — outbound dialer runs TCP →
+  multistream → `/noise` → Noise handshake → multistream over noise → yamux,
+  and `swarm connect` against Kubo exits 0 (bridge stream bug resolved; see
+  PROTOCOL_GAPS.md P0 #1/#2).
 
 ## libp2p Security & Multiplexing
-- [~] **Noise handshake completion** — Outbound v2 Noise XX handshake with
-  libp2p identity payload works against Kubo v0.43.0. Inbound listener still
-  uses legacy SECIO. `swarm connect` is blocked by a bridge stream bug in
-  `libp2p_stream_get_latest_stream` (see PROTOCOL_GAPS.md P0 #2).
-- [x] **SECIO deprecation** — `security/secio_noise_fallback.c` implements
-  Noise-first with SECIO fallback. Legacy SECIO code remains for old peers.
+- [x] **Noise handshake completion** — v2 Noise XX works inbound and outbound;
+  the daemon accept loop runs multistream → `/noise` → Noise → yamux
+  (`core/null.c:288` → `core/v2_listen.c`). Bridge stream bug resolved
+  (PROTOCOL_GAPS.md P0 #2).
+- [~] **SECIO deprecation** — `security/secio_noise_fallback.c` implements
+  Noise-first with SECIO fallback, but the SECIO handler is still registered
+  in the v1 protocol-handler vector (`core/ipfs_node.c:46`) and the dialer
+  skips it (`c-libp2p/conn/dialer.c:284`). SECIO is unreachable from modern
+  peers; the registration is dead weight to remove.
 - [~] **Yamux integration** — `transport/v2_stream_wrapper.c` and
   `transport/swarm_dialer_v2_bridge.c` wrap v2 yamux into the legacy stream
-  lifecycle. Basic DATA frames work; WINDOW_UPDATE, PING, GO_AWAY ignored.
-- [~] **Identify protocol v2** — `c-libp2p/v2/src/identify/identify_v2.c`
-  encodes all six Identify fields. Linked into main binary. Not yet wired into
-  the live daemon inbound path.
+  lifecycle. WINDOW_UPDATE+SYN on stream open and FIN are implemented
+  (`c-libp2p/yamux/yamux.c:437-446,717`); PING and GO_AWAY remain ignored.
+- [x] **Identify protocol v2** — wired into the live daemon inbound path
+  (TCP and QUIC listeners, `core/v2_listen.c`) and sends fields 1, 2, 5, 6.
+  Remaining: field 3 (protocols) and field 4 (observedAddr) are never
+  populated, and `/ipfs/id/push/1.0.0` is unimplemented
+  (PROTOCOL_GAPS.md P1 #14).
 
 ## Nostr / Hybrid Protocol
 - [x] **c-libnostr symbol collision resolution** — All internal `nostr/*.o`
@@ -66,6 +79,31 @@ Generated: 2026-09-04
 - [~] **Hybrid content routing** — `routing/nostr_hybrid_routing.c` implements
   CID announce/resolve over Nostr kind-30023 events. Needs live relay test.
 
+## Runtime Wiring & Reachability (added 2026-11-27 re-assessment)
+- [ ] **Inbound protocol dispatch (P0)** — the v2 listener serves
+  `/ipfs/id/1.0.0` only (`core/v2_listen.c:112-118`); the v1 vector holding
+  the kad/bitswap inbound handlers is orphaned (the daemon accept loop's v1
+  path is commented out, `core/null.c:290-299`). The node cannot serve blocks
+  or answer DHT queries. PROTOCOL_GAPS.md P0 #5.
+- [ ] **Ping protocol** — no `/ipfs/ping/1.0.0`; `ipfs ping` uses DHT PING
+  (`routing/online.c:470-504`), which Kubo DHT-client peers do not answer.
+  PROTOCOL_GAPS.md P1 #12.
+- [ ] **NAT traversal** — no relay v2 (`/libp2p/circuit/relay/0.2.0`),
+  AutoNAT handler, or DCUtR hole punching; only config flags and encoders
+  exist. AutoNAT DialResponse length field is a single byte
+  (`c-libp2p/autonat/autonat.c:51-62`). PROTOCOL_GAPS.md P1 #13.
+- [ ] **Gossipsub wire format** — GRAFT/PRUNE encoded at ControlMessage
+  fields 4/5 instead of 3/4 (`pubsub/gossipsub.c:70,101`); topic string
+  `/meshsub/1.0.0` vs Kubo `/meshsub/1.1.0`; no protocol handler registered.
+  PROTOCOL_GAPS.md P2 #17.
+- [ ] **DHT behavior** — iterative lookup capped at 2 rounds
+  (`routing/online.c:122,329`); provide goes to all connected peers and
+  advertises `/ip4/127.0.0.1/...` (`routing/online.c:404-412,439-456`).
+  PROTOCOL_GAPS.md P1 #8.
+- [ ] **IPNS sequence** — records always published with sequence=1, never
+  persisted/incremented (`namesys/publisher.c:243-248`).
+  PROTOCOL_GAPS.md P1 #11.
+
 ## Repository & Versioning
 - [~] **Repo version mismatch** — `repo/fsrepo/fs_repo_version.c` targets
   version 18 and implements a migration stub. Need to verify against Kubo.
@@ -78,8 +116,9 @@ Generated: 2026-09-04
   stub DHT RPC server thread. Provide/get still return mock data; needs
   live Kademlia table integration.
 - [~] **Bootstrap peer resolution** — `transport/dnsaddr_resolver.c` resolves
-  `/dnsaddr/` domains to IPv4 multiaddrs. Needs integration into the
-  bootstrap dial sequence.
+  `/dnsaddr/` domains recursively and materializes `/dns4` records into `/ip4`
+  peers with peer IDs from bootstrap peer construction
+  (`repo/config/bootstrap_peers.c`). Remaining: end-to-end targeted tests.
 - [x] **Kubo interoperability HTTP RPC** — `core/api_kubo_rpc.c` serves
   `/api/v0/version` and `/api/v0/id` on port 5011. Wired into daemon
   lifecycle (starts in pthread, stops gracefully via poll loop).
@@ -144,10 +183,12 @@ Generated: 2026-09-04
   A unified build system (e.g., top-level CMake or Meson) would eliminate
   ordering bugs like the yamux_stub omission.
 
-## Specifications Not Yet Implemented
-- [ ] **libp2p spec: QUIC-v1** — RFC 9000 + libp2p-TLS 1.3
-- [ ] **libp2p spec: WebSocket** — RFC 6455 with multistream security
-- [ ] **libp2p spec: Noise XX** — Noise Framework with static key extension
+## Specifications Implementation Status
+- [~] **libp2p spec: QUIC-v1** — RFC 9000 + libp2p-TLS 1.3 implemented behind
+  `HAS_LSQUIC` (dial + listen); needs Kubo interop verification.
+- [~] **libp2p spec: WebSocket** — RFC 6455 dial implemented; no listener.
+- [x] **libp2p spec: Noise XX** — Noise Framework with static key extension
+  works inbound and outbound against Kubo.
 - [ ] **NIP-34** — Git stuff over Nostr (partial: CLI flags done, relay
   integration pending)
 - [ ] **NIP-65** — Relay list metadata (c-libnostr supports it, not wired)
