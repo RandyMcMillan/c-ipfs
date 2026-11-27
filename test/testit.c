@@ -224,6 +224,7 @@ int build_test_collection() {
 	// verification failures on both macOS and ubuntu-latest). Keep them disabled
 	// from the default suite until the root cause is fixed.
 	add_test("test_namesys_publisher_publish", test_namesys_publisher_publish, 0);
+	add_test("test_namesys_publisher_sequence_increments", test_namesys_publisher_sequence_increments, 1);
 	add_test("test_namesys_resolver_resolve", test_namesys_resolver_resolve, 0);
 	add_test("test_ipns_signed_record_roundtrip", test_ipns_signed_record_roundtrip, 0);
 	add_test("test_namesys_resolver_v1_rsa_roundtrip", test_namesys_resolver_v1_rsa_roundtrip, 0);

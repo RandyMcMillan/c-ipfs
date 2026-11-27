@@ -50,6 +50,66 @@ int test_namesys_publisher_publish() {
 	return retVal;
 }
 
+int test_namesys_publisher_sequence_increments() {
+	int retVal = 0;
+	struct IpfsNode* local_node = NULL;
+	char* hash_text = "/ipfs/QmZtAEqmnXMZkwVPKdyMGxUoo35cQMzNhmq6CN3DvgRwAD";
+	char* repo_path = "./tmp/ipfs_seq";
+	char* peer_id = NULL;
+	struct Cid* cid = NULL;
+	struct DatastoreRecord* record = NULL;
+	struct ipns_entry* entry = NULL;
+
+	if (!drop_and_build_repository(repo_path, 4003, NULL, &peer_id)) {
+		libp2p_logger_error("test_publisher", "seq: unable to build repository at %s.\n", repo_path);
+		goto exit;
+	}
+	if (!ipfs_node_offline_new(repo_path, &local_node)) {
+		libp2p_logger_error("test_publisher", "seq: unable to open repository.\n");
+		goto exit;
+	}
+	// publish twice; the second record must carry sequence=2
+	if (!ipfs_namesys_publisher_publish(local_node, hash_text)) {
+		libp2p_logger_error("test_publisher", "seq: first publish failed.\n");
+		goto exit;
+	}
+	if (!ipfs_namesys_publisher_publish(local_node, hash_text)) {
+		libp2p_logger_error("test_publisher", "seq: second publish failed.\n");
+		goto exit;
+	}
+	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)local_node->identity->peer->id,
+			local_node->identity->peer->id_size, &cid)) {
+		libp2p_logger_error("test_publisher", "seq: unable to decode local peer id.\n");
+		goto exit;
+	}
+	if (!local_node->repo->config->datastore->datastore_get(cid->hash, cid->hash_length, &record,
+			local_node->repo->config->datastore)) {
+		libp2p_logger_error("test_publisher", "seq: no stored record found.\n");
+		goto exit;
+	}
+	if (!ipfs_namesys_pb_ipns_entry_decode(record->value, record->value_size, &entry)) {
+		libp2p_logger_error("test_publisher", "seq: stored record does not decode.\n");
+		goto exit;
+	}
+	if (entry->sequence == NULL || *entry->sequence != 2) {
+		libp2p_logger_error("test_publisher", "seq: expected sequence 2, got %llu.\n",
+		                    entry->sequence ? (unsigned long long)*entry->sequence : 0);
+		goto exit;
+	}
+	retVal = 1;
+	exit:
+	if (entry != NULL) {
+		ipfs_namesys_ipnsentry_reset(entry);
+		free(entry);
+	}
+	if (record != NULL)
+		libp2p_datastore_record_free(record);
+	if (cid != NULL)
+		ipfs_cid_free(cid);
+	ipfs_node_free(local_node);
+	return retVal;
+}
+
 int test_namesys_resolver_resolve() {
 	int retVal = 0;
 	struct IpfsNode* local_node = NULL;

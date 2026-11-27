@@ -6,6 +6,7 @@
 #include "libp2p/routing/dht_protocol.h"
 #include "libp2p/crypto/rsa.h"
 #include "libp2p/crypto/key.h"
+#include "libp2p/utils/logger.h"
 #include "ipfs/util/errs.h"
 #include "ipfs/util/time.h"
 #include "ipfs/namesys/pb.h"
@@ -240,12 +241,35 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 		goto exit;
 	}
 
-	// sequence = 1 (for now; should be persisted and incremented)
+	// sequence: load the last published record for this peer and increment,
+	// so successive publishes supersede (Kubo semantics).
+	uint64_t next_sequence = 1;
+	{
+		struct Cid* seq_cid = NULL;
+		if (ipfs_cid_decode_hash_from_base58((unsigned char*)local_node->identity->peer->id,
+		                                     local_node->identity->peer->id_size, &seq_cid)) {
+			struct DatastoreRecord* prior = NULL;
+			if (local_node->repo->config->datastore->datastore_get(
+					seq_cid->hash, seq_cid->hash_length, &prior,
+					local_node->repo->config->datastore)) {
+				struct ipns_entry* prior_entry = NULL;
+				if (ipfs_namesys_pb_ipns_entry_decode(prior->value, prior->value_size, &prior_entry)) {
+					if (prior_entry->sequence != NULL)
+						next_sequence = *prior_entry->sequence + 1;
+					ipfs_namesys_ipnsentry_reset(prior_entry);
+					free(prior_entry);
+				}
+				libp2p_datastore_record_free(prior);
+			}
+			ipfs_cid_free(seq_cid);
+		}
+	}
 	entry->sequence = malloc(sizeof(uint64_t));
 	if (!entry->sequence) {
 		goto exit;
 	}
-	*entry->sequence = 1;
+	*entry->sequence = next_sequence;
+	libp2p_logger_debug("name", "publish: sequence=%llu\n", (unsigned long long)next_sequence);
 
 	// Sign the entry
 	sig_data = ipns_entry_data_for_sig(entry);
