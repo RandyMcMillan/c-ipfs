@@ -121,10 +121,9 @@
 - **Complexity:** Medium
 
 ### 12. Ping Protocol (`/ipfs/ping/1.0.0`)
-- **Status update (2026-11-27):** `done` for the conformance direction — Kubo v0.43.1 pings c-ipfs and receives 3/3 pongs (avg 0.27 ms). Required the v2 yamux single-reader redesign, the noise read writer-starvation fix, and raw (unframed) payload mode in the dispatch adapter, plus `libp2p_conn_dialer_get_raw_stream` (c-libp2p `6adb29b`). Responder is registered and dispatched inbound like kad/bitswap.
-- **Remaining:** the c-ipfs *CLI* ping toward Kubo (`ipfs ping /ip4/.../p2p/<kubo>`) still fails: the v1 engine pump in the CLI process claims the raw channel and consumes the echo (root cause identified; fix = suppress the pump on raw streams or route CLI dials through the v2 bridge). Kubo-initiated ping — the interop-critical direction — is green.
-- **Files:** `core/ping.c`, `core/v2_dispatch.c`, `c-libp2p/v2/src/conn/{yamux,noise}.c`, `c-libp2p/conn/dialer.c`
-- **Complexity:** Low (remaining CLI leg)
+- **Status update (2026-11-27, v0.1.12-v0.1.22):** `done`. Both directions green against Kubo v0.43.1: Kubo pings c-ipfs (inbound v2 listener) and c-ipfs pings Kubo (CLI via the pure v2 client stack, and the daemon's cached v2 sessions serve Kubo's reuse of a swarm-connect connection, 3/3 pongs). The v1-reuse gap is closed by the cached-v2-session work: swarm connect dials v2 and keeps the session, so reused connections are v2 end to end.
+- **Files:** `core/ping.c`, `core/v2_dispatch.c`, `transport/swarm_dialer_v2_bridge.c` (cached sessions + client accept loop), `c-libp2p/v2/src/conn/{yamux,noise}.c`
+- **Complexity:** Low
 
 ### 13. NAT Traversal (Relay v2 / AutoNAT / DCUtR)
 - **Status (2026-11-27):** `scaffold`.
