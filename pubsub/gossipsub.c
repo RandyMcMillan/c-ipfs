@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdint.h>
 
-#define GOSSIPSUB_ID_v1_1 "/meshsub/1.0.0"
+#define GOSSIPSUB_ID_v1_1 "/meshsub/1.1.0"
 #define IPNS_PUBSUB_TOPIC_PREFIX "/ipns/"
 
 #define WIRE_TYPE_VARINT 0
@@ -67,7 +67,7 @@ int gossipsub_encode_graft(const gossip_graft_t *graft, uint8_t *out_buf, size_t
 
     uint8_t ctrl_buf[300];
     size_t ctrl_off = 0;
-    ctrl_off += encode_tag(4, WIRE_TYPE_LENGTH_DELIMITED, ctrl_buf + ctrl_off);
+    ctrl_off += encode_tag(3, WIRE_TYPE_LENGTH_DELIMITED, ctrl_buf + ctrl_off);
     ctrl_off += encode_varint(inner_off, ctrl_buf + ctrl_off);
     memcpy(ctrl_buf + ctrl_off, inner_buf, inner_off);
     ctrl_off += inner_off;
@@ -98,7 +98,7 @@ int gossipsub_encode_prune(const gossip_prune_t *prune, uint8_t *out_buf, size_t
 
     uint8_t ctrl_buf[300];
     size_t ctrl_off = 0;
-    ctrl_off += encode_tag(5, WIRE_TYPE_LENGTH_DELIMITED, ctrl_buf + ctrl_off);
+    ctrl_off += encode_tag(4, WIRE_TYPE_LENGTH_DELIMITED, ctrl_buf + ctrl_off);
     ctrl_off += encode_varint(inner_off, ctrl_buf + ctrl_off);
     memcpy(ctrl_buf + ctrl_off, inner_buf, inner_off);
     ctrl_off += inner_off;
@@ -140,7 +140,7 @@ int gossipsub_parse_control(const uint8_t *buf, size_t len, gossip_graft_t *out_
                     uint64_t msg_len;
                     offset += decode_varint(buf + offset, ctrl_end - offset, &msg_len);
 
-                    if (ctrl_field == 4 && out_graft) {
+                    if (ctrl_field == 3 && out_graft) {
                         size_t graft_end = offset + msg_len;
                         while (offset < graft_end) {
                             uint64_t gkey;
@@ -155,7 +155,7 @@ int gossipsub_parse_control(const uint8_t *buf, size_t len, gossip_graft_t *out_
                             offset += str_len;
                         }
                         return 1;
-                    } else if (ctrl_field == 5 && out_prune) {
+                    } else if (ctrl_field == 4 && out_prune) {
                         size_t prune_end = offset + msg_len;
                         while (offset < prune_end) {
                             uint64_t pkey;
