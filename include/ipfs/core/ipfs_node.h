@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pthread.h>
+#include "libp2p/net/protocol.h"
 #include "libp2p/peer/peerstore.h"
 #include "libp2p/peer/providerstore.h"
 #include "libp2p/swarm/swarm.h"
@@ -58,6 +59,9 @@ struct IpfsNode {
  * @returns true(1) on success
  */
 int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node);
+
+/** Build the /ipfs/ping/1.0.0 responder handler. */
+struct Libp2pProtocolHandler* ipfs_ping_build_protocol_handler(void);
 
 /***
  * build an offline IpfsNode

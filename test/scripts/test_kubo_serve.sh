@@ -105,6 +105,15 @@ echo "kubo resolved: $RES"
 echo "$RES" | grep -q "$CID_C" || fail "resolved name missing $CID_C: $RES"
 echo "PASS: kad PUT_VALUE/GET_VALUE round trip"
 
+echo "== Test 4: /ipfs/ping/1.0.0 both directions =="
+KP=$(IPFS_PATH="$ROOT_K" "$KUBO" ping --api=/ip4/127.0.0.1/tcp/5101 -n 2 "/ip4/127.0.0.1/tcp/4001/p2p/$C_ID" 2>&1) || fail "kubo ping c-ipfs: $KP"
+echo "$KP" | grep -qi "pong" || fail "kubo ping produced no pong: $KP"
+echo "$KP" | head -2
+CP=$(IPFS_PATH="$ROOT_C" "$CIPFS" ping "/ip4/127.0.0.1/tcp/4101/p2p/$K_ID" 2>&1) || fail "c-ipfs ping kubo: $CP"
+echo "$CP" | grep -qi "pong" || fail "c-ipfs ping produced no pong: $CP"
+echo "$CP" | grep -i pong | head -2
+echo "PASS: ping round trip"
+
 cleanup
 trap - EXIT
 echo "ALL PASS"

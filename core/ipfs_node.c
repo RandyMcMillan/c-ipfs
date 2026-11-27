@@ -50,6 +50,8 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 		libp2p_utils_vector_add(retVal, libp2p_routing_dht_build_protocol_handler(node->peerstore, node->providerstore, node->repo->config->datastore, node->repo->config->filestore));
 		// bitswap
 		libp2p_utils_vector_add(retVal, ipfs_bitswap_build_protocol_handler(node));
+		// ping (/ipfs/ping/1.0.0)
+		libp2p_utils_vector_add(retVal, ipfs_ping_build_protocol_handler());
 		// multistream
 		libp2p_utils_vector_add(retVal, libp2p_net_multistream_build_protocol_handler(retVal));
 		// yamux
