@@ -121,12 +121,10 @@
 - **Complexity:** Medium
 
 ### 12. Ping Protocol (`/ipfs/ping/1.0.0`)
-- **Status (2026-11-27):** `not started`.
-- **Root cause:** `ipfs ping` and the peer-maintenance loop (`core/null.c:144-149`) send a DHT `MESSAGE_TYPE_PING` over an open kad stream (`routing/online.c:470-504`) instead of opening a `/ipfs/ping/1.0.0` stream and echoing 32-byte payloads.
-- **What Kubo does:** `ipfs ping` uses the dedicated ping protocol; DHT-client peers do not answer kad PING messages.
-- **Consequence:** cross-implementation `ipfs ping` fails in both directions.
-- **Files:** new handler near `core/ping.c`, dispatch in `core/v2_listen.c`
-- **Complexity:** Low
+- **Status update (2026-11-27):** `done` for the conformance direction — Kubo v0.43.1 pings c-ipfs and receives 3/3 pongs (avg 0.27 ms). Required the v2 yamux single-reader redesign, the noise read writer-starvation fix, and raw (unframed) payload mode in the dispatch adapter, plus `libp2p_conn_dialer_get_raw_stream` (c-libp2p `6adb29b`). Responder is registered and dispatched inbound like kad/bitswap.
+- **Remaining:** the c-ipfs *CLI* ping toward Kubo (`ipfs ping /ip4/.../p2p/<kubo>`) still fails: the v1 engine pump in the CLI process claims the raw channel and consumes the echo (root cause identified; fix = suppress the pump on raw streams or route CLI dials through the v2 bridge). Kubo-initiated ping — the interop-critical direction — is green.
+- **Files:** `core/ping.c`, `core/v2_dispatch.c`, `c-libp2p/v2/src/conn/{yamux,noise}.c`, `c-libp2p/conn/dialer.c`
+- **Complexity:** Low (remaining CLI leg)
 
 ### 13. NAT Traversal (Relay v2 / AutoNAT / DCUtR)
 - **Status (2026-11-27):** `scaffold`.
@@ -197,6 +195,82 @@
 
 ---
 
+## c-libp2p Workstream Detail
+
+Everything below lives in the **c-libp2p submodule** (separate repo; changes
+need a submodule commit + pointer bump in c-ipfs). Done-this-session items
+are marked with their submodule SHA for archaeology.
+
+### Landed this session (verified against Kubo v0.43.1)
+
+| SHA | Change | Verified by |
+|---|---|---|
+| `b36df98` | Spec-framed `/ipfs/kad/1.0.0`: `kad_stream` on SessionContext, `upgrade_stream_with_dialer`, msgio varint send/receive | publish no longer crashes; kad dispatch reaches handlers |
+| `7cb6866` | v2 yamux session refcount (owner + per-stream) | SIGSEGV in `yamux_stream_close` gone |
+| `7f78e24` | `send_message_nearest_x` reuses live sessions; `dht_serve` DBG_SCOPE | crash report 13:06:15 fixed |
+| `30f967b` | Identify protocols field (3) sent | Kubo adds c-ipfs as DHT-queryable |
+| `36f752d` | Advertise only served protocols | — |
+| `4aea54a` | v2 yamux routes frames for accepted streams to stream buffers | bitswap regression green |
+| `9b2e209` | **v2 yamux single-reader session** (reader thread, per-stream cond vars, register-before-pop, write_mutex) + **noise read unlock** (blocking raw read no longer holds rw_mutex) | **kubo ping c-ipfs 3/3 pongs**; bitswap green |
+| `6adb29b` | `libp2p_conn_dialer_get_raw_stream` (unframed protocols) | ping raw payload exchange |
+
+### Still needed in c-libp2p, in c-ipfs-blocking order
+
+1. **v1 yamux FIN semantics — P0 for connection longevity.** A FIN on any
+   stream makes the v1 connection read pump exit ("Unable to do network
+   read … Exiting the read"), killing the whole connection. Kubo opens and
+   closes streams constantly (identify, per-request bitswap); every graceful
+   stream close currently destroys the connection. Files:
+   `c-libp2p/yamux/{session.c,stream.c,yamux.c}`. Fix: FIN marks the stream
+   EOF (drain then 0-reads), pump continues. Effort: medium. Unblocks:
+   long-lived connections to Kubo, relay, everything session-oriented.
+2. **v1/v2 header symbol collision — latent ABI hazard.** `core/v2_listen.c`
+   includes `libp2p/conn/yamux.h` which resolves to the **v1** header
+   (include-path order) while linking the **v2** implementation — it works
+   only because both are pointer-compatible today. Fix: per-file include
+   order in Makefiles or disambiguated header paths. Effort: low. Unblocks:
+   confidence in every future v2 change.
+3. **Legacy dialer reentrancy (v1 `join_swarm`) — P1.** Re-running the dial
+   on a live connection crashes (`libp2p_net_multistream_ready`, NULL+0x1c).
+   Worked around in `send_message_nearest_x`; the general fix is the v2
+   stack owning dials (PROTOCOL_GAPS #1 item 6). Files:
+   `c-libp2p/conn/dialer.c`. Effort: high. Unblocks: any concurrent-dial
+   workload (DHT walks under load).
+4. **v2 client-side single-reader — P1.** The dialer-side yamux session is
+   still pull-per-stream; concurrent inbound streams on a client connection
+   have the same latent race the server side had. Apply the reader design to
+   `libp2p_yamux_stream_open` sessions. Files: `c-libp2p/v2/src/conn/yamux.c`.
+   Effort: medium. Unblocks: reliable inbound-on-outbound (Kubo answering
+   our requests on our own connection).
+5. **QUIC interop verification — P1.** Dial/listen wired behind `HAS_LSQUIC`
+   (`quic_dial.c`, `quic_listen.c`, `tls.c`) but never run against Kubo.
+   Includes BoringSSL/OpenSSL coexistence risk (GAPS.md). Effort: medium
+   (verification) then follow-ups. Unblocks: modern transports, browser-ish
+   peers, hole-punching later.
+6. **Relay v2 (`/libp2p/circuit/relay/0.2.0/hop`+`/stop`) — P2, large.**
+   New module: hop/stop handlers, reservation bookkeeping, `/p2p-circuit`
+   address dial support in the dialer. Files: new `c-libp2p/relay/`,
+   `c-libp2p/conn/dialer.c`, dispatch registration in c-ipfs. Effort: high.
+   Unblocks: NAT'd operation, DCUtR.
+7. **AutoNAT — P2.** Encoder length bug (1-byte, >255 overflow,
+   `c-libp2p/autonat/autonat.c:51-62`), then protocol handler + reachability
+   probing + client. Effort: medium. Unblocks: relay decisions, address
+   confidence.
+8. **DCUtR hole punching — P2.** After relay + AutoNAT. Effort: medium.
+9. **Identify completion — P2.** observedAddr (field 4) needs the listener's
+   view of the peer address plumbed into `identify_v2_ipfs.c`;
+   `/ipfs/id/push/1.0.0` handler + trigger on address change. Files:
+   `c-libp2p/v2/src/identify/`, `core/v2_listen.c`. Effort: low-medium.
+   Unblocks: observed-address NAT feedback, correct provider addresses.
+10. **Dead code removal — P3.** SECIO (`c-libp2p/secio/`, registration in
+    c-ipfs), mplex scaffold, old mainline-style UDP DHT
+    (`c-libp2p/routing/{dht.c,kademlia.c}` — verify nothing references them,
+    then delete). Effort: low. Unblocks: smaller review surface.
+11. **yamux PING/GO_AWAY (v1) — P3.** v2 handles control frames; v1 ignores
+    them. Effort: low. Unblocks: keepalive correctness under NAT timeouts.
+
+---
+
 ## Quick Reference: What Works Right Now
 
 | Feature | Status | Evidence |
@@ -208,11 +282,11 @@
 | FlatFS / LMDB repo | Partial | Unit tests pass |
 | TCP transport + multistream | Partial | v2 stack live in daemon (IPv4 listen, v4/v6 dial) |
 | SECIO | Dead weight | Still registered (`core/ipfs_node.c:46`) but never negotiated; delete |
-| Yamux | Partial | WINDOW_UPDATE+SYN, FIN work; PING/GO_AWAY unhandled |
+| Yamux | Partial — good | v2 single-reader session (Kubo-verified, v0.1.12); v1 FIN kills connections (c-libp2p workstream #1) |
 | `ipfs init` | Fixed | Empty-dir bug resolved |
 | `ipfs swarm peers` | Done | Returns JSON peer list |
 | `ipfs add/cat/get/id` | Partial | Basic smoke tests pass |
-| `ipfs ping` | Wire-incompatible | Sends DHT PING, not `/ipfs/ping/1.0.0` (P1 #12) |
+| `ipfs ping` | Done inbound | Kubo pings c-ipfs 3/3 pongs (v0.1.12); CLI outbound leg pending (v1 pump collision) |
 | QUIC (quic-v1) | Partial | Dial+listen wired behind `HAS_LSQUIC`; interop unverified (P2 #15) |
 | WebSocket | Partial | Dial fallback only; no listener (P2 #16) |
 | Identify | Done (caveats) | Live in daemon; protocols/observedAddr fields and id/push missing (P1 #14) |
@@ -226,10 +300,24 @@
 
 ## Recommended Next Session Order
 
-1. **P0 #5 — Wire inbound dispatch** so v2 inbound streams reach the existing kad/bitswap handlers (TCP and QUIC listeners, `core/v2_listen.c`). This unblocks serving content and answering DHT queries.
-2. **P1 #12 — Add `/ipfs/ping/1.0.0`** so `ipfs ping` interoperates with Kubo.
-3. **Verify QUIC interop (P2 #15)** against a live Kubo peer behind `HAS_LSQUIC`.
-4. **Fix gossipsub wire defects (P2 #17)** before any pubsub wiring: field numbers, `/meshsub/1.1.0`, then register the handler.
-5. **P1 #14 — Populate Identify protocols/observedAddr** and add `/ipfs/id/push/1.0.0`.
-6. **P1 #8 — Kademlia behavior fixes:** unround-capped lookup, provide-to-closest, observed provider addresses.
-7. **P1 #11 — IPNS sequence persistence** (always-1 sequence today).
+Completed since this list was written: #1 (dispatch, v0.1.1–v0.1.3), #2
+(ping inbound, v0.1.11–v0.1.12), #6 (provide/lookup behavior, v0.1.5),
+#7 (IPNS sequence, v0.1.7), #5 (identify protocols field, v0.1.6; observedAddr
+still open). Remaining order:
+
+1. **c-libp2p workstream #1 — v1 yamux FIN semantics** (P0): FIN must half-close
+   the stream, not kill the connection read pump. Highest-leverage c-libp2p
+   item for Kubo session longevity.
+2. **c-libp2p workstream #2 — v1/v2 header collision** (low effort, removes an
+   ABI hazard under every future v2 change).
+3. **Ping CLI leg** (P1 #12 remaining): suppress the v1 engine pump on raw
+   streams or route CLI dials through the v2 bridge.
+4. **Kubo `name resolve` investigation** (P1 #11 follow-up): c-ipfs
+   publish/self-resolve verified; Kubo emits no DHT queries in the hermetic
+   single-peer setup — determine the gating (RT readiness vs record
+   validation) with `GOLOG_LOG_LEVEL="dht=debug,ipns=debug"`.
+5. **c-libp2p workstream #4 — v2 client-side single-reader**, then #5 QUIC
+   interop verification behind `HAS_LSQUIC`.
+6. **Fix gossipsub wire defects (P2 #17)** before any pubsub wiring: field
+   numbers, `/meshsub/1.1.0`, then register the handler.
+7. **NAT traversal chain (c-libp2p #6–#8):** relay v2 → AutoNAT → DCUtR.
