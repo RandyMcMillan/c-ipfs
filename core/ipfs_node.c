@@ -102,6 +102,20 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 		if (identify_handler != NULL && identify_handler->context != NULL) {
 			Identify* identify = (Identify*)identify_handler->context;
 			identify->ListenAddrs = listen_addrs;
+			/* Heap copies: libp2p_identify_free frees each entry and the
+			 * array. Peers (kubo's DHT) only add us to their routing table
+			 * when our identify advertises /ipfs/kad/1.0.0. */
+			static const char* served[] = {
+				"/ipfs/id/1.0.0",
+				"/ipfs/ping/1.0.0",
+				"/ipfs/kad/1.0.0",
+				"/ipfs/bitswap/1.2.0",
+			};
+			identify->Protocols = (char**)calloc(sizeof(served) / sizeof(served[0]) + 1, sizeof(char*));
+			if (identify->Protocols != NULL) {
+				for (size_t i = 0; i < sizeof(served) / sizeof(served[0]); i++)
+					identify->Protocols[i] = strdup(served[i]);
+			}
 		}
 		libp2p_utils_vector_add(retVal, identify_handler);
 	}
