@@ -24,9 +24,23 @@
  * @param message what to send
  * @returns what was received
  */
-struct KademliaMessage* ipfs_routing_online_send_receive_message(struct SessionContext* sessionContext, struct KademliaMessage* message) {
+struct KademliaMessage* ipfs_routing_online_send_receive_message(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message) {
 	struct KademliaMessage* return_message = NULL;
+	struct SessionContext* sessionContext = peer->sessionContext;
+	if (sessionContext == NULL) {
+		libp2p_logger_error("online", "send_receive: peer %s has no session context.\n",
+		                    libp2p_peer_id_to_string(peer));
+		return NULL;
+	}
 	//unsigned char* protocol = (unsigned char*)"/ipfs/kad/1.0.0\n";
+
+	/* Ensure the spec-framed kad stream is negotiated once per session. */
+	if (sessionContext->kad_stream == NULL &&
+	    !libp2p_routing_dht_upgrade_stream_with_dialer(routing->local_node->dialer, peer)) {
+		libp2p_logger_error("online", "send_receive: could not negotiate kad stream with %s.\n",
+		                    libp2p_peer_id_to_string(peer));
+		return NULL;
+	}
 
 	// send the message, and expect the same back
 	if (!libp2p_routing_dht_send_message(sessionContext, message)) {
@@ -76,6 +90,13 @@ static int peer_id_in_vector(struct Libp2pVector* vec, const unsigned char* peer
 	return 0;
 }
 
+/**
+ * Maximum iterative lookup rounds before giving up. Kubo iterates until a
+ * round returns no new closer peers; the bound only guards against pathological
+ * loops (every collected candidate is filtered as already-queried).
+ */
+#define IPFS_DHT_MAX_LOOKUP_ROUNDS 10
+
 /***
  * Ask the network for anyone that can provide a hash.
  * Uses iterative Kademlia-style lookup: queries connected peers,
@@ -119,7 +140,7 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 	}
 
 	int rounds = 0;
-	while (candidates->total > 0 && rounds < 2) {
+	while (candidates->total > 0 && rounds < IPFS_DHT_MAX_LOOKUP_ROUNDS) {
 		struct Libp2pVector* next_candidates = libp2p_utils_vector_new(1);
 		for (int i = 0; i < candidates->total; i++) {
 			struct Libp2pPeer* peer = (struct Libp2pPeer*)libp2p_utils_vector_get(candidates, i);
@@ -128,7 +149,7 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 			libp2p_utils_vector_add(queried, peer);
 
 			libp2p_logger_debug("online", "FindRemoteProviders: Asking peer %s for providers\n", libp2p_peer_id_to_string(peer));
-			struct KademliaMessage* return_message = ipfs_routing_online_send_receive_message(peer->sessionContext, message);
+			struct KademliaMessage* return_message = ipfs_routing_online_send_receive_message(routing, peer, message);
 			if (return_message == NULL)
 				continue;
 
@@ -238,7 +259,7 @@ int ipfs_routing_online_find_providers(struct IpfsRouting* routing, const unsign
  * helper method. Connect to a peer and ask it for information
  * about another peer
  */
-int ipfs_routing_online_ask_peer_for_peer(struct Libp2pPeer* whoToAsk, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result) {
+int ipfs_routing_online_ask_peer_for_peer(struct IpfsRouting* routing, struct Libp2pPeer* whoToAsk, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result) {
 	int retVal = 0;
 	struct KademliaMessage *message = NULL, *return_message = NULL;
 
@@ -253,7 +274,7 @@ int ipfs_routing_online_ask_peer_for_peer(struct Libp2pPeer* whoToAsk, const uns
 			goto exit;
 		memcpy(message->key, peer_id, peer_id_size);
 
-		return_message = ipfs_routing_online_send_receive_message(whoToAsk->sessionContext, message);
+		return_message = ipfs_routing_online_send_receive_message(routing, whoToAsk, message);
 		if (return_message == NULL) {
 			// some kind of network error
 			whoToAsk->connection_type = CONNECTION_TYPE_NOT_CONNECTED;
@@ -326,7 +347,7 @@ int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned ch
 	memcpy(message->key, peer_id, peer_id_size);
 
 	int rounds = 0;
-	while (candidates->total > 0 && rounds < 2) {
+	while (candidates->total > 0 && rounds < IPFS_DHT_MAX_LOOKUP_ROUNDS) {
 		struct Libp2pVector* next_candidates = libp2p_utils_vector_new(1);
 		for (int i = 0; i < candidates->total; i++) {
 			struct Libp2pPeer* peer = (struct Libp2pPeer*)libp2p_utils_vector_get(candidates, i);
@@ -337,7 +358,7 @@ int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned ch
 			if (peer->connection_type != CONNECTION_TYPE_CONNECTED)
 				continue;
 
-			struct KademliaMessage* ret = ipfs_routing_online_send_receive_message(peer->sessionContext, message);
+			struct KademliaMessage* ret = ipfs_routing_online_send_receive_message(routing, peer, message);
 			if (ret == NULL)
 				continue;
 
@@ -400,15 +421,73 @@ struct Libp2pPeer* ipfs_routing_online_build_local_peer(struct IpfsRouting* rout
 	// create the local_peer to be attached to the message
 	struct Libp2pPeer* local_peer = libp2p_peer_copy(routing->local_node->identity->peer);
 	local_peer->connection_type = CONNECTION_TYPE_CONNECTED;
-	local_peer->addr_head = libp2p_utils_linked_list_new();
-	struct MultiAddress* temp_ma = multiaddress_new_from_string((char*)routing->local_node->repo->config->addresses->swarm_head->item);
-	int port = multiaddress_get_ip_port(temp_ma);
-	multiaddress_free(temp_ma);
-	char str[255];
-	sprintf(str, "/ip4/127.0.0.1/tcp/%d/ipfs/%s/", port, routing->local_node->identity->peer->id);
-	struct MultiAddress* ma = multiaddress_new_from_string(str);
-	libp2p_logger_debug("online", "Adding local MultiAddress %s to peer.\n", ma->string);
-	local_peer->addr_head->item = ma;
+	local_peer->addr_head = NULL;
+
+	/* Advertise the configured swarm addresses (with the peer id appended)
+	 * instead of a hardcoded loopback address. Unspecified binds are
+	 * substituted with loopback and warned about: the correct fix is
+	 * observed-address tracking via Identify (see P1 #14). */
+	struct Libp2pLinkedList* cur = routing->local_node->repo->config->addresses->swarm_head;
+	while (cur != NULL) {
+		if (cur->item == NULL) {
+			cur = cur->next;
+			continue;
+		}
+		const char* base = (const char*)cur->item;
+		char addr[512];
+		if (strstr(base, "0.0.0.0") != NULL || strstr(base, "/::/") != NULL || strcmp(base, "/ip6/::") == 0) {
+			libp2p_logger_debug("online",
+			                    "build_local_peer: swarm addr %s is an unspecified bind; advertising loopback. "
+			                    "Observed-address tracking not yet implemented (P1 #14).\n", base);
+			char substituted[512];
+			snprintf(substituted, sizeof(substituted), "%s", base);
+			char* p = strstr(substituted, "0.0.0.0");
+			if (p != NULL) {
+				size_t off = (size_t)(p - substituted);
+				memmove(substituted + off + strlen("127.0.0.1") + 1, p + strlen("0.0.0.0"),
+				        strlen(p + strlen("0.0.0.0")) + 1);
+				memcpy(substituted + off, "127.0.0.1", strlen("127.0.0.1"));
+			}
+			snprintf(addr, sizeof(addr), "%s/ipfs/%s/", substituted, routing->local_node->identity->peer->id);
+		} else {
+			snprintf(addr, sizeof(addr), "%s/ipfs/%s/", base, routing->local_node->identity->peer->id);
+		}
+		struct MultiAddress* ma = multiaddress_new_from_string((char*)addr);
+		if (ma == NULL) {
+			libp2p_logger_error("online", "build_local_peer: could not parse addr %s\n", addr);
+			cur = cur->next;
+			continue;
+		}
+		struct Libp2pLinkedList* node = libp2p_utils_linked_list_new();
+		if (node == NULL) {
+			multiaddress_free(ma);
+			cur = cur->next;
+			continue;
+		}
+		node->item = ma;
+		if (local_peer->addr_head == NULL) {
+			local_peer->addr_head = node;
+		} else {
+			struct Libp2pLinkedList* tail = local_peer->addr_head;
+			while (tail->next != NULL)
+				tail = tail->next;
+			tail->next = node;
+		}
+		libp2p_logger_debug("online", "Adding local MultiAddress %s to peer.\n", ma->string);
+		cur = cur->next;
+	}
+	if (local_peer->addr_head == NULL) {
+		/* fall back to loopback on the first configured port, if any */
+		struct MultiAddress* temp_ma = multiaddress_new_from_string(
+			(char*)routing->local_node->repo->config->addresses->swarm_head->item);
+		int port = multiaddress_get_ip_port(temp_ma);
+		multiaddress_free(temp_ma);
+		char str[255];
+		sprintf(str, "/ip4/127.0.0.1/tcp/%d/ipfs/%s/", port, routing->local_node->identity->peer->id);
+		struct MultiAddress* ma = multiaddress_new_from_string(str);
+		local_peer->addr_head = libp2p_utils_linked_list_new();
+		local_peer->addr_head->item = ma;
+	}
 	return local_peer;
 }
 
@@ -436,29 +515,17 @@ int ipfs_routing_online_provide(struct IpfsRouting* routing, const unsigned char
 	msg->provider_peer_head = libp2p_utils_linked_list_new();
 	msg->provider_peer_head->item = local_peer;
 
-	// loop through all peers in peerstore, and let them know (if we're still connected)
-	struct Libp2pLinkedList *current = routing->local_node->peerstore->head_entry;
-	while (current != NULL) {
-		struct PeerEntry* current_peer_entry = (struct PeerEntry*)current->item;
-		struct Libp2pPeer* current_peer = current_peer_entry->peer;
-		if (current_peer->is_local) {
-			// don't bother adding it
-		} else {
-			// notify everyone we're connected to
-			if (current_peer->connection_type == CONNECTION_TYPE_CONNECTED) {
-				// ignoring results is okay this time
-				struct KademliaMessage* rslt = ipfs_routing_online_send_receive_message(current_peer->sessionContext, msg);
-				if (rslt != NULL)
-					libp2p_message_free(rslt);
-			}
-		}
-		current = current->next;
-	}
+	/* Send ADD_PROVIDER to the K closest peers to the key (Kubo's behavior),
+	 * instead of broadcasting to every connected peer. */
+	int sent = libp2p_routing_dht_send_message_nearest_x(routing->local_node->dialer,
+			routing->local_node->peerstore,
+			routing->local_node->repo->config->datastore,
+			msg, 20);
 
 	// this will take care of freeing local_peer too
 	libp2p_message_free(msg);
 
-	return 1;
+	return sent;
 }
 
 /**
@@ -483,7 +550,7 @@ int ipfs_routing_online_ping(struct IpfsRouting* routing, struct Libp2pPeer* pee
 			goto exit;
 		outMsg->message_type = MESSAGE_TYPE_PING;
 		// send the message
-		inMsg = ipfs_routing_online_send_receive_message(peer->sessionContext, outMsg);
+		inMsg = ipfs_routing_online_send_receive_message(routing, peer, outMsg);
 
 		if (inMsg == NULL) {
 			goto exit;
@@ -526,7 +593,7 @@ int ipfs_routing_online_get_peer_value(ipfs_routing* routing, const struct Libp2
 	msg->message_type = MESSAGE_TYPE_GET_VALUE;
 
 	// send message and receive results
-	struct KademliaMessage* ret_msg = ipfs_routing_online_send_receive_message(peer->sessionContext, msg);
+	struct KademliaMessage* ret_msg = ipfs_routing_online_send_receive_message(routing, (struct Libp2pPeer*)peer, msg);
 	libp2p_message_free(msg);
 
 	if (ret_msg == NULL)
