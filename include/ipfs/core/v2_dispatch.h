@@ -1,0 +1,52 @@
+#pragma once
+
+#include "libp2p/net/stream.h"
+#include "libp2p/net/tcp.h"
+
+struct IpfsNode;
+struct Libp2pPeer;
+
+/**
+ * Wrap an accepted v2 stream (post multistream negotiation) in the legacy
+ * struct Stream interface so the v1 protocol handlers (kad, bitswap) can be
+ * driven from the v2 listener.
+ *
+ * The adapter speaks msgio-style varint-length-delimited messages on the
+ * wire, matching go-libp2p: writes are prefixed with an unsigned varint
+ * length; reads strip the prefix and return exactly one message. Legacy
+ * peers that send raw unframed payloads are tolerated by a heuristic that
+ * falls back to returning the raw chunk.
+ *
+ * The protocol negotiation line is pre-queued as the first message so
+ * handlers that inspect it (bitswap) see the same first message they saw
+ * under the v1 swarm dispatcher. Writes of the exact protocol line back to
+ * the peer are swallowed, because the v2 negotiation already sent the ack.
+ *
+ * A minimal parent chain (this stream -> root ConnectionContext ->
+ * SessionContext with remote_peer_id) is fabricated so that handlers that
+ * resolve the session via libp2p_net_connection_get_session_context()
+ * (bitswap) get a usable context.
+ *
+ * @param v2 the accepted v2 stream, owned by the adapter after this call
+ * @param protocol_line the negotiated protocol id including trailing "\n"
+ * @param remote_peer the authenticated remote peer (may be NULL)
+ * @returns an allocated Stream, or NULL on error
+ */
+struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
+                                     const char* protocol_line,
+                                     const struct Libp2pPeer* remote_peer);
+
+/**
+ * Look up a protocol handler for the negotiated protocol and invoke it on
+ * its own thread. Takes ownership of the v2 stream (frees it on exit).
+ *
+ * @param v2 the accepted v2 stream (post negotiation)
+ * @param protocol the negotiated protocol id (no trailing newline)
+ * @param node the local node (for the protocol handler vector)
+ * @param remote_peer the authenticated remote peer (may be NULL)
+ * @returns 1 if a handler was invoked, 0 otherwise (stream is closed either way)
+ */
+int ipfs_v2_dispatch_stream(struct Libp2pV2Stream* v2,
+                            const char* protocol,
+                            struct IpfsNode* node,
+                            const struct Libp2pPeer* remote_peer);

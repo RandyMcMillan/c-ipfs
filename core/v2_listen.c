@@ -12,6 +12,7 @@
 #include "libp2p/net/tcp.h"
 #include "libp2p/peer/peerstore.h"
 #include "libp2p/utils/logger.h"
+#include "ipfs/core/v2_dispatch.h"
 #include "ipfs/core/v2_listen.h"
 #include "ipfs/core/ipfs_node.h"
 
@@ -113,11 +114,12 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             /* go-libp2p identify is a push protocol: the initiator opens a
              * stream and the responder sends its Identify info immediately. */
             v2_listen_send_identify(stream, local_node);
+            stream->close(stream);
         } else {
-            libp2p_logger_info("v2_listen", "No handler for protocol %s; closing stream\n", protocol);
+            /* Dispatch takes ownership of the stream and closes it in all
+             * paths (handler thread on success, immediately on failure). */
+            ipfs_v2_dispatch_stream(stream, protocol, local_node, &remote_peer);
         }
-
-        stream->close(stream);
     }
 
     libp2p_yamux_session_free(session);
@@ -213,8 +215,8 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
         }
 
         if (strcmp(protocol, "/ipfs/id/1.0.0") != 0) {
-            libp2p_logger_info("v2_quic_listen", "No handler for protocol %s; closing stream\n", protocol);
-            inbound->close(inbound);
+            /* Takes ownership of the inbound stream (closes it in all paths). */
+            ipfs_v2_dispatch_stream(inbound, protocol, local_node, NULL);
             continue;
         }
 

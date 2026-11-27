@@ -15,6 +15,10 @@
 #include "ipfs/cmd/ipfs/nostr.h"
 #include "ipfs/namesys/name.h"
 
+#ifndef C_IPFS_VERSION
+#define C_IPFS_VERSION "0.0.0-dev"
+#endif
+
 static void print_help(FILE* out) {
 	fprintf(out, "USAGE:\n");
 	fprintf(out, "  ipfs [--config=<path>] <command> [arguments]\n\n");
@@ -31,6 +35,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  name          Publish and resolve IPNS names\n");
 	fprintf(out, "  dns <domain>  DNS link resolution\n");
 	fprintf(out, "  nostr         Nostr hybrid protocol (publish, repo, patch, issue)\n");
+	fprintf(out, "  version       Show version information\n");
 	fprintf(out, "  help          Show this help text\n\n");
 	fprintf(out, "OPTIONS:\n");
 	fprintf(out, "  -c, --config  Path to the configuration directory\n");
@@ -100,6 +105,7 @@ void strip_quotes(int argc, char** argv) {
 #define ID 11
 #define HELP 12
 #define NOSTR 13
+#define VERSION 14
 
 /**
  * Find out if this command line argument is part of a switch
@@ -197,6 +203,9 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("nostr", argv[index]) == 0) {
 		return NOSTR;
 	}
+	if (strcmp("version", argv[index]) == 0) {
+		return VERSION;
+	}
 	return -1;
 }
 
@@ -251,6 +260,11 @@ int main(int argc, char** argv) {
 				break;
 			case (NOSTR):
 				retVal = ipfs_nostr(argc, argv);
+				break;
+			case (VERSION):
+				printf("c-ipfs version %s\n", C_IPFS_VERSION);
+				printf("Repo version 18 (Kubo-compatible)\n");
+				retVal = 1;
 				break;
 			default:
 				fprintf(stderr, "Error: unknown command.\n\n");
