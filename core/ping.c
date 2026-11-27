@@ -187,8 +187,10 @@ int ipfs_ping(int argc, char **argv)
 		goto exit;
 	}
 
-	struct Stream* ping_stream = libp2p_conn_dialer_get_stream(node->dialer, peer_to_ping,
-	                                                           IPFS_PING_PROTOCOL_ID);
+	/* go-libp2p ping exchanges RAW 32-byte payloads (no msgio framing), so
+	 * negotiate the protocol but take the unframed yamux channel. */
+	struct Stream* ping_stream = libp2p_conn_dialer_get_raw_stream(node->dialer, peer_to_ping,
+	                                                               IPFS_PING_PROTOCOL_ID, 10);
 	if (ping_stream == NULL) {
 		fprintf(stderr, "Unable to open %s stream\n", IPFS_PING_PROTOCOL_ID);
 		goto exit;

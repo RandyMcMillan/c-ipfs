@@ -23,6 +23,7 @@ extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...
 struct v2_dispatch_ctx {
     struct Libp2pV2Stream* v2;
     char* protocol_line;            /* negotiated id incl. "\n", owned */
+    int raw_mode;                   /* ping-style: payloads are unframed */
     uint8_t* stash;                 /* bytes past the last message, owned */
     size_t stash_len;
     struct Stream* root;            /* fabricated chain root, owned */
@@ -63,6 +64,40 @@ static int dispatch_read(void* stream_context, struct StreamMessage** out, int t
     if (ctx == NULL || out == NULL || ctx->v2 == NULL || ctx->v2->read == NULL)
         return 0;
     *out = NULL;
+
+    if (ctx->raw_mode) {
+        /* Raw protocols (ping): payloads are unframed; deliver one wire
+         * chunk as-is. */
+        if (ctx->stash != NULL) {
+            struct StreamMessage* msg = libp2p_stream_message_new();
+            if (msg == NULL)
+                return 0;
+            msg->data = ctx->stash;
+            msg->data_size = ctx->stash_len;
+            ctx->stash = NULL;
+            ctx->stash_len = 0;
+            *out = msg;
+            return 1;
+        }
+        uint8_t* buf = (uint8_t*)malloc(65536);
+        if (buf == NULL)
+            return 0;
+        ssize_t n = ctx->v2->read(ctx->v2, buf, 65536);
+        if (n <= 0) {
+            free(buf);
+            return 0;
+        }
+        struct StreamMessage* msg = libp2p_stream_message_new();
+        if (msg == NULL) {
+            free(buf);
+            return 0;
+        }
+        msg->data = buf;
+        msg->data_size = (size_t)n;
+        DBG_SCOPE("v2_dispatch", "read: raw chunk (%zu bytes)\n", msg->data_size);
+        *out = msg;
+        return 1;
+    }
 
     size_t cap = 65536;
     size_t len = 0;
@@ -174,6 +209,20 @@ static int dispatch_write(void* stream_context, struct StreamMessage* msg) {
 
     uint8_t prefix[12];
     size_t prefix_len = 0;
+
+    if (ctx->raw_mode) {
+        pthread_mutex_lock(&ctx->write_mutex);
+        ssize_t n = ctx->v2->write(ctx->v2, msg->data, msg->data_size);
+        pthread_mutex_unlock(&ctx->write_mutex);
+        if (n != (ssize_t)msg->data_size) {
+            libp2p_logger_error("v2_dispatch", "write: short raw write (%zd/%zu)\n",
+                                n, msg->data_size);
+            return 0;
+        }
+        DBG_SCOPE("v2_dispatch", "write: raw chunk (%zu bytes)\n", msg->data_size);
+        return 1;
+    }
+
     varint_encode((unsigned long long)msg->data_size, prefix, sizeof(prefix), &prefix_len);
 
     pthread_mutex_lock(&ctx->write_mutex);
@@ -233,6 +282,9 @@ struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
     ctx->protocol_line = strdup(protocol_line);
     if (ctx->protocol_line == NULL)
         goto fail;
+    /* go-libp2p's ping protocol exchanges RAW 32-byte payloads (no msgio
+     * framing) on the negotiated stream; kad/bitswap are msgio-framed. */
+    ctx->raw_mode = strcmp(protocol_line, "/ipfs/ping/1.0.0\n") == 0;
 
     /* Fabricated root chain so libp2p_net_connection_get_session_context()
      * (used by the bitswap handler) resolves to a session with a peer id. */
