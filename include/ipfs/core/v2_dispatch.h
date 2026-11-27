@@ -17,10 +17,11 @@ struct Libp2pPeer;
  * peers that send raw unframed payloads are tolerated by a heuristic that
  * falls back to returning the raw chunk.
  *
- * The protocol negotiation line is pre-queued as the first message so
- * handlers that inspect it (bitswap) see the same first message they saw
- * under the v1 swarm dispatcher. Writes of the exact protocol line back to
- * the peer are swallowed, because the v2 negotiation already sent the ack.
+ * The handler receives the negotiated protocol line as its first message
+ * (the dispatcher queues it there); the stream itself is positioned after
+ * negotiation so reads return application messages directly. Writes of the
+ * exact protocol line back to the peer are swallowed, because the v2
+ * negotiation already sent the ack.
  *
  * A minimal parent chain (this stream -> root ConnectionContext ->
  * SessionContext with remote_peer_id) is fabricated so that handlers that

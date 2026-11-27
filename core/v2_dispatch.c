@@ -23,7 +23,6 @@ extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...
 struct v2_dispatch_ctx {
     struct Libp2pV2Stream* v2;
     char* protocol_line;            /* negotiated id incl. "\n", owned */
-    struct StreamMessage* pending;  /* pre-queued protocol line, owned */
     uint8_t* stash;                 /* bytes past the last message, owned */
     size_t stash_len;
     struct Stream* root;            /* fabricated chain root, owned */
@@ -64,14 +63,6 @@ static int dispatch_read(void* stream_context, struct StreamMessage** out, int t
     if (ctx == NULL || out == NULL || ctx->v2 == NULL || ctx->v2->read == NULL)
         return 0;
     *out = NULL;
-
-    if (ctx->pending != NULL) {
-        *out = ctx->pending;
-        ctx->pending = NULL;
-        DBG_SCOPE("v2_dispatch", "read: delivering pre-queued negotiation line (%zu bytes)\n",
-                  (*out)->data_size);
-        return 1;
-    }
 
     size_t cap = 65536;
     size_t len = 0;
@@ -208,8 +199,6 @@ static int dispatch_close(struct Stream* stream) {
     if (ctx != NULL) {
         if (ctx->v2 != NULL && ctx->v2->close != NULL)
             ctx->v2->close(ctx->v2);
-        if (ctx->pending != NULL)
-            libp2p_stream_message_free(ctx->pending);
         free(ctx->stash);
         free(ctx->protocol_line);
         if (ctx->session != NULL) {
@@ -244,17 +233,6 @@ struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
     ctx->protocol_line = strdup(protocol_line);
     if (ctx->protocol_line == NULL)
         goto fail;
-
-    /* Pre-queued negotiation line as the handler's first message. */
-    ctx->pending = libp2p_stream_message_new();
-    if (ctx->pending == NULL)
-        goto fail;
-    ctx->pending->data_size = strlen(protocol_line);
-    ctx->pending->data = (uint8_t*)malloc(ctx->pending->data_size + 1);
-    if (ctx->pending->data == NULL)
-        goto fail;
-    memcpy(ctx->pending->data, protocol_line, ctx->pending->data_size);
-    ctx->pending->data[ctx->pending->data_size] = 0;
 
     /* Fabricated root chain so libp2p_net_connection_get_session_context()
      * (used by the bitswap handler) resolves to a session with a peer id. */
@@ -310,8 +288,6 @@ struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
     return out;
 
 fail:
-    if (ctx->pending != NULL)
-        libp2p_stream_message_free(ctx->pending);
     free(ctx->protocol_line);
     if (ctx->session != NULL) {
         pthread_mutex_destroy(&ctx->session->stream_mutex);
