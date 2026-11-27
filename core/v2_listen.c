@@ -270,11 +270,43 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
 
     libp2p_logger_info("v2_listen", "New connection on fd %d\n", fd);
 
-    /* 1. Multistream: accept /noise */
-    if (!libp2p_net_multistream_accept(tcp_stream, "/noise")) {
-        libp2p_logger_error("v2_listen", "Multistream accept failed on fd %d\n", fd);
-        tcp_stream->close(tcp_stream);
-        return 0;
+    /* 1. Security negotiation. go-libp2p dialers (Kubo) propose /tls/1.0.0
+     * first and only fall back to /noise after a "na". Reject unknown
+     * proposals with "na" and keep reading instead of closing. */
+    {
+        int secured = 0;
+        int saw_header = 0;
+        for (int tries = 0; tries < 4 && !secured; tries++) {
+            char proposal[128];
+            if (!libp2p_net_multistream_read_protocol(tcp_stream, proposal, sizeof(proposal)))
+                break;
+            if (!saw_header) {
+                if (strcmp(proposal, "/multistream/1.0.0\n") != 0)
+                    break;
+                if (!libp2p_net_multistream_write_protocol(tcp_stream, "/multistream/1.0.0\n"))
+                    break;
+                saw_header = 1;
+                continue;
+            }
+            size_t plen = strlen(proposal);
+            if (plen > 0 && proposal[plen - 1] == '\n')
+                proposal[plen - 1] = '\0';
+            if (strcmp(proposal, "/noise") == 0) {
+                if (!libp2p_net_multistream_write_protocol(tcp_stream, "/noise\n"))
+                    break;
+                secured = 1;
+            } else {
+                libp2p_logger_info("v2_listen", "Rejecting security proposal %s with na (fd %d)\n",
+                                   proposal, fd);
+                if (!libp2p_net_multistream_write_protocol(tcp_stream, "na\n"))
+                    break;
+            }
+        }
+        if (!secured) {
+            libp2p_logger_error("v2_listen", "Security negotiation failed on fd %d\n", fd);
+            tcp_stream->close(tcp_stream);
+            return 0;
+        }
     }
     libp2p_logger_info("v2_listen", "Multistream accepted /noise on fd %d\n", fd);
 
