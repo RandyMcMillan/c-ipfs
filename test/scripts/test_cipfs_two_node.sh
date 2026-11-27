@@ -80,6 +80,11 @@ PID_A=$!
 
 wait_for_log "$LOG_B" "is ready on port" "daemon B startup"
 wait_for_log "$LOG_A" "is ready on port" "daemon A startup"
+for port in 4002 4001; do
+    if ! lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+        fail "port $port not listening after daemon start (stale daemon holding it?)"
+    fi
+done
 echo "daemons up (A pid $PID_A, B pid $PID_B)"
 
 echo "== B adds a file =="

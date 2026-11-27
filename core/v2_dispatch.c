@@ -268,11 +268,28 @@ struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
     ctx->conn_ctx->session_context = ctx->session;
     ctx->root->stream_context = ctx->conn_ctx;
     if (remote_peer != NULL && remote_peer->id != NULL && remote_peer->id_size > 0) {
-        ctx->session->remote_peer_id = (char*)malloc(remote_peer->id_size + 1);
-        if (ctx->session->remote_peer_id == NULL)
-            goto fail;
-        memcpy(ctx->session->remote_peer_id, remote_peer->id, remote_peer->id_size);
-        ctx->session->remote_peer_id[remote_peer->id_size] = 0;
+        /* Defensive: the id must be printable ASCII of plausible length;
+         * garbage here means the caller handed us a stale pointer. */
+        size_t plaus = remote_peer->id_size;
+        if (plaus > 128)
+            plaus = 128;
+        int printable = 1;
+        for (size_t i = 0; i < plaus; i++) {
+            unsigned char c = (unsigned char)remote_peer->id[i];
+            if (c < 0x21 || c > 0x7e) { printable = 0; break; }
+        }
+        if (printable && remote_peer->id_size <= 128) {
+            ctx->session->remote_peer_id = (char*)malloc(remote_peer->id_size + 1);
+            if (ctx->session->remote_peer_id == NULL)
+                goto fail;
+            memcpy(ctx->session->remote_peer_id, remote_peer->id, remote_peer->id_size);
+            ctx->session->remote_peer_id[remote_peer->id_size] = 0;
+        } else {
+            libp2p_logger_error("v2_dispatch",
+                                "wrap: rejecting implausible remote peer id (size=%zu first=%02x)\n",
+                                remote_peer->id_size,
+                                (unsigned char)remote_peer->id[0]);
+        }
     }
 
     struct Stream* out = (struct Stream*)calloc(1, sizeof(struct Stream));
