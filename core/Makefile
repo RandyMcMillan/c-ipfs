@@ -21,7 +21,7 @@ OBJS = builder.o daemon.o null.o ping.o bootstrap.o ipfs_node.o api.o client_api
 # with the v2 include directory FIRST so headers that exist in both trees
 # (conn/yamux.h, conn/multistream.h, peer/peerstore.h, utils/logger.h)
 # resolve to the v2 versions. Other core files keep v1-first resolution.
-v2_listen.o: v2_listen.c $(DEPS)
+v2_listen.o: v2_listen.c
 	$(CC) -c -o $@ $< -I../c-libp2p/v2/include $(CFLAGS)
 
 all: $(OBJS)
