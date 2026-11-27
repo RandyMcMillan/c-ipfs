@@ -1,12 +1,48 @@
 # Protocol Compliance Analysis — c-ipfs vs Kubo v0.43.1
 
 **Date:** 2026-10-17  
+**Revised:** 2026-11-27 (code-derived re-assessment; see "Revision notes" below)  
 **c-ipfs baseline:** `master @ 6c81341` (working tree has uncommitted `core/api.c` gateway fix + `test/Makefile`)  
 **Kubo baseline:** `/Users/Shared/github/kubo @ v0.43.1` (`acc53c093`)  
 **Target profile:** `ipfs-compatibility-profile.json` (declares Kubo v0.43.0; Kubo has since shipped v0.43.1 with minor fixes)  
 **Scope:** libp2p, IPLD/multiformats, UnixFS, repository, routing/bitswap, naming, daemon/HTTP API/CLI/gateway.
 
 This report is a static + evidence-based audit. It does not re-run the full Kubo interop harness; the harness (`test/scripts/test_kubo_interop.sh`) currently stops at the Noise/multistream swarm-connect step, which is the primary P0 blocker.
+
+## Revision notes (2026-11-27)
+
+The 2026-11-27 revision re-derived every protocol claim below from source code
+(protocol IDs, handler registrations, wire codecs) rather than from the prior
+reports or compatibility docs. Headline deltas from the 2026-10-17 assessment:
+
+- **The v2 listener is live but serves only Identify.** The daemon accept loop
+  (`core/null.c:288`) runs the v2 stack (multistream → `/noise` → Noise XX →
+  yamux) and dispatches inbound streams to `/ipfs/id/1.0.0` only
+  (`core/v2_listen.c:112-118`). The v1 swarm protocol-handler vector — which
+  contains the inbound Kademlia and Bitswap handlers — is still built
+  (`core/ipfs_node.c:42-107`) but is no longer reachable from the accept loop
+  (the v1 connection path in `core/null.c:290-299` is commented out). Inbound
+  DHT/bitswap are therefore dead at runtime even though the handlers exist.
+- **QUIC is wired, not scaffold.** `/udp/…/quic-v1` listen (per configured swarm
+  addr, behind `HAS_LSQUIC`) and dial paths are compiled into the daemon
+  (`core/null.c:156-224`, `c-libp2p/v2/src/net/quic_listen.c`,
+  `c-libp2p/v2/src/net/quic_dial.c`). WebSocket gained a dial fallback
+  (`core/http_request.c:498`) but still has no listener.
+- **No `/ipfs/ping/1.0.0`.** `ipfs ping` sends a DHT `MESSAGE_TYPE_PING`
+  instead (`routing/online.c:470-504`), which Kubo DHT-client peers do not
+  answer.
+- **libp2p TLS 1.3 exists for QUIC** (`c-libp2p/v2/src/conn/tls.c`) but is not
+  offered over TCP (TCP is Noise-only).
+- **Gossipsub was found to be wire-broken where the old report said only
+  "scaffold":** the GRAFT/PRUNE encoders use ControlMessage field numbers 4/5;
+  the spec uses graft=3, prune=4 (`pubsub/gossipsub.c:70,101`). The topic
+  string is `/meshsub/1.0.0`; Kubo speaks `/meshsub/1.1.0`. No handler is
+  registered anywhere; only unit tests reference the encoders.
+- Newly recorded wire defects: AutoNAT DialResponse length field is a single
+  byte (overflows >255-byte bodies, `c-libp2p/autonat/autonat.c:51-62`); IPNS
+  records are always published with sequence=1 (`namesys/publisher.c:243-248`);
+  DHT provide advertises `/ip4/127.0.0.1/tcp/…` as the provider address
+  (`routing/online.c:408`).
 
 ## 1. Executive summary
 
@@ -16,20 +52,22 @@ This report is a static + evidence-based audit. It does not re-run the full Kubo
 | IPLD codecs | Partial | `raw` and `dag-pb` implemented; `dag-cbor` is link-tag-only (no general encoder/decoder). Selectors not implemented. |
 | UnixFS v1 | Partial | Files/dirs/symlinks, HAMT, chunking implemented; balanced/trickle layouts and mtime/mode metadata partly handled; no Kubo interop tests. |
 | Repository (blockstore/datastore/pins/GC) | Partial | FlatFS + LMDB, sharded blockstore, pins, repo lock, GC; filestore/provider reannouncement unverified. |
-| libp2p (TCP/multistream/Noise/Yamux/Identify) | Partial — P0 | Outbound Noise XX works against Kubo; inbound listener still SECIO; v2 Identify scaffolded but not wired into daemon. |
-| QUIC / WebSocket transports | Scaffold | Code compiles behind `HAS_LSQUIC`/`HAS_LIBWEBSOCKETS`; not linked into default build; no dial/listen integration. |
-| Kademlia DHT | Partial | Message encoding + iterative lookup with alpha=3 and XOR ordering; bucket splitting/splitting and provider re-provide incomplete. |
-| Bitswap | Partial | Message encoding (want-have/block/cancel/presence) present; no session/ledger/scheduling layer; multi-node tests disabled. |
-| IPNS | Partial | V1 + partial V2 signing/verification; pubsub distribution and recursive resolution incomplete. |
+| libp2p (TCP/multistream/Noise/Yamux/Identify) | Partial | Noise XX works inbound + outbound; Identify live in daemon (TCP and QUIC listeners); inbound serves Identify only — bitswap/kad handlers orphaned (see §3.5.4). |
+| QUIC / WebSocket transports | Partial | QUIC-v1 dial+listen wired behind `HAS_LSQUIC` (interop unverified); WS dial fallback exists, no WS listener; WebTransport/WebRTC-direct absent. |
+| NAT traversal (relay v2 / AutoNAT / DCUtR / hole punching) | Not started | Config flags + relay-hint vectors and AutoNAT protobuf encoders only; no protocol handlers. |
+| mDNS LAN discovery | Partial | Service wired (`c-libp2p/discovery/discovery.c:158-164`); end-to-end verification pending. |
+| Kademlia DHT | Partial | All 6 kad message types have client+server handlers, but inbound handlers are unreachable at runtime; iterative lookup capped at 2 rounds; provide goes to all connected peers and advertises 127.0.0.1. |
+| Bitswap | Partial | Wire format complete; decision engine + want manager + peer request queue present; outbound fetch path works; inbound handler not dispatched at runtime (same wiring gap as DHT). |
+| IPNS | Partial | V1 + partial V2 signing/verification; publish always uses sequence=1; pubsub distribution and recursive resolution incomplete. |
 | DNSLink | Partial | Resolver + `_dnslink` fallback + `/ipns/<domain>` gateway path present; cache and robustness need work. |
 | HTTP Gateway | Partial (good progress) | Range requests, CORS, directory listings, index.html, trustless `?format=raw`, DNSLink, HEAD/OPTIONS, Kubo extension headers. |
-| HTTP API (/api/v0) | Partial | 15 Kubo RPC endpoints implemented; ~25+ Kubo endpoints missing. |
+| HTTP API (/api/v0) | Partial | 19 top-level commands advertised (`core/http_request.c:1345`); most Kubo endpoint families missing (bitswap, dht, pubsub, files/MFS, refs, stats, cid, routing…). |
 | CLI | Partial | 12 top-level verbs; Kubo exposes 30+. Many operations only via HTTP API or not at all. |
-| GossipSub/PubSub | Scaffold | Not functional. |
+| GossipSub/PubSub | Scaffold — wire-broken | Encoders not registered as a protocol handler; GRAFT/PRUNE field numbers off-by-one vs spec; version string `/meshsub/1.0.0` vs Kubo's `/meshsub/1.1.0`. |
 | Resource management | Not started | No connection/bandwidth limits. |
 | Fuzzing/security hardening | Not started | No fuzz targets. |
 
-**Bottom line:** c-ipfs is a credible partial implementation with strong UnixFS/gateway/DHT-basics coverage and a working outbound Noise handshake, but it is **not yet Kubo-interoperable end-to-end**: `swarm connect` to a Kubo peer is blocked by the inbound/security path and the v2 daemon wiring. Protocol-level gaps are concentrated in libp2p v2 stack wiring, Bitswap sessions, Kademlia standard compliance, IPNS v2, and API/CLI surface area.
+**Bottom line:** c-ipfs is a credible partial implementation with strong UnixFS/gateway coverage, a working Noise/Identify path in both directions, and QUIC dial/listen code wired behind a build flag — but it is **not yet Kubo-interoperable end-to-end**: the live listener serves Identify only (inbound bitswap/kad handlers are orphaned), there is no `/ipfs/ping/1.0.0`, gossipsub is unregistered and wire-broken, and relay/AutoNAT/hole-punching are absent. Protocol-level gaps are now concentrated in inbound dispatch, reachability (ping/relay/AutoNAT/DCUtR), gossipsub correctness, Kademlia standard compliance, IPNS sequence handling, and API/CLI surface area.
 
 ## 2. Methodology
 
@@ -38,6 +76,7 @@ This report is a static + evidence-based audit. It does not re-run the full Kubo
 3. Diffed Kubo's `rootSubcommands` (`core/commands/root.go`) against c-ipfs CLI verbs (`main/main.c::parse_arguments`) and HTTP dispatch (`core/http_request.c::ipfs_core_http_request_process`).
 4. Inspected `transport/{quic,ws}_transport.c`, `ipld/dag_cbor.c`, `namesys/*`, `exchange/bitswap/*`, `routing/*`, `core/api.c`.
 5. Reviewed existing `PROTOCOL_GAPS.md`, `PROGRESS_UPDATE.md`, `RESUME_PLAN.md`.
+6. **2026-11-27 revision:** re-derived the protocol inventory from source alone — protocol-ID string constants, protocol-handler registrations, daemon wiring (`core/null.c` accept loop, `core/v2_listen.c` dispatch, `core/ipfs_node.c` handler vector), and wire codec field numbers — without relying on any prior report or compatibility doc. Kubo-side claims use the Kubo v0.43/go-libp2p ≥0.42 protocol set as baseline. No new interop runs were performed.
 
 ## 3. Feature-by-feature compliance
 
@@ -76,52 +115,69 @@ This report is a static + evidence-based audit. It does not re-run the full Kubo
 
 | Transport | c-ipfs | Kubo v0.43 | Status |
 |---|---|---|---|
-| TCP | Yes (legacy + v2) | Yes | Partial |
-| QUIC | Scaffold only | Yes (quic-v1) | Not conformant |
-| WebSocket | Scaffold only | Yes | Not conformant |
-| Relay/AutoNAT/Hole punching/mDNS | No | Yes | Not started |
+| TCP | Yes — IPv4 listener, IPv4/IPv6 dial | Yes | Partial (no TCP listener on IPv6) |
+| QUIC (quic-v1) | Dial + listen wired behind `HAS_LSQUIC` (`core/null.c:156-224`, `c-libp2p/v2/src/net/quic_{dial,listen}.c`) | Yes (quic-v1) | Partial — interop unverified |
+| WebSocket | Dial-only fallback in swarm-connect (`core/http_request.c:498`); `ws_listen` exists but daemon never starts it | Yes (dial + listen) | Partial |
+| WebTransport | No | Yes | Not implemented |
+| WebRTC-direct | No | Yes (default-on since Kubo 0.30) | Not implemented |
+| DNSADDR bootstrap | Recursive TXT resolver, materializes `/dns4` → `/ip4` (`transport/dnsaddr_resolver.c`, `repo/config/bootstrap_peers.c`) | Yes | Partial — needs end-to-end tests |
+| Relay v2, AutoNAT, DCUtR | Config flags, relay-hint vectors, AutoNAT encoders only | Yes | Not started |
+| mDNS | Wired (`c-libp2p/discovery/discovery.c:158-164`) | Yes | Partial — verification pending |
 
 #### 3.5.2 Security
 
 | Protocol | c-ipfs | Kubo v0.43 | Status |
 |---|---|---|---|
-| SECIO | Legacy only | Removed | Deprecated (should not be default) |
-| Noise XX | Outbound + inbound listener scaffold | Required | Partial — P0 |
-| TLS 1.3 | No | Supported | Not implemented |
+| SECIO | Still built and registered (`core/ipfs_node.c:46`) but never negotiated (dialer skips it, `c-libp2p/conn/dialer.c:284`) | Removed (2020) | Dead weight — should be deleted |
+| Noise XX | Inbound + outbound, `Noise_XX_25519_ChaChaPoly_SHA256` (`c-libp2p/v2/src/conn/noise.c:553,799`) | Required | Working (per interop test) |
+| TLS 1.3 | libp2p-TLS over QUIC only (`c-libp2p/v2/src/conn/tls.c`, `core/null.c:173`) | Yes (QUIC and TCP) | Partial — not offered over TCP |
 
 #### 3.5.3 Multiplexers
 
 | Muxer | c-ipfs | Kubo v0.43 | Status |
 |---|---|---|---|
-| yamux | Legacy + v2 basic frames | Yes | Partial (no window/ping/goaway in v2) |
-| mplex | No | Yes (fallback) | Not implemented |
+| yamux | Real implementation: WINDOW_UPDATE+SYN on stream open, FIN, windowing (`c-libp2p/yamux/yamux.c:437-446,717`); v2 session in `c-libp2p/v2/src/conn/yamux.c` | Yes | Partial — PING/GO_AWAY unhandled |
+| mplex | Scaffold registered (`core/ipfs_node.c:57-58`, `/mplex/6.7.0`) | Removed from go-libp2p | Dead weight — no peer to interoperate with |
 
 #### 3.5.4 Multistream-select / Identify
 
 - **Outbound chain:** `TCP → /multistream/1.0.0 → /noise → Noise → /multistream/1.0.0 → /yamux/1.0.0` works (per `PROTOCOL_GAPS.md`).
-- **Bridge stream bug:** resolved by classifying bridge streams as `STREAM_TYPE_BRIDGE` (`c-libp2p/net/stream.c`, `transport/stream_bridge.c`).
-- **Identify v2:** encoder present (`c-libp2p/v2/src/identify/identify_v2.c`) encoding fields 1–6; not wired into daemon; peerstore extended with `public_key`/`listen_addrs`.
-- **P0 remaining:** inbound listener (`core/null.c`) still SECIO; daemon dial path not consistently v2; Identify not wired.
+- **Inbound chain (live daemon):** same negotiation, then yamux stream dispatch — **Identify only** (`core/v2_listen.c:112-118`). All other inbound protocols get "No handler" and the stream is closed. The QUIC listener behaves identically (`core/v2_listen.c:215-219`).
+- **Orphaned v1 handlers:** the v1 swarm vector still builds inbound handlers for secio, journal, kad, bitswap, multistream, yamux, mplex, identify (`core/ipfs_node.c:42-107`), but the daemon accept loop never dispatches to it (`core/null.c:288` vs commented-out block at `core/null.c:290-299`). Inbound kad/bitswap are dead code at runtime until re-wired.
+- **Identify fields:** the daemon sends publicKey (1), listenAddrs (2), protocolVersion (5, `ipfs/0.1.0`), agentVersion (6, `c-ipfs/0.1.0`) — but never protocols (3) or observedAddr (4) (`c-libp2p/v2/src/identify/identify_v2.c:90-127`). Consequences: no observed-address NAT feedback; peers cannot discover our supported protocols via Identify.
+- **No `/ipfs/id/push/1.0.0`.**
+
+#### 3.5.5 Ping protocol (`/ipfs/ping/1.0.0`)
+
+- **Status:** Not implemented. `ipfs ping` and the peer-maintenance loop send a DHT `MESSAGE_TYPE_PING` over an open kad stream instead (`routing/online.c:470-504`, `core/null.c:144-149`).
+- **Interop impact:** Kubo's `ipfs ping` uses `/ipfs/ping/1.0.0`; Kubo DHT-client peers do not answer kad PING messages. Cross-implementation `ping` fails in both directions.
 
 ### 3.6 Routing (Kademlia DHT)
 
 - **Evidence:** `routing/k_routing.c`, `routing/online.c`, `c-libp2p/routing/dht*.c`.
 - **Status:** Partial.
-- **Implemented:** message encoding, FIND_NODE/GET_VALUE/PUT_VALUE, iterative lookup with alpha=3 and XOR candidate ordering, backoff.
-- **Gaps:** standard bucket splitting/maintenance, provider record expiration + re-provide, signed provider records validation, bootstrap robustness (dnsaddr partially done).
+- **Implemented:** all 6 kad/1.0.0 message types (PUT_VALUE, GET_VALUE, ADD_PROVIDER, GET_PROVIDERS, FIND_NODE, PING) with client and server handlers (`c-libp2p/routing/dht_protocol.c:494-513`); XOR-ordered candidate ranking with alpha=3 per round (`routing/online.c:49-68`).
+- **Gaps:**
+  - Iterative lookup terminates after 2 rounds regardless of remaining closeness (`routing/online.c:122,329`); Kubo iterates until no closer peers are returned.
+  - `Provide` sends ADD_PROVIDER to **all** connected peers instead of the K closest to the key (`routing/online.c:439-456`).
+  - The provider record advertises `/ip4/127.0.0.1/tcp/…` — unreachable to remote peers; Kubo uses observed addresses (`routing/online.c:404-412`).
+  - Inbound kad handlers exist in the v1 vector but are **not reachable at runtime** (see §3.5.4); remote peers cannot query us.
+  - Standard bucket splitting/maintenance, provider record expiration + re-provide, signed provider record validation.
 - **Kubo reference:** `routing/`, `core/commands/dht.go`, `core/commands/routing.go`.
 
 ### 3.7 Bitswap
 
 - **Evidence:** `exchange/bitswap/*`.
 - **Status:** Partial.
-- **Implemented:** message encoding with want-have/want-block/cancel/presence; wantlist queue; future; peer request queue.
-- **Gaps:** session deduplication, ledgers, scheduling, verification, retry policy, provider/DHT fallback. Multi-node tests disabled (timing).
+- **Implemented:** full 1.2.0 wire format — wantlist entries (block/cancel/priority/wantType/sendDontHave), `full` flag, payload blocks with CID prefix, blockPresence (`exchange/bitswap/message.c`); decision engine, want manager, peer request queue, futures (`engine.c`, `want_manager.c`, `wantlist_queue.c`, `future.c`, `peer_request_queue.c`); outbound dial on `/ipfs/bitswap/1.2.0` (`exchange/bitswap/network.c:39`).
+- **Gaps:**
+  - Inbound bitswap handler is built into the v1 vector but **not dispatched at runtime** (see §3.5.4) — the node can fetch from Kubo peers but cannot serve them.
+  - Session deduplication, retry policy, provider/DHT fallback unverified; multi-node tests disabled (timing).
 - **Kubo reference:** `exchange/bitswap/`, `core/commands/bitswap.go`.
 
 ### 3.8 Naming (IPNS / DNSLink)
 
-- **IPNS:** V1 + partial V2 (signing/verification, embedded pubkey, LMDB for large records). Gaps: v2 protobuf `data` field completeness, EOL/validity enforcement, pubsub distribution, recursive resolution, cache policy.
+- **IPNS:** V1 + partial V2 (signing/verification, embedded pubkey, LMDB for large records). Publish path: stores locally, then sends PUT_VALUE to the 10 nearest peers (`namesys/publisher.c:384`). Known defects: sequence is always 1 and never persisted/incremented (`namesys/publisher.c:243-248`), so successive publishes do not supersede. Gaps: v2 protobuf `data` field completeness, EOL/validity enforcement, pubsub distribution, recursive resolution, cache policy.
 - **DNSLink:** resolver with `_dnslink` fallback and gateway integration; recursive DNSADDR bootstrap partially implemented (`transport/dnsaddr_resolver.c`).
 - **Kubo reference:** `namesys/*`, `core/commands/name.go`, `core/commands/resolve.go`, `dnslink/*`.
 
@@ -147,7 +203,10 @@ Kubo exposes 30+ (see §2 of Kubo `--help`). Large surface gap; many commands ha
 
 ### 3.12 PubSub / GossipSub
 
-- **Status:** Scaffold (`pubsub/gossipsub.c`, `pubsub/ipns_pubsub.c`) not functional.
+- **Status:** Scaffold — and wire-broken where implemented.
+- `pubsub/gossipsub.c` (192 lines) contains only hand-rolled protobuf encoders/parsers for GRAFT and PRUNE. Nothing registers a `/meshsub/*` protocol handler; the only callers are unit tests (`test/testit.c:262-263`).
+- **Wire defect:** the encoders put GRAFT at ControlMessage field 4 and PRUNE at field 5 (`pubsub/gossipsub.c:70,101`); the spec numbers them graft=3, prune=4 (ihave=1, iwant=2). Messages would be misread by any conforming peer even after wiring.
+- **Version skew:** the topic string is `/meshsub/1.0.0` (GOSSIPSUB_ID_v1_1, `pubsub/gossipsub.c:6`); Kubo v0.43 speaks `/meshsub/1.1.0` (gossipsub v1.1 with peer exchange and scoring).
 - **Kubo reference:** `core/commands/pubsub.go`, `p2p/pubsub/*`.
 
 ### 3.13 Resource management
@@ -171,12 +230,14 @@ Kubo exposes 30+ (see §2 of Kubo `--help`). Large surface gap; many commands ha
 
 ## 5. Priority recommendations (next work)
 
-1. **P0 (blockers):** Wire v2 Noise into inbound listener (`core/null.c`); make daemon dial path consistently v2; wire Identify v2 into daemon with populated peerstore. Verify `swarm connect` to Kubo succeeds.
-2. **P0:** Confirm bridge-stream fix end-to-end against Kubo (run interop script).
-3. **P1:** Kademlia standard compliance (buckets, re-provide); Bitswap sessions/cancel/presence; Yamux window/ping/goaway.
-4. **P1:** IPNS v2 completeness; DAG-CBOR full codec; DNSADDR bootstrap tests.
-5. **P2:** QUIC/WebSocket real dial/listen; GossipSub; resource manager; fuzz targets; expand HTTP API + CLI surface to Kubo parity.
-6. **Cross-cutting:** Enable disabled multi-node tests only after root causes fixed; add Kubo interop tests for each newly claimed capability (per evidence policy).
+1. **P0 (blocker):** Re-wire inbound protocol dispatch. The v2 listener must route non-Identify streams to the existing kad/bitswap handlers (move them out of the orphaned v1 vector, `core/v2_listen.c:112-118`, `core/ipfs_node.c:42-107`). Without this the node cannot serve content or answer DHT queries, no matter how complete those handlers are.
+2. **P0:** Add `/ipfs/ping/1.0.0` so `ipfs ping` interoperates with Kubo (today it sends DHT PING, `routing/online.c:470-504`).
+3. **P0:** Fix the gossipsub wire bugs (field numbering, `/meshsub/1.1.0` string) before any pubsub wiring work, or the mesh will misbehave against Kubo.
+4. **P1:** Verify QUIC dial/listen against Kubo behind `HAS_LSQUIC`; then WS listener wiring (dial fallback already exists).
+5. **P1:** Kademlia standard compliance: unround-capped iterative lookup, provide-to-closest, observed (not 127.0.0.1) provider addresses, buckets, re-provide.
+6. **P1:** IPNS sequence persistence; AutoNAT encoder length fix; observedAddr/protocols in Identify; `/ipfs/id/push/1.0.0`.
+7. **P2:** Relay v2 + AutoNAT client + DCUtR hole punching; WebTransport/WebRTC-direct; resource manager; fuzz targets; expand HTTP API + CLI surface to Kubo parity.
+8. **Cross-cutting:** Enable disabled multi-node tests only after root causes fixed; add Kubo interop tests for each newly claimed capability (per evidence policy).
 
 ## 6. Compliance posture vs evidence policy
 
