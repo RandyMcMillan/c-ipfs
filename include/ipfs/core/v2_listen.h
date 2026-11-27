@@ -1,6 +1,8 @@
 #ifndef IPFS_CORE_V2_LISTEN_H
 #define IPFS_CORE_V2_LISTEN_H
 
+struct Libp2pV2Stream;
+
 #include "ipfs/core/ipfs_node.h"
 #include "libp2p/net/quic.h"
 
@@ -31,3 +33,10 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode* local_node);
 void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct IpfsNode* local_node);
 
 #endif
+
+/** Multistream negotiation on an already-secured v2 stream (header echo +
+ * proposal echo); returns the negotiated protocol without the newline. */
+int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream* stream, char* protocol, size_t maxlen);
+
+/** Send our Identify response (pubkey, listen addrs, protocols, versions). */
+void ipfs_v2_listen_send_identify(struct Libp2pV2Stream* stream, struct IpfsNode* local_node);

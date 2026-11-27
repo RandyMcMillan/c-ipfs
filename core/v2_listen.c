@@ -22,7 +22,7 @@ struct v2_listen_thread_ctx {
     struct IpfsNode *local_node;
 };
 
-static int v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
+int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
 {
     if (!stream || !protocol || maxlen == 0)
         return 0;
@@ -56,7 +56,7 @@ static int v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol
     return 1;
 }
 
-static void v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode *local_node)
+void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode *local_node)
 {
     char **listen_addrs = NULL;
     size_t listen_count = 0;
@@ -104,7 +104,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             break;
 
         char protocol[128];
-        if (!v2_listen_read_protocol(stream, protocol, sizeof(protocol))) {
+        if (!ipfs_v2_listen_read_protocol(stream, protocol, sizeof(protocol))) {
             libp2p_logger_error("v2_listen", "Failed to read protocol on new stream\n");
             stream->close(stream);
             continue;
@@ -113,7 +113,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
         if (strcmp(protocol, "/ipfs/id/1.0.0") == 0) {
             /* go-libp2p identify is a push protocol: the initiator opens a
              * stream and the responder sends its Identify info immediately. */
-            v2_listen_send_identify(stream, local_node);
+            ipfs_v2_listen_send_identify(stream, local_node);
             stream->close(stream);
         } else {
             /* Dispatch takes ownership of the stream and closes it in all
@@ -208,7 +208,7 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
         }
 
         char protocol[128];
-        if (!v2_listen_read_protocol(inbound, protocol, sizeof(protocol))) {
+        if (!ipfs_v2_listen_read_protocol(inbound, protocol, sizeof(protocol))) {
             libp2p_logger_error("v2_quic_listen", "Failed to read inbound protocol\n");
             inbound->close(inbound);
             continue;
@@ -223,7 +223,7 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
         /* Inbound stream: Kubo initiated it as an Identify request.  Send our
          * Identify response and close it so Kubo sees EOF, then open our own
          * outbound Identify request stream and read Kubo's response. */
-        v2_listen_send_identify(inbound, local_node);
+        ipfs_v2_listen_send_identify(inbound, local_node);
         libp2p_logger_info("v2_quic_listen", "Sent QUIC Identify response on inbound stream; closing it\n");
         inbound->close(inbound);
 
@@ -330,7 +330,7 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
      * multistream-select here (header, then /yamux/1.0.0 proposal). Echo
      * both before starting the server-side yamux session. */
     char muxer_protocol[128];
-    if (!v2_listen_read_protocol(noise_stream, muxer_protocol, sizeof(muxer_protocol)) ||
+    if (!ipfs_v2_listen_read_protocol(noise_stream, muxer_protocol, sizeof(muxer_protocol)) ||
         strcmp(muxer_protocol, "/yamux/1.0.0") != 0) {
         libp2p_logger_error("v2_listen", "Muxer negotiation failed on fd %d (got %s)\n", fd,
                             muxer_protocol);

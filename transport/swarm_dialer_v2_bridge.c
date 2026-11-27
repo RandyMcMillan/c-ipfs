@@ -594,3 +594,183 @@ void ipfs_v2_stream_free(ipfs_v2_stream_bridge_t *bridge)
 
     free(bridge);
 }
+
+/* ---------------------------------------------------------------------------
+ * Cached v2 client sessions with inbound dispatch.
+ *
+ * The daemon's swarm connect dials through the v2 stack and KEEPS the
+ * session, so when the remote peer reuses the connection (e.g. kubo's ping
+ * after `swarm connect`), its inbound streams arrive on the v2 client
+ * session and are dispatched to the same handlers as listener-accepted
+ * streams. This replaces the legacy v1 connection for reused traffic.
+ * ------------------------------------------------------------------------- */
+
+#include <pthread.h>
+#include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/v2_dispatch.h"
+#include "ipfs/core/v2_listen.h"
+
+struct v2_session_entry {
+    char peer_id[128];
+    struct YamuxSession* session;
+    struct IpfsNode* node;
+    struct v2_session_entry* next;
+};
+
+static struct v2_session_entry* g_v2_sessions;
+static pthread_mutex_t g_v2_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
+
+struct v2_accept_args {
+    struct YamuxSession* session;
+    struct IpfsNode* node;
+};
+
+static void* v2_cached_accept_thread(void* arg) {
+    struct v2_accept_args* a = (struct v2_accept_args*)arg;
+    libp2p_v2_logger_info("v2-bridge", "client accept loop started\n");
+
+    for (;;) {
+        struct Libp2pV2Stream* stream = libp2p_yamux_stream_accept(a->session);
+        if (stream == NULL)
+            break;
+
+        char protocol[128];
+        if (!ipfs_v2_listen_read_protocol(stream, protocol, sizeof(protocol))) {
+            stream->close(stream);
+            continue;
+        }
+
+        if (strcmp(protocol, "/ipfs/id/1.0.0") == 0) {
+            /* Peer-initiated identify: respond and close, like the listener. */
+            ipfs_v2_listen_send_identify(stream, a->node);
+            stream->close(stream);
+            continue;
+        }
+
+        /* Takes ownership of the stream (closes in all paths). */
+        ipfs_v2_dispatch_stream(stream, protocol, a->node, NULL);
+    }
+
+    libp2p_v2_logger_info("v2-bridge", "client accept loop ended; dropping cached session\n");
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    struct v2_session_entry** cur = &g_v2_sessions;
+    while (*cur != NULL) {
+        if ((*cur)->session == a->session) {
+            struct v2_session_entry* dead = *cur;
+            *cur = dead->next;
+            free(dead);
+            break;
+        }
+        cur = &(*cur)->next;
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+
+    libp2p_yamux_session_free(a->session);
+    free(a);
+    return NULL;
+}
+
+int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* private_key,
+                        struct IpfsNode* node, struct YamuxSession** out_session) {
+    if (out_session != NULL)
+        *out_session = NULL;
+    if (multiaddr_str == NULL || private_key == NULL || node == NULL)
+        return -EINVAL;
+
+    if (peer_id != NULL && peer_id[0] != 0) {
+        pthread_mutex_lock(&g_v2_sessions_lock);
+        for (struct v2_session_entry* e = g_v2_sessions; e != NULL; e = e->next) {
+            if (strcmp(e->peer_id, peer_id) == 0) {
+                pthread_mutex_unlock(&g_v2_sessions_lock);
+                libp2p_v2_logger_info("v2-bridge", "reusing cached v2 session for %s\n", peer_id);
+                if (out_session != NULL)
+                    *out_session = e->session;
+                return 0;
+            }
+        }
+        pthread_mutex_unlock(&g_v2_sessions_lock);
+    }
+
+    char ip[INET6_ADDRSTRLEN];
+    uint16_t port = 0;
+    if (!bridge_parse_multiaddr(multiaddr_str, ip, sizeof(ip), &port))
+        return -EINVAL;
+
+    struct Libp2pV2Stream* transport_stream = libp2p_net_tcp_dial(ip, port);
+    if (transport_stream == NULL)
+        return -ECONNREFUSED;
+
+    if (!libp2p_v2_net_multistream_connect(transport_stream) ||
+        !libp2p_net_multistream_negotiate_protocol(transport_stream, "/noise")) {
+        transport_stream->close(transport_stream);
+        return -EPROTO;
+    }
+
+    const noise_identity_callbacks_t* noise_cbs = ipfs_noise_rsa_callbacks();
+    struct Libp2pV2Stream* noise_stream = libp2p_noise_handshake_raw(transport_stream, private_key, NULL, noise_cbs);
+    if (noise_stream == NULL) {
+        transport_stream->close(transport_stream);
+        return -ECONNABORTED;
+    }
+
+    if (!libp2p_v2_net_multistream_connect(noise_stream) ||
+        !libp2p_net_multistream_negotiate_protocol(noise_stream, "/yamux/1.0.0")) {
+        noise_stream->close(noise_stream);
+        return -EPROTONOSUPPORT;
+    }
+
+    struct YamuxSession* session = libp2p_yamux_session_new(noise_stream, 0);
+    if (session == NULL) {
+        noise_stream->close(noise_stream);
+        return -ENOMEM;
+    }
+
+    /* Send our Identify on an outbound stream (best effort). */
+    struct Libp2pV2Stream* id_stream = libp2p_yamux_stream_open(session);
+    if (id_stream != NULL) {
+        if (libp2p_net_multistream_write_protocol(id_stream, "/multistream/1.0.0\n")) {
+            char msg[256];
+            if (libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg)) &&
+                libp2p_net_multistream_write_protocol(id_stream, "/ipfs/id/1.0.0\n") &&
+                libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg))) {
+                ipfs_v2_listen_send_identify(id_stream, node);
+            }
+        }
+        id_stream->close(id_stream);
+    }
+
+    struct v2_accept_args* args = (struct v2_accept_args*)calloc(1, sizeof(*args));
+    struct v2_session_entry* entry = (struct v2_session_entry*)calloc(1, sizeof(*entry));
+    if (args == NULL || entry == NULL) {
+        free(args);
+        free(entry);
+        libp2p_yamux_session_free(session);
+        return -ENOMEM;
+    }
+    args->session = session;
+    args->node = node;
+    if (peer_id != NULL)
+        snprintf(entry->peer_id, sizeof(entry->peer_id), "%s", peer_id);
+    entry->session = session;
+    entry->node = node;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    entry->next = g_v2_sessions;
+    g_v2_sessions = entry;
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, v2_cached_accept_thread, args) != 0) {
+        pthread_mutex_lock(&g_v2_sessions_lock);
+        g_v2_sessions = entry->next;
+        pthread_mutex_unlock(&g_v2_sessions_lock);
+        free(entry);
+        free(args);
+        libp2p_yamux_session_free(session);
+        return -EIO;
+    }
+    pthread_detach(tid);
+
+    if (out_session != NULL)
+        *out_session = session;
+    return 0;
+}

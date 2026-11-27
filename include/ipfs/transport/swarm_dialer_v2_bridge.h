@@ -10,6 +10,9 @@ extern "C" {
 
 typedef struct ipfs_v2_stream_bridge ipfs_v2_stream_bridge_t;
 
+struct IpfsNode;
+struct YamuxSession;
+
 /**
  * Dial a peer over the v2 wire protocol stack.
  *
@@ -28,6 +31,25 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
 ssize_t ipfs_v2_stream_write(ipfs_v2_stream_bridge_t *bridge, const void *buf, size_t count);
 ssize_t ipfs_v2_stream_read(ipfs_v2_stream_bridge_t *bridge, void *buf, size_t count);
 void ipfs_v2_stream_free(ipfs_v2_stream_bridge_t *bridge);
+
+struct YamuxSession;
+
+/**
+ * Dial a peer over the v2 stack and CACHE the session so reused connections
+ * (inbound streams from the peer) are served by the v2 client accept loop
+ * and dispatched to the node's protocol handlers - replacing the legacy v1
+ * connection for reused traffic. Returns the cached session on later calls
+ * for the same peer id.
+ *
+ * @param multiaddr_str target "/ip4/<ip>/tcp/<port>" style multiaddr
+ * @param peer_id       optional peer id for cache lookup (may be NULL)
+ * @param private_key   local private key handle (struct RsaPrivateKey*)
+ * @param node          the local node (handler context for inbound streams)
+ * @param out_session   optional output of the live session (borrowed)
+ * @returns 0 on success, negative errno on failure
+ */
+int ipfs_v2_dial_cached(const char *multiaddr_str, const char *peer_id, void *private_key,
+                        struct IpfsNode *node, struct YamuxSession **out_session);
 
 #ifdef __cplusplus
 }

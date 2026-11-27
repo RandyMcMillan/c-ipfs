@@ -473,6 +473,46 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 	}
 	if (peer_id != NULL)
 		free(peer_id);
+	peer_id = NULL;
+
+	{ /* v2 first: dial TCP targets through the v2 stack and cache the
+	   * session so reused connections are served v2 end to end. */
+		const char* p2p = strstr(address, "/p2p/");
+		if (p2p != NULL && strstr(address, "/quic-v1") == NULL && strstr(address, "/ws") == NULL) {
+			size_t base_len = (size_t)(p2p - address);
+			char* base = (char*)malloc(base_len + 1);
+			char* peer_id_str = multiaddress_get_peer_id(ma);
+			if (base != NULL) {
+				memcpy(base, address, base_len);
+				base[base_len] = 0;
+				if (ipfs_v2_dial_cached(base, peer_id_str, &local_node->identity->private_key,
+				                        local_node, NULL) == 0) {
+					free(base);
+					if (peer_id_str != NULL)
+						free(peer_id_str);
+					struct Libp2pPeer* v2_peer = libp2p_peer_new_from_multiaddress(ma);
+					if (v2_peer != NULL)
+						libp2p_peerstore_add_peer(local_node->peerstore, v2_peer);
+					*resp = ipfs_core_http_response_new();
+					struct HttpResponse* response = *resp;
+					if (response != NULL) {
+						response->content_type = "application/json";
+						int json_len = 32 + strlen(address);
+						response->bytes = (uint8_t*)malloc(json_len);
+						if (response->bytes) {
+							snprintf((char*)response->bytes, json_len, "{ \"Strings\": [ \"%s\"] }", address);
+							response->bytes_size = strlen((char*)response->bytes);
+						}
+					}
+					multiaddress_free(ma);
+					return 1;
+				}
+				free(base);
+			}
+			if (peer_id_str != NULL)
+				free(peer_id_str);
+		}
+	}
 
 	struct Libp2pPeer* new_peer = libp2p_peer_new_from_multiaddress(ma);
 	if (!libp2p_peer_connect(local_node->dialer, new_peer, local_node->peerstore, local_node->repo->config->datastore, 30)) {
