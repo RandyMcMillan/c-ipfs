@@ -13,8 +13,34 @@
 #include "ipfs/exchange/bitswap/network.h"
 #include "ipfs/exchange/bitswap/peer_request_queue.h"
 #include "ipfs/cid/cid.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
 
-/****
+/* v2 client API (declared by hand: the v1/v2 header trees cannot be mixed
+ * in one TU; all names below are v2-only and resolve to the v2 objects via
+ * link order). */
+#include "../c-libp2p/v2/include/libp2p/net/tcp.h"
+extern struct YamuxSession* libp2p_yamux_session_new(struct Libp2pV2Stream* stream, int is_server);
+extern struct Libp2pV2Stream* libp2p_yamux_stream_open(struct YamuxSession* session);
+extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream* stream, const char* protocol);
+extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, char* buffer, size_t max_len);
+#include "varint.h"
+
+static int bitswap_v2_negotiate(struct Libp2pV2Stream* stream) {
+	char msg[256];
+	if (!libp2p_net_multistream_write_protocol(stream, "/multistream/1.0.0\n"))
+		return 0;
+	if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
+		return 0;
+	if (strcmp(msg, "/multistream/1.0.0\n") != 0)
+		return 0;
+	if (!libp2p_net_multistream_write_protocol(stream, "/ipfs/bitswap/1.2.0\n"))
+		return 0;
+	if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
+		return 0;
+	return strcmp(msg, "/ipfs/bitswap/1.2.0\n") == 0;
+}
+
+/***
  * send a message to a particular peer
  * @param context the BitswapContext
  * @param peer the peer that is the recipient
@@ -22,6 +48,41 @@
  */
 int ipfs_bitswap_network_send_message(const struct BitswapContext* context, struct Libp2pPeer* peer, const struct BitswapMessage* message) {
 	libp2p_logger_debug("bitswap_network", "Sending bitswap message to %s.\n", libp2p_peer_id_to_string(peer));
+
+	/* v2 cached-session path: reuse (or dial) the v2 session for this peer,
+	 * open a bitswap stream, and msgio-varint-frame the message. */
+	if (peer->id != NULL && peer->id_size > 0 && peer->addr_head != NULL && peer->addr_head->item != NULL) {
+		char pid[128];
+		size_t pid_len = peer->id_size < sizeof(pid) - 1 ? peer->id_size : sizeof(pid) - 1;
+		memcpy(pid, peer->id, pid_len);
+		pid[pid_len] = 0;
+		struct YamuxSession* session = NULL;
+		if (ipfs_v2_dial_cached(((struct MultiAddress*)peer->addr_head->item)->string, pid,
+		                        &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
+			struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
+			if (s != NULL && bitswap_v2_negotiate(s)) {
+				size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
+				uint8_t* buf = (uint8_t*)malloc(buf_size);
+				if (buf != NULL && ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
+					uint8_t prefix[12];
+					size_t prefix_len = 0;
+					varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
+					ssize_t w1 = s->write(s, prefix, prefix_len);
+					ssize_t w2 = (w1 == (ssize_t)prefix_len) ? s->write(s, buf, buf_size) : -1;
+					free(buf);
+					if (w2 == (ssize_t)buf_size) {
+						s->close(s);
+						return 1;
+					}
+				} else {
+					free(buf);
+				}
+			}
+			if (s != NULL)
+				s->close(s);
+		}
+	}
+
 	// get a connection to the peer
 	if (peer->connection_type != CONNECTION_TYPE_CONNECTED || peer->sessionContext == NULL) {
 		libp2p_peer_connect(context->ipfsNode->dialer, peer, context->ipfsNode->peerstore, context->ipfsNode->repo->config->datastore, 10);

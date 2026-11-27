@@ -623,11 +623,19 @@ static pthread_mutex_t g_v2_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
 struct v2_accept_args {
     struct YamuxSession* session;
     struct IpfsNode* node;
+    char peer_id[128];
 };
 
 static void* v2_cached_accept_thread(void* arg) {
     struct v2_accept_args* a = (struct v2_accept_args*)arg;
     libp2p_v2_logger_info("v2-bridge", "client accept loop started\n");
+
+    struct Libp2pPeer remote_peer;
+    memset(&remote_peer, 0, sizeof(remote_peer));
+    if (a->peer_id[0] != 0) {
+        remote_peer.id = a->peer_id;
+        remote_peer.id_size = strlen(a->peer_id);
+    }
 
     for (;;) {
         struct Libp2pV2Stream* stream = libp2p_yamux_stream_accept(a->session);
@@ -647,8 +655,10 @@ static void* v2_cached_accept_thread(void* arg) {
             continue;
         }
 
-        /* Takes ownership of the stream (closes in all paths). */
-        ipfs_v2_dispatch_stream(stream, protocol, a->node, NULL);
+        /* Takes ownership of the stream (closes in all paths). The peer
+         * identity lets handlers (e.g. bitswap) attribute the message. */
+        ipfs_v2_dispatch_stream(stream, protocol, a->node,
+                                remote_peer.id != NULL ? &remote_peer : NULL);
     }
 
     libp2p_v2_logger_info("v2-bridge", "client accept loop ended; dropping cached session\n");
@@ -749,6 +759,8 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
     }
     args->session = session;
     args->node = node;
+    if (peer_id != NULL)
+        snprintf(args->peer_id, sizeof(args->peer_id), "%s", peer_id);
     if (peer_id != NULL)
         snprintf(entry->peer_id, sizeof(entry->peer_id), "%s", peer_id);
     entry->session = session;
