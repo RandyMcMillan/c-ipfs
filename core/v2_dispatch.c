@@ -353,6 +353,13 @@ fail:
     return NULL;
 }
 
+struct Libp2pV2Stream* ipfs_v2_dispatch_get_v2(struct Stream* wrapped) {
+    if (wrapped == NULL || wrapped->read != dispatch_read || wrapped->stream_context == NULL)
+        return NULL;
+    struct v2_dispatch_ctx* ctx = dispatch_ctx(wrapped->stream_context);
+    return ctx != NULL ? ctx->v2 : NULL;
+}
+
 struct dispatch_thread_args {
     const struct Libp2pProtocolHandler* handler;
     struct Stream* wrapped;

@@ -24,6 +24,7 @@
 #include "libp2p/utils/vector.h"
 #include "ipfs/core/daemon.h"
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/v2_dispatch.h"
 #include "ipfs/importer/resolver.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
 #include "ipfs/repo/init.h"
@@ -84,9 +85,27 @@ int ipfs_ping_handle_message(const struct StreamMessage* msg, struct Stream* str
 
 	const struct StreamMessage* current = msg;
 	int is_proposal = 1;
+	int empty_reads = 0;
 	struct StreamMessage* owned = NULL;
+	/* v1 channel reads are pump-driven and return 0 when the buffer is
+	 * momentarily empty; v2 dispatch-adapter reads block and return 0 only
+	 * on real EOF. Poll through v1 empties, break on v2 EOF. */
+	int is_dispatch = (ipfs_v2_dispatch_get_v2(stream) != NULL);
 
 	for (;;) {
+		if (is_proposal && current != NULL && current->data != NULL && current->data_size > 0) {
+			/* Ack the protocol proposal on the v1 marshal path (the v2
+			 * dispatcher already acked and its adapter swallows duplicate
+			 * protocol-line writes, so this is safe on both paths). */
+			struct StreamMessage ack;
+			ack.data = (uint8_t*)IPFS_PING_PROTOCOL_ID;
+			ack.data_size = strlen(IPFS_PING_PROTOCOL_ID);
+			ack.error_number = 0;
+			if (!stream->write(stream->stream_context, &ack)) {
+				DBG_SCOPE("ping", "handle_message: proposal ack write failed\n");
+				break;
+			}
+		}
 		if (!is_proposal && current != NULL && current->data != NULL && current->data_size > 0) {
 			DBG_SCOPE("ping", "handle_message: echoing %zu bytes\n", current->data_size);
 			struct StreamMessage echo;
@@ -105,9 +124,15 @@ int ipfs_ping_handle_message(const struct StreamMessage* msg, struct Stream* str
 		}
 		current = NULL;
 		if (!stream->read(stream->stream_context, &owned, 5) || owned == NULL) {
-			DBG_SCOPE("ping", "handle_message: read ended\n");
-			break;
+			if (is_dispatch || ++empty_reads > 50) {
+				DBG_SCOPE("ping", "handle_message: read ended (dispatch=%d, empties=%d)\n",
+				          is_dispatch, empty_reads);
+				break;
+			}
+			usleep(100000); /* v1 pump: wait for more data */
+			continue;
 		}
+		empty_reads = 0;
 		DBG_SCOPE("ping", "handle_message: read %zu bytes\n", owned->data_size);
 		current = owned;
 	}

@@ -63,6 +63,9 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node);
 /** Build the /ipfs/ping/1.0.0 responder handler. */
 struct Libp2pProtocolHandler* ipfs_ping_build_protocol_handler(void);
 
+/** Build the /ipfs/id/push/1.0.0 receiver handler. */
+struct Libp2pProtocolHandler* ipfs_identify_push_build_protocol_handler(void);
+
 /***
  * build an offline IpfsNode
  * @param repo_path where the IPFS repository directory is

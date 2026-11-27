@@ -38,6 +38,14 @@ struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
                                      const struct Libp2pPeer* remote_peer);
 
 /**
+ * If the given legacy Stream is a v2 dispatch adapter, return the underlying
+ * v2 stream (borrowed reference, valid while the adapter lives). Used by
+ * handlers that need raw v2 access, e.g. the /ipfs/id/push/1.0.0 receiver.
+ * Returns NULL for any other stream.
+ */
+struct Libp2pV2Stream* ipfs_v2_dispatch_get_v2(struct Stream* wrapped);
+
+/**
  * Look up a protocol handler for the negotiated protocol and invoke it on
  * its own thread. Takes ownership of the v2 stream (frees it on exit).
  *
