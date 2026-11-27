@@ -1,0 +1,68 @@
+# AGENTS.md — c-ipfs
+
+C (GNU99) implementation of the IPFS node stack. Tracks Kubo v0.43.0 conformance via `ipfs-compatibility-profile.json` and `ipfs-compatibility-matrix.json`.
+
+## Build
+
+```bash
+git submodule update --init --recursive
+make all              # DEBUG=true by default; use make rebuild for clean+all
+cd main && ./ipfs init
+```
+
+Dependencies: GCC/Clang, libcurl dev, OpenSSL, autoconf/automake/libtool. On macOS install Homebrew `libtool autoconf automake` and add `/opt/homebrew/opt/libtool/libexec/gnubin` to PATH before building.
+
+Root `Makefile` builds submodules first, then modules, then creates `build-test-module`. `make prepare` deletes stale foreign-architecture object files, so do not commit `.o`/`.a` files.
+
+The `c-libp2p` submodule is a separate repository. Changes inside it require committing and pushing in `c-libp2p`, then updating the submodule pointer in this repo.
+
+## Test
+
+```bash
+cd test && make all
+./test_ipfs                   # enabled default suite
+./test_ipfs test_cid_new_free test_blocks_new   # specific tests
+cd test && make clean all     # full rebuild after source/header changes
+```
+
+The test binary is `test/test_ipfs`. Test registration is manual in `test/testit.c` via `add_test(name, func, part_of_suite)`.
+
+Notes:
+- QUIC/BoringSSL linkage is optional: tests use `HAS_LSQUIC=true`; otherwise OpenSSL.
+- Some tests are intentionally disabled for timing/CI crashes; do not casually re-enable them without fixing the underlying issue.
+- Multi-node tests are timing-sensitive and may hang on slow machines.
+
+## Runtime / CLI
+
+Use an isolated repository path:
+
+```bash
+IPFS_PATH=/tmp/ipfs_test ./ipfs init
+IPFS_PATH=/tmp/ipfs_test ./ipfs id
+IPFS_PATH=/tmp/ipfs_test ./ipfs daemon
+```
+
+The HTTP API and daemon behavior are partially Kubo-compatible. `core/api_kubo_rpc.c` provides selected `/api/v0` endpoints.
+
+## Project layout
+
+Major areas: `blocks`, `cid`, `core`, `exchange`, `importer`, `merkledag`, `namesys`, `nostr`, `repo`, `routing`, `transport`, `unixfs`. Public headers live under `include/ipfs/<module>/`. Modules each own their Makefile.
+
+## Important conventions
+
+- Functions return `1` on success and `0` on failure.
+- Heap structs usually have matching `*_new()` and `*_free()` pairs.
+- Naming: `ipfs_<module>_<action>_<target>()`, structs are `PascalCase`.
+- Repo version target is `18`; older repos may require migration.
+- Keep debug prints. Gate them with `DBG_SCOPE(scope, fmt, ...)` from `libp2p/utils/debug.h` and enable with `DEBUG=1` or `DEBUG_<SCOPE>=true`. Do not strip debug prints when a phase is "done".
+  - Existing scopes include: `tls`, `quic`, `quic-listen`, `tls_verify`, `v2_bridge`, `noise`, `yamux`, `identify`, `crypto_ed25519`, `bitswap_network`, `v2_dispatch`.
+  - Example: `DEBUG_V2_BRIDGE=true ./test/test_v2_kubo ...`
+  - The v2 listener also emits CI-visible milestones via `libp2p_v2_logger_info("v2-dispatch", ...)` (no env var needed).
+  - When adding a new scope, document it here so it is not mistaken for dead code and removed.
+  - **Never remove an existing debug scope or its calls just because the current phase is passing.** If the output is too noisy, add a narrower `DEBUG_<SCOPE>` flag or lower the default verbosity instead.
+
+## Verification expectations
+
+Run `make all` and at least focused `test_ipfs` checks before committing. CI uses Ubuntu by default; macOS is manual/periodic.
+
+Note: for CI-visible protocol milestones use `libp2p_v2_logger_info()` while keeping `DBG_SCOPE()` calls for local debugging.
