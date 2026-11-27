@@ -294,6 +294,19 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
     }
     libp2p_logger_info("v2_listen", "Noise handshake completed on fd %d\n", fd);
 
+    /* 2b. Muxer negotiation over the secure channel: the dialer runs
+     * multistream-select here (header, then /yamux/1.0.0 proposal). Echo
+     * both before starting the server-side yamux session. */
+    char muxer_protocol[128];
+    if (!v2_listen_read_protocol(noise_stream, muxer_protocol, sizeof(muxer_protocol)) ||
+        strcmp(muxer_protocol, "/yamux/1.0.0") != 0) {
+        libp2p_logger_error("v2_listen", "Muxer negotiation failed on fd %d (got %s)\n", fd,
+                            muxer_protocol);
+        noise_stream->close(noise_stream);
+        return 0;
+    }
+    libp2p_logger_info("v2_listen", "Muxer /yamux/1.0.0 negotiated on fd %d\n", fd);
+
     /* 3. Yamux server session */
     struct YamuxSession *yamux_sess = libp2p_yamux_session_new(noise_stream, 1);
     if (!yamux_sess) {

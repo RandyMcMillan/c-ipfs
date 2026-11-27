@@ -248,8 +248,10 @@ struct Stream *ipfs_noise_handshake_legacy(struct Stream *legacy_raw_stream,
         return NULL;
     }
 
-    /* 5. Bridge libp2p_stream_t back to legacy Stream */
-    struct Stream *legacy_noise = ipfs_transport_stream_bridge_new(lstream, "/ip4/127.0.0.1/tcp/0/noise");
+    /* 5. Bridge libp2p_stream_t back to legacy Stream (multiaddr without a
+     * /noise suffix: "noise" is not a multiaddr protocol and made the parser
+     * fail with "No such protocol: noise"). */
+    struct Stream *legacy_noise = ipfs_transport_stream_bridge_new(lstream, "/ip4/127.0.0.1/tcp/0");
     if (!legacy_noise) {
         libp2p_logger_error("noise_bridge", "Failed to bridge noise stream to legacy\n");
         lstream->close(lstream);
