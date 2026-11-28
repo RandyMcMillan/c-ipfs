@@ -125,7 +125,7 @@
 
 ### 13. NAT Traversal (Relay v2 / AutoNAT / DCUtR)
 - **Status (2026-11-27, v0.1.27):** `partial` — circuit relay v2 message codecs landed in c-libp2p (53b7e90, six unit tests) and the hop RESERVE handler + reservation store + stop stub are registered in the c-ipfs daemon (`core/relay.c`). Kubo note: kubo's relay client only reserves on **static relays** (`Swarm.RelayClient.StaticRelays`) and only after an AutoNAT private verdict, so kubo E2E for both relay and reservation gating depends on the AutoNAT server below.
-- **E2E blocker (found 2026-11-27):** two pre-existing c-libp2p defects block the reserve handshake end-to-end — the v2 yamux server-side `stream_open` blocks forever (relay stop/identify-push cannot be initiated by the listener), and the v2 noise buffered-plaintext path desyncs on coalesced frames. Both root-caused and queued at the head of the c-libp2p workstream below.
+- **E2E blocker (found 2026-11-27):** two pre-existing c-libp2p defects block the reserve handshake end-to-end — the v2 yamux server-side `stream_open` blocks forever (relay stop/identify-push cannot be initiated by the listener), and the v2 noise buffered-plaintext path was suspected; the actual root cause was a double-reader race in v2 yamux (fixed, c-libp2p 03d0c00). The remaining relay-e2e stall is in the identify-completion choreography.
 - **Still missing:** CONNECT validation + stop-stream bridging (needs the yamux fix), `/p2p-circuit` dial support in the dialer (c-ipfs as relay client), the AutoNAT protocol handler (plus the 1-byte length bug at `c-libp2p/autonat/autonat.c:51-62`), reachability probing, and `/libp2p/dcutr`.
 - **Files:** `c-libp2p/relay/` (codecs done; handlers next), `c-libp2p/autonat/autonat.c`, `c-libp2p/conn/dialer.c`, `core/relay.c`, new dcutr module
 - **Complexity:** High
@@ -230,14 +230,14 @@ are marked with their submodule SHA for archaeology.
    `c-libp2p/yamux/{session.c,stream.c,yamux.c}`. Fix: FIN marks the stream
    EOF (drain then 0-reads), pump continues. Effort: medium. Unblocks:
    long-lived connections to Kubo, relay, everything session-oriented.
-2. **v2 noise buffered-plaintext desync — P0 (found 2026-11-27).** The
-   "served N buffered plaintext bytes" path mis-splits its buffer when two
-   yamux DATA frames arrive in one noise record: the server's first
-   stream read returned 19 bytes of garbage after the client wrote
-   multistream header+proposal back-to-back. Fix: segment reassembly in
-   `c-libp2p/v2/src/conn/noise.c` must track stream boundaries, not counts.
-   Until fixed, avoid coalesced writes on the v2 stack. Unblocks: any
-   pipelined protocol handshake (relay hop is the first victim).
+2. ~~**v2 noise buffered-plaintext desync**~~ — RESOLVED 2026-11-28. The suspected
+   noise-layer desync (garbage 19-byte protocol read; later type=0 stream=446
+   len=65536 frames) was actually a double-reader race in
+   `yamux_ensure_reader`: `reader_started` was set after `pthread_create`, so
+   a session thread doing stream_open (push) followed by stream_accept spawned
+   TWO reader threads that interleaved wire reads. Fixed in c-libp2p `03d0c00`;
+   the noise serve path was verified sequential and correct via interleaved
+   tracing (avail_before/count/frame_len logging, cf4be25).
 3. **v1/v2 header symbol collision — latent ABI hazard.** `core/v2_listen.c`
    includes `libp2p/conn/yamux.h` which resolves to the **v1** header
    (include-path order) while linking the **v2** implementation — it works
