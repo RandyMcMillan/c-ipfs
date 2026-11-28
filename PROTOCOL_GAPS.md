@@ -1,7 +1,7 @@
 # Major Protocol Gaps — c-ipfs vs Kubo v0.43.0
 
 **Compiled:** 2026-09-04  
-**Revised:** 2026-11-27 (QUIC interop landed — v0.1.25/c-libp2p `2a819e0`; P0 #5 and P2 #15 closed, P1 #14 updated, NAT traversal #13 promoted to head of the blocking order; c-libp2p workstream #5 done)  
+**Revised:** 2026-11-27 (v0.1.27: relay v2 codecs+hop RESERVE handler; two new P0 c-libp2p blockers found — v2 yamux server stream_open, v2 noise buffered-plaintext desync; QUIC interop landed v0.1.25)
 **Purpose:** Single-source reference for every remaining gap that blocks full spec compliance and Kubo interoperability. Each gap includes the specific file/area where work is needed, the Kubo behavior we must match, and an estimated complexity.
 
 ---
@@ -124,11 +124,10 @@
 - **Complexity:** Low
 
 ### 13. NAT Traversal (Relay v2 / AutoNAT / DCUtR)
-- **Status (2026-11-27):** `scaffold`.
-- **What exists:** config flags and relay-hint storage (`c-libp2p/discovery/discovery.c:98-124,222-229`); AutoNAT DialRequest/DialResponse protobuf encoders (`c-libp2p/autonat/autonat.c`).
-- **What is missing:** the `/libp2p/circuit/relay/0.2.0/hop` + `/stop` handlers, the AutoNAT protocol handler and reachability probing, and the `/libp2p/dcutr` hole-punch protocol. No dialer support for `/p2p-circuit` addresses.
-- **Known defect:** the AutoNAT DialResponse body length is written as a single byte (`c-libp2p/autonat/autonat.c:51-62`) — overflows for bodies >255 bytes; statusText/address fields are dropped.
-- **Files:** `c-libp2p/autonat/autonat.c`, `c-libp2p/discovery/discovery.c`, new relay module
+- **Status (2026-11-27, v0.1.27):** `partial` — circuit relay v2 message codecs landed in c-libp2p (53b7e90, six unit tests) and the hop RESERVE handler + reservation store + stop stub are registered in the c-ipfs daemon (`core/relay.c`). Kubo note: kubo's relay client only reserves on **static relays** (`Swarm.RelayClient.StaticRelays`) and only after an AutoNAT private verdict, so kubo E2E for both relay and reservation gating depends on the AutoNAT server below.
+- **E2E blocker (found 2026-11-27):** two pre-existing c-libp2p defects block the reserve handshake end-to-end — the v2 yamux server-side `stream_open` blocks forever (relay stop/identify-push cannot be initiated by the listener), and the v2 noise buffered-plaintext path desyncs on coalesced frames. Both root-caused and queued at the head of the c-libp2p workstream below.
+- **Still missing:** CONNECT validation + stop-stream bridging (needs the yamux fix), `/p2p-circuit` dial support in the dialer (c-ipfs as relay client), the AutoNAT protocol handler (plus the 1-byte length bug at `c-libp2p/autonat/autonat.c:51-62`), reachability probing, and `/libp2p/dcutr`.
+- **Files:** `c-libp2p/relay/` (codecs done; handlers next), `c-libp2p/autonat/autonat.c`, `c-libp2p/conn/dialer.c`, `core/relay.c`, new dcutr module
 - **Complexity:** High
 
 ### 14. Identify Completion (protocols, observedAddr, id/push)
@@ -214,6 +213,15 @@ are marked with their submodule SHA for archaeology.
 
 ### Still needed in c-libp2p, in c-ipfs-blocking order
 
+0. **v2 yamux server-side `stream_open` blocks forever — P0 (found 2026-11-27).**
+   A listener-side session that opens a stream (identify push, relay stop)
+   before/without its accept loop having processed peer traffic waits on a
+   condvar indefinitely. Sampled: `ipfs_v2_listen_session_thread →
+   libp2p_yamux_stream_open +604 → _pthread_cond_wait`, while the reader
+   thread idles in `noise_stream_read`. Fix: server stream_open must not
+   wait for peer ACK before returning (fire-and-forget SYN like go-yamux),
+   or wait with timeout. Files: `c-libp2p/v2/src/conn/yamux.c`. Unblocks:
+   relay stop streams, identify push, server-initiated anything.
 1. **v1 yamux FIN semantics — P0 for connection longevity.** A FIN on any
    stream makes the v1 connection read pump exit ("Unable to do network
    read … Exiting the read"), killing the whole connection. Kubo opens and
@@ -222,48 +230,54 @@ are marked with their submodule SHA for archaeology.
    `c-libp2p/yamux/{session.c,stream.c,yamux.c}`. Fix: FIN marks the stream
    EOF (drain then 0-reads), pump continues. Effort: medium. Unblocks:
    long-lived connections to Kubo, relay, everything session-oriented.
-2. **v1/v2 header symbol collision — latent ABI hazard.** `core/v2_listen.c`
+2. **v2 noise buffered-plaintext desync — P0 (found 2026-11-27).** The
+   "served N buffered plaintext bytes" path mis-splits its buffer when two
+   yamux DATA frames arrive in one noise record: the server's first
+   stream read returned 19 bytes of garbage after the client wrote
+   multistream header+proposal back-to-back. Fix: segment reassembly in
+   `c-libp2p/v2/src/conn/noise.c` must track stream boundaries, not counts.
+   Until fixed, avoid coalesced writes on the v2 stack. Unblocks: any
+   pipelined protocol handshake (relay hop is the first victim).
+3. **v1/v2 header symbol collision — latent ABI hazard.** `core/v2_listen.c`
    includes `libp2p/conn/yamux.h` which resolves to the **v1** header
    (include-path order) while linking the **v2** implementation — it works
-   only because both are pointer-compatible today. Fix: per-file include
-   order in Makefiles or disambiguated header paths. Effort: low. Unblocks:
+   only because both are pointer-compatible today. NOTE: do NOT fix via
+   include-order shuffling (v0.1.15 broke Ubuntu/GCC, reverted v0.1.20);
+   fix by disambiguated header paths. Effort: low-medium. Unblocks:
    confidence in every future v2 change.
-3. **Legacy dialer reentrancy (v1 `join_swarm`) — P1.** Re-running the dial
+4. **Legacy dialer reentrancy (v1 `join_swarm`) — P1.** Re-running the dial
    on a live connection crashes (`libp2p_net_multistream_ready`, NULL+0x1c).
    Worked around in `send_message_nearest_x`; the general fix is the v2
-   stack owning dials (PROTOCOL_GAPS #1 item 6). Files:
-   `c-libp2p/conn/dialer.c`. Effort: high. Unblocks: any concurrent-dial
-   workload (DHT walks under load).
-4. **v2 client-side single-reader — P1.** The dialer-side yamux session is
-   still pull-per-stream; concurrent inbound streams on a client connection
-   have the same latent race the server side had. Apply the reader design to
-   `libp2p_yamux_stream_open` sessions. Files: `c-libp2p/v2/src/conn/yamux.c`.
-   Effort: medium. Unblocks: reliable inbound-on-outbound (Kubo answering
-   our requests on our own connection).
-5. ~~**QUIC interop verification**~~ — **done (v0.1.25, `2a819e0`)**: all 3 interop tests green
-   against Kubo (inbound ping, outbound dial, bitswap). See P2 #15 for caveats
-   (fresh dial per send-back; CI still builds without `HAS_LSQUIC`).
-6. **Relay v2 (`/libp2p/circuit/relay/0.2.0/hop`+`/stop`) — P1, large.**
-   New module: hop/stop handlers, reservation bookkeeping, `/p2p-circuit`
-   address dial support in the dialer. Files: new `c-libp2p/relay/`,
-   `c-libp2p/conn/dialer.c`, dispatch registration in c-ipfs. Effort: high.
-   Unblocks: NAT'd operation, DCUtR. **This is the current head of the
-   blocking order.**
-7. **AutoNAT — P2.** Encoder length bug (1-byte, >255 overflow,
-   `c-libp2p/autonat/autonat.c:51-62`), then protocol handler + reachability
-   probing + client. Effort: medium. Unblocks: relay decisions, address
-   confidence.
-8. **DCUtR hole punching — P2.** After relay + AutoNAT. Effort: medium.
-9. **Identify completion — P2.** observedAddr (field 4) needs the listener's
+   stack owning dials. Files: `c-libp2p/conn/dialer.c`. Effort: high.
+   Unblocks: any concurrent-dial workload (DHT walks under load).
+5. **Relay v2 CONNECT/stop bridging — P1.** Hop RESERVE is landed (c-ipfs
+   v0.1.27, codecs c-libp2p 53b7e90). Remaining: CONNECT validation against
+   the reservation store, opening the stop stream to the reserved peer
+   (needs item 0), byte bridging between the hop-side and stop-side streams,
+   and `/p2p-circuit` dial support in the dialer so c-ipfs can also be a
+   relay CLIENT. Files: new `c-libp2p/relay/` handlers, `c-libp2p/conn/dialer.c`,
+   `core/relay.c`, `transport/swarm_dialer_v2_bridge.c`. Effort: high.
+6. **AutoNAT — P1.** Encoder length bug (1-byte, >127 overflow,
+   `c-libp2p/autonat/autonat.c:51-62` — same defect class as relay item 2
+   above, fix with varint lengths), then the `/libp2p/autonat/1.0.0`
+   protocol handler (DialRequest → dial-back verdict → DialResponse),
+   reachability probing, and client integration. Effort: medium. Unblocks:
+   relay decisions, address confidence, kubo relay-client E2E (kubo only
+   reserves on static relays after an AutoNAT private verdict).
+7. **DCUtR hole punching — P1.** After relay + AutoNAT. `/libp2p/dcutr`
+   connect + sync protobufs, simultaneous dial coordination via relayed
+   connections. Effort: medium.
+8. **Identify completion — P2.** observedAddr (field 4) needs the listener's
    view of the peer address plumbed into `identify_v2_ipfs.c`;
    `/ipfs/id/push/1.0.0` handler + trigger on address change. Files:
    `c-libp2p/v2/src/identify/`, `core/v2_listen.c`. Effort: low-medium.
    Unblocks: observed-address NAT feedback, correct provider addresses.
-10. **Dead code removal — P3.** SECIO (`c-libp2p/secio/`, registration in
+   NOTE: pushing identify from the listener needs item 0 (server stream_open).
+9. **Dead code removal — P3.** SECIO (`c-libp2p/secio/`, registration in
     c-ipfs), mplex scaffold, old mainline-style UDP DHT
     (`c-libp2p/routing/{dht.c,kademlia.c}` — verify nothing references them,
     then delete). Effort: low. Unblocks: smaller review surface.
-11. **yamux PING/GO_AWAY (v1) — P3.** v2 handles control frames; v1 ignores
+10. **yamux PING/GO_AWAY (v1) — P3.** v2 handles control frames; v1 ignores
     them. Effort: low. Unblocks: keepalive correctness under NAT timeouts.
 
 ---
