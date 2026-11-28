@@ -625,6 +625,13 @@ ssize_t ipfs_v2_stream_write(ipfs_v2_stream_bridge_t *bridge, const void *buf, s
     return bridge->yamux_stream->write(bridge->yamux_stream, (const unsigned char *)buf, count);
 }
 
+struct YamuxSession* ipfs_v2_stream_session(ipfs_v2_stream_bridge_t *bridge)
+{
+    if (!bridge)
+        return NULL;
+    return bridge->yamux_session;
+}
+
 ssize_t ipfs_v2_stream_read(ipfs_v2_stream_bridge_t *bridge, void *buf, size_t count)
 {
     if (!bridge || !bridge->connected)

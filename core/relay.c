@@ -12,7 +12,11 @@
 #include "libp2p/relay/relay.h"
 #include "libp2p/utils/linked_list.h"
 #include "libp2p/utils/logger.h"
+#include "libp2p/conn/multistream.h"
+#include "libp2p/conn/yamux.h"
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/v2_dispatch.h"
+#include "ipfs/core/v2_listen.h"
 
 /* v2 logger lives in c-libp2p/v2 under the same relative header name; the
  * include path collides with v1, so declare it directly. */
@@ -187,18 +191,228 @@ static void ipfs_relay_hop_handle_reserve(struct IpfsRelay *relay,
                           remote_id, (unsigned long long)expire, res.addr_count);
 }
 
+struct relay_pump_args {
+    struct Libp2pV2Stream *from;
+    struct Libp2pV2Stream *to;
+    uint8_t *prefix;   /* written to `to` before pumping (drained stash) */
+    size_t prefix_len;
+    struct Libp2pV2Stream *peer_a;  /* closed when the pump ends (if close_on_end) */
+    struct Libp2pV2Stream *peer_b;
+    int close_on_end;
+};
+
+/* Byte bridge between the two halves of a relayed connection.  Ends when
+ * either side reaches EOF or errors.  Exactly one pump of the pair sets
+ * close_on_end so the two streams are closed once; its peer pump just
+ * exits (closing both would double-free the yamux stream wrappers). */
+static void *ipfs_relay_pump_thread(void *arg)
+{
+    struct relay_pump_args *pa = (struct relay_pump_args *)arg;
+    if (pa == NULL)
+        return NULL;
+    if (pa->prefix != NULL && pa->prefix_len > 0) {
+        ssize_t w = pa->to->write(pa->to, pa->prefix, pa->prefix_len);
+        (void)w;
+        free(pa->prefix);
+        pa->prefix = NULL;
+    }
+    uint8_t buf[16384];
+    for (;;) {
+        ssize_t n = pa->from->read(pa->from, buf, sizeof(buf));
+        if (n <= 0)
+            break;
+        ssize_t w = pa->to->write(pa->to, buf, (size_t)n);
+        if (w != n)
+            break;
+    }
+    if (pa->close_on_end) {
+        if (pa->peer_a)
+            pa->peer_a->close(pa->peer_a);
+        if (pa->peer_b)
+            pa->peer_b->close(pa->peer_b);
+    }
+    /* `pa` is owned by the caller: the inline forward pump runs on the
+     * handler's stack. */
+    return NULL;
+}
+
+/* Read one varint-delimited StopMessage frame from a raw v2 stream. */
+static int ipfs_relay_read_stop_frame(struct Libp2pV2Stream *stream,
+                                      struct relay_stop_message *out)
+{
+    uint8_t buf[768];
+    size_t got = 0;
+    while (got < sizeof(buf)) {
+        ssize_t n = stream->read(stream, buf + got, sizeof(buf) - got);
+        if (n <= 0)
+            return 0;
+        got += (size_t)n;
+        uint64_t body_len = 0;
+        size_t consumed = 0;
+        for (size_t i = 0; i < got && i < 10; i++) {
+            uint8_t b = buf[i];
+            body_len |= (uint64_t)(b & 0x7F) << (7 * i);
+            consumed = i + 1;
+            if (!(b & 0x80))
+                break;
+        }
+        if (consumed + body_len <= got)
+            return relay_decode_stop(buf + consumed, (size_t)body_len, out);
+    }
+    return 0;
+}
+
 static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
                                           struct Stream *stream,
-                                          const struct relay_hop_message *msg) {
-    (void)relay;
+                                          const struct relay_hop_message *msg,
+                                          const char *remote_id)
+{
     uint8_t buf[256];
-    /* Stream bridging between the hop connection and the reserved peer's
-     * stop connection is implemented with the CONNECT/stop relay step; until
-     * then answer honestly so clients fail fast. */
-    (void)msg;
-    size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
-    ipfs_relay_write_body(stream, buf, n);
-    libp2p_v2_logger_info("relay", "CONNECT received but bridging not yet enabled\n");
+    (void)remote_id;
+
+    if (!msg->has_peer || msg->peer.id_len == 0 || msg->peer.id_len >= 96) {
+        size_t n = relay_encode_hop_status(RELAY_STATUS_MALFORMED_MESSAGE, NULL, buf, sizeof(buf));
+        ipfs_relay_write_body(stream, buf, n);
+        return;
+    }
+    char target_id[96];
+    memcpy(target_id, msg->peer.id, msg->peer.id_len);
+    target_id[msg->peer.id_len] = 0;
+
+    uint64_t expire = 0;
+    if (!ipfs_relay_reservation_lookup(target_id, &expire) ||
+        expire <= ipfs_relay_now_seconds()) {
+        size_t n = relay_encode_hop_status(RELAY_STATUS_NO_RESERVATION, NULL, buf, sizeof(buf));
+        ipfs_relay_write_body(stream, buf, n);
+        libp2p_v2_logger_info("relay", "CONNECT refused: no reservation for %s\n", target_id);
+        return;
+    }
+
+    struct YamuxSession *session = ipfs_v2_listen_session_find(target_id);
+    if (session == NULL) {
+        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        ipfs_relay_write_body(stream, buf, n);
+        libp2p_v2_logger_info("relay", "CONNECT refused: %s not connected\n", target_id);
+        return;
+    }
+
+    /* Open the stop stream to the reserver and negotiate the protocol. */
+    struct Libp2pV2Stream *stop = libp2p_yamux_stream_open(session);
+    if (stop == NULL) {
+        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        ipfs_relay_write_body(stream, buf, n);
+        return;
+    }
+    char proto[128];
+    if (!libp2p_net_multistream_write_protocol(stop, "/multistream/1.0.0\n") ||
+        !libp2p_net_multistream_read_protocol(stop, proto, sizeof(proto)) ||
+        strcmp(proto, "/multistream/1.0.0\n") != 0 ||
+        !libp2p_net_multistream_write_protocol(stop, "/libp2p/circuit/relay/0.2.0/stop\n") ||
+        !libp2p_net_multistream_read_protocol(stop, proto, sizeof(proto)) ||
+        strcmp(proto, "/libp2p/circuit/relay/0.2.0/stop\n") != 0) {
+        libp2p_v2_logger_error("relay", "stop protocol negotiation failed for %s\n", target_id);
+        stop->close(stop);
+        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        ipfs_relay_write_body(stream, buf, n);
+        return;
+    }
+
+    /* Relay the CONNECT: src is the dialer (remote_id of this hop stream). */
+    uint8_t frame[256];
+    size_t frame_len = 0;
+    if (remote_id != NULL)
+        frame_len = relay_encode_stop_connect((const uint8_t *)remote_id, strlen(remote_id),
+                                              frame, sizeof(frame));
+    else
+        frame_len = relay_encode_stop_connect((const uint8_t *)"", 0, frame, sizeof(frame));
+    if (frame_len == 0 || stop->write(stop, frame, frame_len) != (ssize_t)frame_len) {
+        stop->close(stop);
+        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        ipfs_relay_write_body(stream, buf, n);
+        return;
+    }
+
+    struct relay_stop_message stop_resp;
+    if (!ipfs_relay_read_stop_frame(stop, &stop_resp) ||
+        !stop_resp.has_type || stop_resp.type != RELAY_STOP_STATUS ||
+        !stop_resp.has_status || stop_resp.status != RELAY_STATUS_OK) {
+        libp2p_v2_logger_info("relay", "reserver %s rejected the stop connection\n", target_id);
+        stop->close(stop);
+        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        ipfs_relay_write_body(stream, buf, n);
+        return;
+    }
+
+    /* STATUS OK to the dialer (dispatch adapter varint-frames the body). */
+    size_t n = relay_encode_hop_status(RELAY_STATUS_OK, NULL, buf, sizeof(buf));
+    if (!ipfs_relay_write_body(stream, buf, n)) {
+        stop->close(stop);
+        return;
+    }
+    libp2p_v2_logger_info("relay", "CONNECT ok: %s <-> %s, bridging\n",
+                          remote_id ? remote_id : "?", target_id);
+
+    /* Switch both halves to raw byte bridging.  Bytes the dialer pipelined
+     * after its CONNECT frame are in the dispatch stash — drain them so
+     * they reach the reserver ahead of the pump.  The reverse pump runs
+     * detached; the forward pump runs INLINE: the dispatch thread closes
+     * the wrapped stream as soon as this handler returns, so returning
+     * before the pump ends would tear down the relayed connection.  The
+     * forward pump owns the close; the reverse pump exits silently. */
+    struct Libp2pV2Stream *hop_raw = ipfs_v2_dispatch_get_v2(stream);
+    if (hop_raw == NULL) {
+        stop->close(stop);
+        return;
+    }
+    uint8_t *stash = NULL;
+    size_t stash_len = 0;
+    ipfs_v2_dispatch_take_stash(stream, &stash, &stash_len);
+
+    struct relay_pump_args *rev = (struct relay_pump_args *)calloc(1, sizeof(*rev));
+    if (rev == NULL) {
+        free(stash);
+        hop_raw->close(hop_raw);
+        stop->close(stop);
+        return;
+    }
+    rev->from = stop;
+    rev->to = hop_raw;
+    rev->peer_a = NULL;
+    rev->peer_b = NULL;
+    rev->close_on_end = 0; /* the handler closes after joining; see below */
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, ipfs_relay_pump_thread, rev) != 0) {
+        free(rev);
+        free(stash);
+        hop_raw->close(hop_raw);
+        stop->close(stop);
+        return;
+    }
+
+    struct relay_pump_args fwd = {
+        .from = hop_raw,
+        .to = stop,
+        .prefix = stash,
+        .prefix_len = stash_len,
+        .peer_a = NULL,
+        .peer_b = NULL,
+        .close_on_end = 0,
+    };
+    ipfs_relay_pump_thread(&fwd); /* runs until the relayed connection ends */
+
+    /* Teardown, ordered to keep every access valid:
+     *  1. stop is closed first so the reverse pump's read unblocks and it
+     *     exits WITHOUT touching hop_raw afterwards;
+     *  2. join the reverse pump — no thread may still write hop_raw;
+     *  3. detach hop_raw from the dispatch ctx so dispatch_close (which
+     *     the dispatch thread runs when this handler returns) does not
+     *     close it a second time;
+     *  4. close hop_raw. */
+    stop->close(stop);
+    pthread_join(tid, NULL);
+    ipfs_v2_dispatch_release_v2(stream);
+    hop_raw->close(hop_raw);
 }
 
 int ipfs_relay_hop_handle_message(const struct StreamMessage *first,
@@ -229,7 +443,7 @@ int ipfs_relay_hop_handle_message(const struct StreamMessage *first,
         ipfs_relay_hop_handle_reserve(relay, stream, remote_id);
         break;
     case RELAY_HOP_CONNECT:
-        ipfs_relay_hop_handle_connect(relay, stream, &msg);
+        ipfs_relay_hop_handle_connect(relay, stream, &msg, remote_id);
         break;
     default:
         {
@@ -247,9 +461,6 @@ int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
                                    void *protocol_context) {
     (void)first;
     (void)protocol_context;
-    /* The stop side of a relayed connection is handled by the CONNECT
-     * bridging step; a bare stop handler here responds MALFORMED so
-     * misdirected streams fail fast. */
     uint8_t body[1024];
     size_t body_len = 0;
     if (!ipfs_relay_read_body(stream, body, sizeof(body), &body_len)) {
@@ -262,15 +473,46 @@ int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
         ipfs_relay_write_body(stream, buf, n);
         return 0;
     }
-    if (msg.has_type && msg.type == RELAY_STOP_CONNECT) {
+    if (!(msg.has_type && msg.type == RELAY_STOP_CONNECT)) {
         uint8_t buf[128];
         size_t n = relay_encode_stop_status(RELAY_STATUS_UNEXPECTED_MESSAGE, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return 0;
     }
+
+    /* Accept the relayed connection.  In circuitv2 this stream becomes a
+     * new inbound connection to the reserver, handed to the swarm.  Until
+     * the /p2p-circuit listener lands, echo the relayed bytes back — this
+     * exercises the full R-side bridging and gives the dialer an
+     * observable loopback (REMOVE when the circuit listener exists). */
     uint8_t buf[128];
-    size_t n = relay_encode_stop_status(RELAY_STATUS_UNEXPECTED_MESSAGE, buf, sizeof(buf));
-    ipfs_relay_write_body(stream, buf, n);
+    size_t n = relay_encode_stop_status(RELAY_STATUS_OK, buf, sizeof(buf));
+    if (!ipfs_relay_write_body(stream, buf, n))
+        return 0;
+    libp2p_v2_logger_info("relay", "stop CONNECT accepted; echoing relayed bytes (temporary loopback)\n");
+
+    struct Libp2pV2Stream *raw = ipfs_v2_dispatch_get_v2(stream);
+    if (raw == NULL)
+        return 1;
+    uint8_t *stash = NULL;
+    size_t stash_len = 0;
+    ipfs_v2_dispatch_take_stash(stream, &stash, &stash_len);
+    if (stash != NULL) {
+        ssize_t w = raw->write(raw, stash, stash_len);
+        (void)w;
+        free(stash);
+    }
+    uint8_t ebuf[8192];
+    for (;;) {
+        ssize_t r = raw->read(raw, ebuf, sizeof(ebuf));
+        if (r <= 0)
+            break;
+        ssize_t w = raw->write(raw, ebuf, (size_t)r);
+        if (w != r)
+            break;
+    }
+    ipfs_v2_dispatch_release_v2(stream);
+    raw->close(raw);
     return 1;
 }
 

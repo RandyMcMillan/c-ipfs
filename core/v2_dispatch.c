@@ -362,6 +362,38 @@ struct Libp2pV2Stream* ipfs_v2_dispatch_get_v2(struct Stream* wrapped) {
     return ctx != NULL ? ctx->v2 : NULL;
 }
 
+int ipfs_v2_dispatch_take_stash(struct Stream* wrapped, uint8_t** out_buf, size_t* out_len) {
+    if (wrapped == NULL || wrapped->read != dispatch_read || wrapped->stream_context == NULL)
+        return 0;
+    struct v2_dispatch_ctx* ctx = dispatch_ctx(wrapped->stream_context);
+    if (ctx == NULL)
+        return 0;
+    if (out_buf)
+        *out_buf = NULL;
+    if (out_len)
+        *out_len = 0;
+    if (ctx->stash == NULL || ctx->stash_len == 0)
+        return 1; /* nothing stashed — success with empty result */
+    if (out_buf == NULL || out_len == NULL)
+        return 0;
+    *out_buf = ctx->stash;
+    *out_len = ctx->stash_len;
+    ctx->stash = NULL;
+    ctx->stash_len = 0;
+    return 1;
+}
+
+void ipfs_v2_dispatch_release_v2(struct Stream* wrapped) {
+    if (wrapped == NULL || wrapped->read != dispatch_read || wrapped->stream_context == NULL)
+        return;
+    struct v2_dispatch_ctx* ctx = dispatch_ctx(wrapped->stream_context);
+    if (ctx == NULL)
+        return;
+    /* Ownership of the underlying v2 stream moved to the caller (relay
+     * bridging closed it already); dispatch_close must not close it again. */
+    ctx->v2 = NULL;
+}
+
 struct dispatch_thread_args {
     const struct Libp2pProtocolHandler* handler;
     struct Stream* wrapped;

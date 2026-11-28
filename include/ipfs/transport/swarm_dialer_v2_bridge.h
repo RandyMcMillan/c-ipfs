@@ -34,6 +34,11 @@ void ipfs_v2_stream_free(ipfs_v2_stream_bridge_t *bridge);
 
 struct YamuxSession;
 
+/** The bridge's underlying yamux session (for opening/accepting further
+ * streams, e.g. relay hop then stop).  Owned by the bridge — valid until
+ * ipfs_v2_stream_free. */
+struct YamuxSession* ipfs_v2_stream_session(ipfs_v2_stream_bridge_t *bridge);
+
 /**
  * Dial a peer over the v2 stack and CACHE the session so reused connections
  * (inbound streams from the peer) are served by the v2 client accept loop

@@ -26,6 +26,69 @@ struct v2_listen_thread_ctx {
     struct IpfsNode *local_node;
 };
 
+/* ------------------------------------------------------------------ */
+/* Peer -> session registry, so protocol handlers (circuit relay stop) */
+/* can open streams back to connected peers.                          */
+/* ------------------------------------------------------------------ */
+struct v2_listen_session_entry {
+    char *peer_id;
+    struct YamuxSession *session;
+    struct v2_listen_session_entry *next;
+};
+
+static pthread_mutex_t g_v2_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct v2_listen_session_entry *g_v2_sessions = NULL;
+
+static void ipfs_v2_listen_session_register(const char *peer_id, struct YamuxSession *session)
+{
+    if (!peer_id || !session)
+        return;
+    struct v2_listen_session_entry *e = (struct v2_listen_session_entry *)calloc(1, sizeof(*e));
+    if (!e)
+        return;
+    e->peer_id = strdup(peer_id);
+    e->session = session;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    e->next = g_v2_sessions;
+    g_v2_sessions = e;
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+}
+
+static void ipfs_v2_listen_session_unregister(const char *peer_id)
+{
+    if (!peer_id)
+        return;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    struct v2_listen_session_entry **pp = &g_v2_sessions;
+    while (*pp) {
+        if (strcmp((*pp)->peer_id, peer_id) == 0) {
+            struct v2_listen_session_entry *dead = *pp;
+            *pp = dead->next;
+            free(dead->peer_id);
+            free(dead);
+            continue;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+}
+
+struct YamuxSession *ipfs_v2_listen_session_find(const char *peer_id)
+{
+    if (!peer_id)
+        return NULL;
+    struct YamuxSession *session = NULL;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    for (struct v2_listen_session_entry *e = g_v2_sessions; e; e = e->next) {
+        if (strcmp(e->peer_id, peer_id) == 0) {
+            session = e->session;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+    return session;
+}
+
 int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
 {
     if (!stream || !protocol || maxlen == 0)
@@ -133,6 +196,18 @@ static void *ipfs_v2_listen_session_thread(void *arg)
         }
     }
 
+    /* Register this session under the remote peer ID so protocol handlers
+     * (circuit relay stop) can open streams back to connected peers. */
+    if (remote_peer.id != NULL) {
+        size_t pid_len = remote_peer.id_size > 0 ? remote_peer.id_size : strlen(remote_peer.id);
+        if (pid_len > 0 && pid_len < 96) {
+            char peer_id_str[96];
+            memcpy(peer_id_str, remote_peer.id, pid_len);
+            peer_id_str[pid_len] = 0;
+            ipfs_v2_listen_session_register(peer_id_str, session);
+        }
+    }
+
     for (;;) {
         struct Libp2pV2Stream *stream = libp2p_yamux_stream_accept(session);
         if (!stream)
@@ -158,8 +233,10 @@ static void *ipfs_v2_listen_session_thread(void *arg)
     }
 
     libp2p_yamux_session_free(session);
-    if (remote_peer.id != NULL)
+    if (remote_peer.id != NULL) {
+        ipfs_v2_listen_session_unregister(remote_peer.id);
         free(remote_peer.id);
+    }
 
     libp2p_logger_info("v2_listen", "v2 session handler exiting\n");
     return NULL;

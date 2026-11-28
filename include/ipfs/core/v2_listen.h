@@ -40,3 +40,14 @@ int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream* stream, char* protocol, 
 
 /** Send our Identify response (pubkey, listen addrs, protocols, versions). */
 void ipfs_v2_listen_send_identify(struct Libp2pV2Stream* stream, struct IpfsNode* local_node);
+
+struct YamuxSession;
+
+/**
+ * Find a live inbound v2 yamux session by remote peer ID (base58 string).
+ * Used by the circuit relay to open stop streams to connected reservers.
+ * The returned session is owned by its session thread — do not free; it
+ * may be torn down concurrently (peer disconnect), so callers must handle
+ * stream_open failure.
+ */
+struct YamuxSession* ipfs_v2_listen_session_find(const char *peer_id);

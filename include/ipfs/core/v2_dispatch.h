@@ -46,6 +46,24 @@ struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
 struct Libp2pV2Stream* ipfs_v2_dispatch_get_v2(struct Stream* wrapped);
 
 /**
+ * Take over any bytes the dispatch reader buffered beyond the last framed
+ * message (read-ahead stash).  Relay hop streams switch to raw byte
+ * bridging after the STATUS exchange; bytes the peer pipelined after its
+ * CONNECT frame would otherwise be lost.  Returns 1 on success (with
+ * *out_buf/*out_len possibly NULL/0 when nothing was stashed); the caller
+ * owns the returned buffer.
+ */
+int ipfs_v2_dispatch_take_stash(struct Stream* wrapped, uint8_t** out_buf, size_t* out_len);
+
+/**
+ * Detach the underlying v2 stream from a wrapped dispatch stream so
+ * dispatch_close will not close it.  The relay hop handler transfers
+ * ownership to its pump threads and closes the stream itself; without
+ * this, the dispatch thread's post-handler close would double-free.
+ */
+void ipfs_v2_dispatch_release_v2(struct Stream* wrapped);
+
+/**
  * Look up a protocol handler for the negotiated protocol and invoke it on
  * its own thread. Takes ownership of the v2 stream (frees it on exit).
  *
