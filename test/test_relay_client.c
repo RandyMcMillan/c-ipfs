@@ -64,48 +64,45 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* Read the varint-delimited response frame. */
-    uint8_t rbuf[1024];
+    /* The bridge serves its buffered outbound Identify response BEFORE the
+     * hop stream's bytes (ipfs_v2_stream_read drains identify_buf first), so
+     * the RESERVE status frame is not at offset 0.  Accumulate reads and
+     * scan every offset for a parseable varint-framed HopMessage. */
+    uint8_t rbuf[4096];
     size_t got = 0;
+    int ok = 0;
+    struct relay_hop_message resp;
     while (got < sizeof(rbuf)) {
         ssize_t n = ipfs_v2_stream_read(bridge, rbuf + got, sizeof(rbuf) - got);
         if (n <= 0)
             break;
         got += (size_t)n;
-        /* stop once we have prefix + declared body length */
-        if (got >= 1) {
+        for (size_t off = 0; off + 2 <= got && !ok; off++) {
             uint64_t body_len = 0;
             size_t consumed = 0;
-            for (size_t i = 0; i < got && i < 10; i++) {
+            for (size_t i = off; i < got && i - off < 10; i++) {
                 uint8_t b = rbuf[i];
-                body_len |= (uint64_t)(b & 0x7F) << (7 * i);
-                consumed = i + 1;
+                body_len |= (uint64_t)(b & 0x7F) << (7 * (i - off));
+                consumed = i - off + 1;
                 if (!(b & 0x80))
                     break;
             }
-            if (got >= consumed + body_len)
-                break;
+            if (body_len == 0 || body_len > 512 || consumed + body_len > got - off)
+                continue;
+            /* Only a STATUS response counts — random bytes inside the
+             * identify payload can varint+decode into plausible garbage. */
+            struct relay_hop_message candidate;
+            if (relay_decode_hop(rbuf + off + consumed, (size_t)body_len, &candidate) &&
+                candidate.has_type && candidate.type == RELAY_HOP_STATUS && candidate.has_status) {
+                resp = candidate;
+                ok = 1;
+            }
         }
-    }
-    if (got < 3) {
-        fprintf(stderr, "short read on RESERVE response (%zu bytes)\n", got);
-        ipfs_v2_stream_free(bridge);
-        ipfs_repo_fsrepo_free(fs_repo);
-        return 1;
-    }
-    uint64_t body_len = 0;
-    size_t consumed = 0;
-    for (size_t i = 0; i < got && i < 10; i++) {
-        uint8_t b = rbuf[i];
-        body_len |= (uint64_t)(b & 0x7F) << (7 * i);
-        consumed = i + 1;
-        if (!(b & 0x80))
+        if (ok)
             break;
     }
-
-    struct relay_hop_message resp;
-    if (!relay_decode_hop(rbuf + consumed, (size_t)body_len, &resp)) {
-        fprintf(stderr, "failed to decode RESERVE response\n");
+    if (!ok) {
+        fprintf(stderr, "no parseable RESERVE response in %zu bytes\n", got);
         ipfs_v2_stream_free(bridge);
         ipfs_repo_fsrepo_free(fs_repo);
         return 1;
@@ -116,10 +113,10 @@ int main(int argc, char **argv)
             resp.has_reservation ? resp.reservation.addr_count : 0,
             resp.has_reservation ? (unsigned long long)resp.reservation.expire : 0ULL);
 
-    int ok = resp.has_type && resp.type == RELAY_HOP_STATUS &&
-             resp.has_status && resp.status == RELAY_STATUS_OK &&
-             resp.has_reservation && resp.reservation.addr_count > 0 &&
-             resp.reservation.expire > 0;
+    ok = resp.has_type && resp.type == RELAY_HOP_STATUS &&
+         resp.has_status && resp.status == RELAY_STATUS_OK &&
+         resp.has_reservation && resp.reservation.addr_count > 0 &&
+         resp.reservation.expire > 0;
     if (ok) {
         int found_circuit = 0;
         for (size_t i = 0; i < resp.reservation.addr_count; i++) {

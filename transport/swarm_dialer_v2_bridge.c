@@ -477,12 +477,13 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
         libp2p_yamux_session_free(session);
         return -EPROTO;
     }
+    /* Confirm the inbound protocol.  Best effort: the peer may already have
+     * closed the stream after pushing its Identify (identify is a push
+     * protocol — the responder's info needs no acknowledgement), and yamux
+     * rejects writes after FIN.  The pushed Identify payload is already
+     * buffered and readable regardless. */
     if (!libp2p_net_multistream_write_protocol(inbound_id, "/ipfs/id/1.0.0\n")) {
-        libp2p_logger_error("v2_bridge", "Failed to confirm inbound identify protocol\n");
-        inbound_id->close(inbound_id);
-        outbound_id->close(outbound_id);
-        libp2p_yamux_session_free(session);
-        return -EPROTO;
+        libp2p_v2_logger_info("v2_bridge", "Inbound identify confirm write skipped (stream closed by peer); continuing\n");
     }
     libp2p_logger_info("v2_bridge", "Identify multistream handshake complete\n");
 
@@ -577,6 +578,36 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
     }
     bridge->identify_len = total;
     libp2p_logger_info("v2_bridge", "Read %zu bytes of outbound Identify response\n", total);
+
+    /* When the caller asked for an application protocol (e.g. relay hop,
+     * bitswap), open a dedicated stream and negotiate it there — same as
+     * the QUIC path.  Until this landed, the TCP branch silently ignored
+     * `protocol`, leaving yamux_stream NULL so the caller's first write
+     * failed with EINVAL. */
+    if (protocol != NULL && protocol[0] != 0) {
+        struct Libp2pV2Stream *proto_stream = libp2p_yamux_stream_open(session);
+        if (!proto_stream) {
+            libp2p_v2_logger_error("v2_bridge", "Failed to open protocol stream for %s\n", protocol);
+            free(bridge);
+            inbound_id->close(inbound_id);
+            if (outbound_id)
+                outbound_id->close(outbound_id);
+            libp2p_yamux_session_free(session);
+            return -EPROTO;
+        }
+        if (!bridge_negotiate_protocol(proto_stream, protocol)) {
+            libp2p_v2_logger_error("v2_bridge", "Protocol negotiation failed for %s\n", protocol);
+            proto_stream->close(proto_stream);
+            free(bridge);
+            inbound_id->close(inbound_id);
+            if (outbound_id)
+                outbound_id->close(outbound_id);
+            libp2p_yamux_session_free(session);
+            return -EPROTO;
+        }
+        bridge->yamux_stream = proto_stream;
+        libp2p_v2_logger_info("v2_bridge", "Negotiated %s on dedicated stream\n", protocol);
+    }
 
     inbound_id->close(inbound_id);
     if (outbound_id)
