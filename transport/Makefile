@@ -29,7 +29,12 @@ CFLAGS += -DHAS_LSQUIC $(LSQUIC_INC) $(BORINGSSL_INC)
 LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz
 endif
 
-ifneq ($(wildcard $(LWS_LIB)),)
+# libwebsockets submodule build. Detect via the source tree, not the build
+# artifact: the root Makefile always builds libwebsockets before transport,
+# but $(wildcard) on build-c-ipfs is evaluated at Makefile parse time — right
+# after `make clean` deleted it, the artifact is missing for the whole run
+# and WS would silently compile out until the next build.
+ifneq ($(wildcard ../libwebsockets/include/libwebsockets.h),)
 HAS_LIBWEBSOCKETS = 1
 CFLAGS += -DHAS_LIBWEBSOCKETS $(LWS_INC)
 LFLAGS += $(LWS_LIB)

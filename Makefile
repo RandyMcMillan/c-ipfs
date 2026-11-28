@@ -121,43 +121,47 @@ transport: libwebsockets
 # Clean targets
 # ---------------------------------------------------------------------------
 clean-c-libp2p:
-	cd c-libp2p && $(MAKE) clean
-	cd c-libp2p/v2 && $(MAKE) clean
+	-cd c-libp2p && $(MAKE) clean
+	-cd c-libp2p/v2 && $(MAKE) clean
 
 clean-lmdb:
-	cd lmdb/libraries/liblmdb && $(MAKE) clean
+	-cd lmdb/libraries/liblmdb && $(MAKE) clean
 
 clean-nostril:
 	@# Don't run 'make clean' inside nostril because it does 'rm -rf deps/secp256k1',
 	@# which destroys the submodule and breaks subsequent builds.
-	cd nostril && rm -f nostril configurator *.o *.a config.h
+	-cd nostril && rm -f nostril configurator *.o *.a config.h
 
 clean-libwebsockets:
-	rm -rf libwebsockets/build-c-ipfs
+	-rm -rf libwebsockets/build-c-ipfs
 
 clean-boringssl:
-	rm -rf boringssl/build-c-ipfs
+	-rm -rf boringssl/build-c-ipfs
 
 clean-lsquic:
-	rm -rf lsquic/build-c-ipfs
+	-rm -rf lsquic/build-c-ipfs
 
 clean-c-libnostr:
-	rm -rf c-libnostr/build
+	-rm -rf c-libnostr/build
 
 scripts:
 	cd scripts && $(MAKE) all
 
 clean-scripts:
-	cd scripts && $(MAKE) clean
+	-cd scripts && $(MAKE) clean
 
-clean-%:
-	cd $* && $(MAKE) clean
+# Explicit multi-target rule. Do NOT replace with a clean-% pattern rule:
+# GNU Make 3.81 silently skips pattern rules for targets declared .PHONY
+# ("Nothing to be done"), which left every module's *.o stale across
+# `make clean` — only submodules (with explicit clean rules) were cleaned.
+$(addprefix clean-,$(MODULES)):
+	-cd $(@:clean-%=%) && $(MAKE) clean
 
 build-test-module:
 	cd test && $(MAKE) all
 
 clean-build-test-module:
-	cd test && $(MAKE) clean
+	-cd test && $(MAKE) clean
 
 # ---------------------------------------------------------------------------
 # Testing
