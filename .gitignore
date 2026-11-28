@@ -104,3 +104,4 @@ scripts/dag_cbor_encode
 
 test.config
 test/fixtures/noise_responder/noise_responder
+test/test_relay_client
