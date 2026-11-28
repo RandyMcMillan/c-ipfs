@@ -102,6 +102,32 @@ static void *ipfs_v2_listen_session_thread(void *arg)
     struct Libp2pPeer remote_peer = ctx->remote_peer;
     free(ctx);
 
+    /* go-libp2p PUSHES its identify as soon as the connection is established
+     * (its identify service dials /ipfs/id/1.0.0 proactively), BEFORE reading
+     * anything from the peer.  Mirror that: clients that expect the push (our
+     * own v2 bridge among them) block in yamux_stream_accept waiting for it.
+     * Requires the peer's reader to ACK the stream open — guaranteed once the
+     * v2 yamux reader answers SYN with SYN-ACK (go-yamux semantics).  Best
+     * effort — failure must not kill the session. */
+    {
+        char protocol[128];
+        struct Libp2pV2Stream *outbound = libp2p_yamux_stream_open(session);
+        if (outbound) {
+            if (libp2p_net_multistream_write_protocol(outbound, "/multistream/1.0.0\n") &&
+                libp2p_net_multistream_read_protocol(outbound, protocol, sizeof(protocol)) &&
+                strcmp(protocol, "/multistream/1.0.0\n") == 0 &&
+                libp2p_net_multistream_write_protocol(outbound, "/ipfs/id/1.0.0\n") &&
+                libp2p_net_multistream_read_protocol(outbound, protocol, sizeof(protocol)) &&
+                strcmp(protocol, "/ipfs/id/1.0.0\n") == 0) {
+                ipfs_v2_listen_send_identify(outbound, local_node);
+                libp2p_v2_logger_info("v2-listen", "Pushed outbound Identify on session\n");
+            } else {
+                libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed\n");
+            }
+            outbound->close(outbound);
+        }
+    }
+
     for (;;) {
         struct Libp2pV2Stream *stream = libp2p_yamux_stream_accept(session);
         if (!stream)

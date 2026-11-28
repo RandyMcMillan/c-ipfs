@@ -274,13 +274,18 @@ int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
     return 1;
 }
 
+static int ipfs_relay_noop_shutdown(void *context) {
+    (void)context;
+    return 1;
+}
+
 struct Libp2pProtocolHandler* ipfs_relay_build_hop_protocol_handler(struct IpfsNode *node) {
     struct Libp2pProtocolHandler *handler = libp2p_protocol_handler_new();
     if (handler) {
         handler->context = node;
         handler->CanHandle = ipfs_relay_hop_can_handle;
         handler->HandleMessage = ipfs_relay_hop_handle_message;
-        handler->Shutdown = NULL;
+        handler->Shutdown = ipfs_relay_noop_shutdown;
     }
     return handler;
 }
@@ -291,7 +296,7 @@ struct Libp2pProtocolHandler* ipfs_relay_build_stop_protocol_handler(struct Ipfs
         handler->context = node;
         handler->CanHandle = ipfs_relay_stop_can_handle;
         handler->HandleMessage = ipfs_relay_stop_handle_message;
-        handler->Shutdown = NULL;
+        handler->Shutdown = ipfs_relay_noop_shutdown;
     }
     return handler;
 }
