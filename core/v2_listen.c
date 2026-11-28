@@ -113,12 +113,17 @@ static void *ipfs_v2_listen_session_thread(void *arg)
         char protocol[128];
         struct Libp2pV2Stream *outbound = libp2p_yamux_stream_open(session);
         if (outbound) {
+            /* Identify is a push protocol: negotiate the header, propose
+             * /ipfs/id/1.0.0, send our info, and close WITHOUT waiting for
+             * the protocol echo.  The session's accept loop is what echoes
+             * the peer's own streams — blocking here on the confirm read
+             * deadlocks against peers that complete their outbound identify
+             * only after seeing this push (observed: server stuck in the
+             * confirm read while the peer waited for its stream-1 echo). */
             if (libp2p_net_multistream_write_protocol(outbound, "/multistream/1.0.0\n") &&
                 libp2p_net_multistream_read_protocol(outbound, protocol, sizeof(protocol)) &&
                 strcmp(protocol, "/multistream/1.0.0\n") == 0 &&
-                libp2p_net_multistream_write_protocol(outbound, "/ipfs/id/1.0.0\n") &&
-                libp2p_net_multistream_read_protocol(outbound, protocol, sizeof(protocol)) &&
-                strcmp(protocol, "/ipfs/id/1.0.0\n") == 0) {
+                libp2p_net_multistream_write_protocol(outbound, "/ipfs/id/1.0.0\n")) {
                 ipfs_v2_listen_send_identify(outbound, local_node);
                 libp2p_v2_logger_info("v2-listen", "Pushed outbound Identify on session\n");
             } else {
