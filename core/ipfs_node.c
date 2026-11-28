@@ -15,6 +15,7 @@
 #include "ipfs/core/api.h"
 #include "ipfs/core/client_api.h"
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/relay.h"
 #include "ipfs/exchange/bitswap/bitswap.h"
 #include "ipfs/journal/journal.h"
 #include "ipfs/transport/noise_v2_bridge.h"
@@ -54,6 +55,9 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 		libp2p_utils_vector_add(retVal, ipfs_ping_build_protocol_handler());
 		// identify push receiver (/ipfs/id/push/1.0.0)
 		libp2p_utils_vector_add(retVal, ipfs_identify_push_build_protocol_handler());
+		// circuit relay v2 hop/stop
+		libp2p_utils_vector_add(retVal, ipfs_relay_build_hop_protocol_handler(node));
+		libp2p_utils_vector_add(retVal, ipfs_relay_build_stop_protocol_handler(node));
 		// multistream
 		libp2p_utils_vector_add(retVal, libp2p_net_multistream_build_protocol_handler(retVal));
 		// yamux

@@ -107,6 +107,12 @@ test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v
 test_v2_kubo: $(test_v2_kubo_OBJS) $(V2_OBJS)
 	$(CC) -o $@ $(test_v2_kubo_OBJS) $(V2_OBJS) $(LFLAGS) ../lmdb/libraries/liblmdb/liblmdb.a
 
+# Relay v2 hop client: verifies a c-ipfs daemon's hop RESERVE handler.
+test_relay_client_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_relay_client.o
+
+test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS)
+	$(CC) -o $@ $(test_relay_client_OBJS) $(V2_OBJS) $(LFLAGS) ../lmdb/libraries/liblmdb/liblmdb.a
+
 # c-libnostr standalone smoke test (separate binary to avoid symbol collisions
 # with the legacy internal nostr/event.o symbols: nostr_event_sign, etc.)
 NOSTR_LIB = ../c-libnostr/build/libnostr.a
