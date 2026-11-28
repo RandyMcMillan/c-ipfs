@@ -314,6 +314,8 @@ struct Stream* ipfs_v2_dispatch_wrap(struct Libp2pV2Stream* v2,
                 goto fail;
             memcpy(ctx->session->remote_peer_id, remote_peer->id, remote_peer->id_size);
             ctx->session->remote_peer_id[remote_peer->id_size] = 0;
+            libp2p_v2_logger_info("v2-dispatch", "wrap: remote_peer_id=%s (id_size=%zu)\n",
+                                  ctx->session->remote_peer_id, remote_peer->id_size);
         } else {
             libp2p_logger_error("v2_dispatch",
                                 "wrap: rejecting implausible remote peer id (size=%zu first=%02x)\n",

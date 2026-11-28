@@ -36,6 +36,11 @@ extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ..
 struct ipfs_v2_stream_bridge {
     struct YamuxSession *yamux_session;
     struct Libp2pV2Stream *yamux_stream;
+    /* QUIC dial path: the original dial (Identify request) stream owns the
+     * dial context — closing it tears down the QUIC connection and engine.
+     * It is kept open here for the bridge's lifetime; closed last in
+     * ipfs_v2_stream_free(). */
+    struct Libp2pV2Stream *quic_owner_stream;
     int connected;
     unsigned char identify_buf[BRIDGE_IDENTIFY_BUF_SIZE];
     size_t identify_len;
@@ -271,8 +276,36 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
 
         if (our_peer_id)
             free(our_peer_id);
-        outbound->close(outbound);
-        DBG_SCOPE("v2_bridge", "QUIC outbound stream closed, returning bridge\n");
+
+        /* The Identify request stream owns the dial context (closing it
+         * kills the QUIC connection and engine).  Keep it open for the
+         * bridge's lifetime; it is closed last in ipfs_v2_stream_free(). */
+        bridge->quic_owner_stream = outbound;
+
+        /* When the caller asked for an application protocol (e.g. bitswap),
+         * open a second outbound stream and negotiate it there; the bridge's
+         * read/write then operate on that stream. */
+        if (protocol != NULL && protocol[0] != 0) {
+            struct Libp2pV2Stream *proto_stream = libp2p_net_quic_dial_open_stream(outbound);
+            if (!proto_stream) {
+                libp2p_v2_logger_error("v2_bridge", "QUIC: failed to open protocol stream for %s\n", protocol);
+                bridge->quic_owner_stream->close(bridge->quic_owner_stream);
+                free(bridge);
+                return -EPROTO;
+            }
+            if (!bridge_negotiate_protocol(proto_stream, protocol)) {
+                libp2p_v2_logger_error("v2_bridge", "QUIC: protocol negotiation failed for %s\n", protocol);
+                proto_stream->close(proto_stream);
+                bridge->quic_owner_stream->close(bridge->quic_owner_stream);
+                free(bridge);
+                return -EPROTO;
+            }
+            bridge->yamux_stream = proto_stream;
+            libp2p_v2_logger_info("v2_bridge", "QUIC: negotiated %s on dedicated stream\n", protocol);
+        }
+
+        /* NOTE: `outbound` (the Identify request stream) is NOT closed here;
+         * it owns the dial context and is kept as quic_owner_stream. */
 
         *out_bridge = bridge;
         libp2p_v2_logger_info("v2_bridge", "QUIC identify exchange complete, returning bridge\n");
@@ -591,6 +624,11 @@ void ipfs_v2_stream_free(ipfs_v2_stream_bridge_t *bridge)
 
     if (bridge->yamux_session)
         libp2p_yamux_session_free(bridge->yamux_session);
+
+    /* Last: the QUIC owner stream's close tears down the connection and
+     * engine that every stream above was using. */
+    if (bridge->quic_owner_stream)
+        bridge->quic_owner_stream->close(bridge->quic_owner_stream);
 
     free(bridge);
 }

@@ -23,6 +23,8 @@ extern struct YamuxSession* libp2p_yamux_session_new(struct Libp2pV2Stream* stre
 extern struct Libp2pV2Stream* libp2p_yamux_stream_open(struct YamuxSession* session);
 extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream* stream, const char* protocol);
 extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, char* buffer, size_t max_len);
+extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...);
+extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ...);
 #include "varint.h"
 
 static int bitswap_v2_negotiate(struct Libp2pV2Stream* stream) {
@@ -52,12 +54,47 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	/* v2 cached-session path: reuse (or dial) the v2 session for this peer,
 	 * open a bitswap stream, and msgio-varint-frame the message. */
 	if (peer->id != NULL && peer->id_size > 0 && peer->addr_head != NULL && peer->addr_head->item != NULL) {
+		const char *peer_ma = ((struct MultiAddress*)peer->addr_head->item)->string;
 		char pid[128];
 		size_t pid_len = peer->id_size < sizeof(pid) - 1 ? peer->id_size : sizeof(pid) - 1;
 		memcpy(pid, peer->id, pid_len);
 		pid[pid_len] = 0;
+
+		/* QUIC multiaddr: the cached-session path only speaks TCP, so dial
+		 * through the QUIC bridge with the bitswap protocol negotiated on a
+		 * dedicated stream, and frame the message there. */
+		if (strstr(peer_ma, "/quic-v1") != NULL) {
+			libp2p_v2_logger_info("bitswap_network", "send: QUIC branch for peer=%s ma=%s\n", pid, peer_ma);
+			ipfs_v2_stream_bridge_t *bridge = NULL;
+			/* NOTE: negotiate_protocol appends the trailing newline itself. */
+			int bridge_rc = ipfs_swarm_connect_v2_bridge(peer_ma, "/ipfs/bitswap/1.2.0",
+			                                             &context->ipfsNode->identity->private_key,
+			                                             &bridge);
+			libp2p_v2_logger_info("bitswap_network", "send: bridge dial rc=%d bridge=%p\n", bridge_rc, (void*)bridge);
+			if (bridge_rc == 0 && bridge != NULL) {
+				size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
+				uint8_t* buf = (uint8_t*)malloc(buf_size);
+				if (buf != NULL && ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
+					uint8_t prefix[12];
+					size_t prefix_len = 0;
+					varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
+					ssize_t w1 = ipfs_v2_stream_write(bridge, prefix, prefix_len);
+					ssize_t w2 = (w1 == (ssize_t)prefix_len) ? ipfs_v2_stream_write(bridge, buf, buf_size) : -1;
+					free(buf);
+					ipfs_v2_stream_free(bridge);
+					if (w2 == (ssize_t)buf_size)
+						return 1;
+				} else {
+					free(buf);
+					ipfs_v2_stream_free(bridge);
+				}
+			}
+			libp2p_v2_logger_error("bitswap_network", "Unable to send Bitswap message to %s over QUIC.\n", pid);
+			return 0;
+		}
+
 		struct YamuxSession* session = NULL;
-		if (ipfs_v2_dial_cached(((struct MultiAddress*)peer->addr_head->item)->string, pid,
+		if (ipfs_v2_dial_cached(peer_ma, pid,
 		                        &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
 			struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
 			if (s != NULL && bitswap_v2_negotiate(s)) {
@@ -251,19 +288,23 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 
 	// wantlist - what they want
 	if (message->wantlist != NULL && message->wantlist->entries != NULL && message->wantlist->entries->total > 0) {
-		// get the peer
 		if (sessionContext->remote_peer_id == NULL) {
+			libp2p_v2_logger_error("bitswap_network", "wantlist dropped: no remote_peer_id (%zu entries)\n",
+			                       (size_t)message->wantlist->entries->total);
 			ipfs_bitswap_message_free(message);
 			return 0;
 		}
 		struct Libp2pPeer* peer = libp2p_peerstore_get_or_add_peer_by_id(node->peerstore, (unsigned char*)sessionContext->remote_peer_id, strlen(sessionContext->remote_peer_id));
 		if (peer == NULL) {
-			libp2p_logger_error("bitswap_network", "Unable to find or add peer %s of length %d to peerstore.\n", sessionContext->remote_peer_id, strlen(sessionContext->remote_peer_id));
+			libp2p_v2_logger_error("bitswap_network", "Unable to find or add peer %s of length %d to peerstore.\n", sessionContext->remote_peer_id, strlen(sessionContext->remote_peer_id));
 			ipfs_bitswap_message_free(message);
 			return 0;
 		}
 		// find the queue (adds it if it is not there)
 		struct PeerRequest* peerRequest = ipfs_peer_request_queue_find_peer(bitswapContext->peerRequestQueue, peer);
+		libp2p_v2_logger_info("bitswap_network", "wantlist from peer=%s entries=%d queue=%p\n",
+		                      sessionContext->remote_peer_id,
+		                      message->wantlist->entries->total, (void*)peerRequest);
 		for(int i = 0; i < message->wantlist->entries->total; i++) {
 			struct WantlistEntry* entry = (struct WantlistEntry*) libp2p_utils_vector_get(message->wantlist->entries, i);
 			// turn the "block" back into a cid

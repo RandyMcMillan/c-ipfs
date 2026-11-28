@@ -392,6 +392,17 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
 		if (!connected) {
 			// connect
 			connected = libp2p_peer_connect(context->ipfsNode->dialer, request->peer, context->ipfsNode->peerstore, context->ipfsNode->repo->config->datastore, 0);
+			/* The legacy dialer cannot dial QUIC addresses.  For a peer whose
+			 * only address is QUIC, proceed anyway: send_message opens the
+			 * QUIC bridge dial itself (ipfs_swarm_connect_v2_bridge). */
+			if (!connected && request->peer->addr_head != NULL && request->peer->addr_head->item != NULL) {
+				const char *ma_str = ((struct MultiAddress*)request->peer->addr_head->item)->string;
+				if (ma_str != NULL && strstr(ma_str, "/quic-v1") != NULL) {
+					connected = 1;
+					DBG_SCOPE("bitswap_engine", "QUIC-addressed peer %s: skipping legacy connect\n",
+					          libp2p_peer_id_to_string(request->peer));
+				}
+			}
 		}
 		if (connected) {
 			// build a message

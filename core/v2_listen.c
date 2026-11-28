@@ -12,6 +12,10 @@
 #include "libp2p/net/tcp.h"
 #include "libp2p/peer/peerstore.h"
 #include "libp2p/utils/logger.h"
+/* v2 logger lives in c-libp2p/v2 under the same relative header name; the
+ * include path collides with v1, so declare it directly. */
+extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...);
+extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ...);
 #include "ipfs/core/v2_dispatch.h"
 #include "ipfs/core/v2_listen.h"
 #include "ipfs/core/ipfs_node.h"
@@ -133,7 +137,50 @@ static void *ipfs_v2_listen_session_thread(void *arg)
 #ifdef HAS_LSQUIC
 
 #include "libp2p/net/quic.h"
+#include "libp2p/identify/identify.h"
+#include "libp2p/crypto/key.h"
 #include "varint.h"
+
+/* Derive the peer ID from a raw /ipfs/id/1.0.0 Identify message (as read on
+ * our outbound QUIC identify stream) and remember it on the QUIC connection,
+ * so protocol streams dispatched later (bitswap) can be attributed to a peer.
+ * Without this, ipfs_v2_dispatch_stream() receives a NULL peer and the
+ * bitswap handler silently drops wants (network.c drops wantlists when the
+ * session has no remote_peer_id). */
+static void v2_quic_remember_peer_from_identify(struct Libp2pV2Stream *conn_stream,
+                                                const unsigned char *buf, size_t len)
+{
+    if (!conn_stream || !buf || len == 0)
+        return;
+    Identify *identify = NULL;
+    if (!libp2p_identify_protobuf_decode(buf, len, &identify)) {
+        libp2p_v2_logger_error("v2-quic-listen",
+                               "peer-id: identify protobuf decode failed (%zu bytes, first=%02x)\n",
+                               len, buf[0]);
+        return;
+    }
+    if (!identify->PublicKey || identify->PublicKeyLength <= 0) {
+        libp2p_v2_logger_error("v2-quic-listen", "peer-id: identify has no public key\n");
+        libp2p_identify_free(identify);
+        return;
+    }
+    struct PublicKey *pub_key = NULL;
+    if (!libp2p_crypto_public_key_protobuf_decode(
+            (unsigned char *)identify->PublicKey, (size_t)identify->PublicKeyLength, &pub_key)) {
+        libp2p_v2_logger_error("v2-quic-listen", "peer-id: public key protobuf decode failed\n");
+        libp2p_identify_free(identify);
+        return;
+    }
+    char *peer_id = NULL;
+    if (libp2p_crypto_public_key_to_peer_id(pub_key, &peer_id)) {
+        libp2p_net_quic_conn_set_peer_id(conn_stream, peer_id);
+        free(peer_id);
+    } else {
+        libp2p_v2_logger_error("v2-quic-listen", "peer-id: public key to peer id failed\n");
+    }
+    libp2p_crypto_public_key_free(pub_key);
+    libp2p_identify_free(identify);
+}
 
 static int v2_quic_negotiate_outbound_identify(struct Libp2pV2Stream *stream)
 {
@@ -143,7 +190,15 @@ static int v2_quic_negotiate_outbound_identify(struct Libp2pV2Stream *stream)
         return 0;
     if (!libp2p_net_multistream_write_protocol(stream, "/ipfs/id/1.0.0\n"))
         return 0;
+    /* multistream-select handshake: the peer echoes each proposal.  First
+     * read must consume the /multistream/1.0.0 echo, the second the
+     * /ipfs/id/1.0.0 echo.  Reading only once compares the multistream echo
+     * against the protocol string and always fails. */
     char msg[256];
+    if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
+        return 0;
+    if (strcmp(msg, "/multistream/1.0.0\n") != 0)
+        return 0;
     if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
         return 0;
     if (strcmp(msg, "/ipfs/id/1.0.0\n") != 0)
@@ -198,45 +253,79 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
     if (!listener || !local_node)
         return;
 
-    libp2p_logger_info("v2_quic_listen", "QUIC listener handler started\n");
+    libp2p_v2_logger_info("v2-quic-listen", "QUIC listener handler started\n");
 
     for (;;) {
         struct Libp2pV2Stream *inbound = libp2p_net_quic_listener_accept(listener);
         if (!inbound) {
-            libp2p_logger_debug("v2_quic_listen", "No inbound QUIC stream, retrying\n");
+            libp2p_v2_logger_info("v2-quic-listen", "No inbound QUIC stream, retrying\n");
             continue;
         }
 
         char protocol[128];
         if (!ipfs_v2_listen_read_protocol(inbound, protocol, sizeof(protocol))) {
-            libp2p_logger_error("v2_quic_listen", "Failed to read inbound protocol\n");
+            libp2p_v2_logger_error("v2-quic-listen", "Failed to read inbound protocol\n");
             inbound->close(inbound);
             continue;
         }
 
+        libp2p_v2_logger_info("v2-quic-listen", "inbound QUIC stream negotiated protocol: %s\n", protocol);
         if (strcmp(protocol, "/ipfs/id/1.0.0") != 0) {
-            /* Takes ownership of the inbound stream (closes it in all paths). */
-            ipfs_v2_dispatch_stream(inbound, protocol, local_node, NULL);
+            /* Attribute the stream to the peer identified during the QUIC
+             * Identify exchange, if it already happened; NULL is safe (the
+             * bitswap handler will drop wants until the peer is known, and
+             * kubo retries).  Also attach the connection's remote multiaddr
+             * to the peerstore entry so the bitswap engine can send blocks
+             * back (its send path needs peer addresses).  Dispatch takes
+             * ownership of the stream. */
+            struct Libp2pPeer quic_peer = {0};
+            const char *quic_peer_id = libp2p_net_quic_conn_peer_id(inbound);
+            if (quic_peer_id != NULL) {
+                quic_peer.id = (char *)quic_peer_id;
+                quic_peer.id_size = strlen(quic_peer_id);
+                struct Libp2pPeer *store_peer = libp2p_peerstore_get_or_add_peer_by_id(
+                    local_node->peerstore,
+                    (unsigned char *)quic_peer_id, strlen(quic_peer_id));
+                if (store_peer != NULL && store_peer->addr_head == NULL) {
+                    char ma_buf[128];
+                    if (libp2p_net_quic_conn_remote_multiaddr(inbound, ma_buf, sizeof(ma_buf)) > 0) {
+                        struct MultiAddress *ma = multiaddress_new_from_string(ma_buf);
+                        if (ma != NULL) {
+                            store_peer->addr_head = libp2p_utils_linked_list_new();
+                            if (store_peer->addr_head != NULL)
+                                store_peer->addr_head->item = ma;
+                            else
+                                multiaddress_free(ma);
+                        }
+                        libp2p_v2_logger_info("v2-quic-listen",
+                                              "peerstore: attached %s to %s\n", ma_buf, quic_peer_id);
+                    }
+                }
+            }
+            ipfs_v2_dispatch_stream(inbound, protocol, local_node,
+                                    quic_peer.id != NULL ? &quic_peer : NULL);
             continue;
         }
 
         /* Inbound stream: Kubo initiated it as an Identify request.  Send our
-         * Identify response and close it so Kubo sees EOF, then open our own
-         * outbound Identify request stream and read Kubo's response. */
+         * Identify response and close it so Kubo sees EOF.  Open our outbound
+         * Identify stream BEFORE closing the accepted stream: close frees the
+         * accepted stream's context, and quic_conn_open_stream needs it to
+         * locate the QUIC connection (use-after-free otherwise). */
         ipfs_v2_listen_send_identify(inbound, local_node);
-        libp2p_logger_info("v2_quic_listen", "Sent QUIC Identify response on inbound stream; closing it\n");
-        inbound->close(inbound);
+        libp2p_v2_logger_info("v2-quic-listen", "Sent QUIC Identify response on inbound stream; closing it\n");
 
         /* Open our outbound Identify stream before doing anything else;
          * the accepted stream context is needed to locate the QUIC connection. */
         struct Libp2pV2Stream *outbound = libp2p_net_quic_conn_open_stream(inbound);
+        inbound->close(inbound);
         if (!outbound) {
-            libp2p_logger_error("v2_quic_listen", "Failed to open outbound QUIC Identify stream\n");
+            libp2p_v2_logger_error("v2-quic-listen", "Failed to open outbound QUIC Identify stream\n");
             continue;
         }
 
         if (!v2_quic_negotiate_outbound_identify(outbound)) {
-            libp2p_logger_error("v2_quic_listen", "Outbound QUIC Identify negotiation failed\n");
+            libp2p_v2_logger_error("v2-quic-listen", "Outbound QUIC Identify negotiation failed\n");
             outbound->close(outbound);
             continue;
         }
@@ -244,9 +333,10 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
         unsigned char identify_buf[4096];
         size_t identify_len = 0;
         if (!v2_quic_read_identify_response(outbound, identify_buf, sizeof(identify_buf), &identify_len)) {
-            libp2p_logger_error("v2_quic_listen", "Failed to read outbound QUIC Identify response\n");
+            libp2p_v2_logger_error("v2-quic-listen", "Failed to read outbound QUIC Identify response\n");
         } else {
-            libp2p_logger_info("v2_quic_listen", "Read %zu bytes of peer QUIC Identify response\n", identify_len);
+            libp2p_v2_logger_info("v2-quic-listen", "Read %zu bytes of peer QUIC Identify response\n", identify_len);
+            v2_quic_remember_peer_from_identify(outbound, identify_buf, identify_len);
         }
         outbound->close(outbound);
     }
