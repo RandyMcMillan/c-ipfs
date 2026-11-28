@@ -176,6 +176,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
         char protocol[128];
         struct Libp2pV2Stream *outbound = libp2p_yamux_stream_open(session);
         if (outbound) {
+            libp2p_v2_logger_info("v2-listen", "push: stream opened on session %p\n", (void*)session);
             /* Identify is a push protocol: negotiate the header, propose
              * /ipfs/id/1.0.0, send our info, and close WITHOUT waiting for
              * the protocol echo.  The session's accept loop is what echoes
@@ -187,9 +188,9 @@ static void *ipfs_v2_listen_session_thread(void *arg)
                 strcmp(protocol, "/multistream/1.0.0\n") == 0 &&
                 libp2p_net_multistream_write_protocol(outbound, "/ipfs/id/1.0.0\n")) {
                 ipfs_v2_listen_send_identify(outbound, local_node);
-                libp2p_v2_logger_info("v2-listen", "Pushed outbound Identify on session\n");
+                libp2p_v2_logger_info("v2-listen", "Pushed outbound Identify on session %p\n", (void*)session);
             } else {
-                libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed\n");
+                libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed on session %p\n", (void*)session);
             }
             outbound->close(outbound);
         } else {
@@ -197,7 +198,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
              * entirely and the session still serves the accept loop — a
              * trace then shows the push header with no completion and no
              * error, which reads as a hang.  Log it. */
-            libp2p_v2_logger_error("v2-listen", "Outbound Identify push skipped: stream_open failed\n");
+            libp2p_v2_logger_error("v2-listen", "Outbound Identify push skipped on session %p: stream_open failed\n", (void*)session);
         }
     }
 
@@ -210,7 +211,12 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             memcpy(peer_id_str, remote_peer.id, pid_len);
             peer_id_str[pid_len] = 0;
             ipfs_v2_listen_session_register(peer_id_str, session);
+            libp2p_v2_logger_info("v2-listen", "session thread started: session=%p peer=%s\n",
+                                  (void*)session, peer_id_str);
         }
+    } else {
+        libp2p_v2_logger_info("v2-listen", "session thread started: session=%p peer=(unknown)\n",
+                              (void*)session);
     }
 
     for (;;) {
