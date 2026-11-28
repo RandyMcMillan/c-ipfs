@@ -1,7 +1,7 @@
 # Major Protocol Gaps — c-ipfs vs Kubo v0.43.0
 
 **Compiled:** 2026-09-04  
-**Revised:** 2026-11-27 (statuses re-derived from source; added P0 #5 and P1 #12–#14, renumbered former P1 #5–#10 and P2 #11–#17 accordingly)  
+**Revised:** 2026-11-27 (QUIC interop landed — v0.1.25/c-libp2p `2a819e0`; P0 #5 and P2 #15 closed, P1 #14 updated, NAT traversal #13 promoted to head of the blocking order; c-libp2p workstream #5 done)  
 **Purpose:** Single-source reference for every remaining gap that blocks full spec compliance and Kubo interoperability. Each gap includes the specific file/area where work is needed, the Kubo behavior we must match, and an estimated complexity.
 
 ---
@@ -57,13 +57,11 @@
 - **Complexity:** N/A
 
 ### 5. Inbound Protocol Dispatch (kad/bitswap handlers orphaned)
-- **Status (2026-11-27):** `needs wiring` — the single most impactful runtime gap found in the code re-assessment.
-- **Root cause:** two protocol stacks exist. The v1 swarm vector still builds inbound handlers for kad, bitswap, journal, multistream, yamux, mplex, secio, identify (`core/ipfs_node.c:42-107`, `libp2p_swarm_new` at `core/ipfs_node.c:157,238`), but the daemon accept loop (`core/null.c:288`) hands every accepted TCP connection to `ipfs_v2_listen_handler`, which dispatches exactly one protocol — `/ipfs/id/1.0.0` — and closes everything else (`core/v2_listen.c:112-118`). The QUIC listener does the same (`core/v2_listen.c:215-219`). The v1 connection path that would have dispatched to the handler vector is commented out (`core/null.c:290-299`).
-- **What Kubo does:** dials `/ipfs/kad/1.0.0` and `/ipfs/bitswap/1.2.0` streams on demand to any peer advertising those protocols.
-- **Consequence today:** c-ipfs can fetch from Kubo (outbound kad/bitswap work) but cannot serve blocks or answer DHT queries. The node is invisible as a provider even when it has the data.
-- **What we need:** route v2 inbound streams to the kad/bitswap message handlers (move the handlers out of the v1 vector or add a v2 dispatch table), for both the TCP and QUIC listeners.
-- **Files:** `core/v2_listen.c`, `core/ipfs_node.c`, `exchange/bitswap/bitswap.c`, `c-libp2p/routing/dht_protocol.c`
-- **Complexity:** Medium
+- **Status (2026-11-27, v0.1.22 / v0.1.25):** `done` — v2 inbound dispatch serves kad, bitswap, and ping on both transports.
+- **Root cause (historical):** two protocol stacks existed. The v1 swarm vector built inbound handlers (`core/ipfs_node.c:42-107`), but the daemon accept loop handed every accepted connection to `ipfs_v2_listen_handler`, which served only Identify. The v1 connection path that would have dispatched to the handler vector was commented out (`core/null.c:290-299`).
+- **Resolution:** `core/v2_dispatch.c` adapts v2 streams (TCP yamux and QUIC) to the v1 handler vector: msgio varint framing for kad/bitswap, raw mode for ping, fabricated session context with peer attribution. The TCP session thread (`core/v2_listen.c:93-131`) attributes peers from the Noise handshake; the QUIC listener (`core/v2_listen.c:204-290`) attributes them from the TLS certificate via the c-libp2p verify-callback FIFO, and attaches the connection's remote multiaddr to the peerstore so the bitswap engine can dial back. Kubo fetches blocks from c-ipfs over both TCP (v0.1.22) and QUIC (v0.1.25, `test/scripts/test_quic_interop.sh`).
+- **Files:** `core/v2_dispatch.c`, `core/v2_listen.c`, `core/null.c`, `exchange/bitswap/network.c`
+- **Complexity:** (resolved)
 
 ---
 
@@ -134,21 +132,20 @@
 - **Complexity:** High
 
 ### 14. Identify Completion (protocols, observedAddr, id/push)
-- **Status (2026-11-27):** `partial` (caveats carried from P0 #3).
-- **What we need:** populate field 3 (protocols we serve) and field 4 (observedAddr) in `libp2p_identify_send_response` (`c-libp2p/v2/src/identify/identify_v2.c:90-127`); implement `/ipfs/id/push/1.0.0` for address-change pushes.
-- **Consequence until done:** no observed-address NAT feedback; peers must guess our protocols.
-- **Files:** `c-libp2p/v2/src/identify/identify_v2.c`, `c-libp2p/v2/src/identify/identify_v2_ipfs.c`
-- **Complexity:** Low-Medium
+- **Status (2026-11-27, v0.1.19):** `partial` — the protocols field (3) is now populated on both Identify paths and advertised consistently with served protocols; the `/ipfs/id/push/1.0.0` receiver is registered. **observedAddr (field 4) remains unpopulated on send** — no observed-address NAT feedback until the listener's view of the peer address is plumbed into `identify_v2_ipfs.c`.
+- **Consequence until done:** peers must guess our observed address; NAT address discovery relies on AutoNAT/DCUtR instead.
+- **Files:** `c-libp2p/v2/src/identify/identify_v2.c`, `c-libp2p/v2/src/identify/identify_v2_ipfs.c`, `core/v2_listen.c`
+- **Complexity:** Low (observedAddr plumbing)
 
 ---
 
 ## P2 — Extended Protocol Support & Optimizations
 
 ### 15. QUIC Transport (Interop Verification)
-- **Status update (2026-11-27):** `partial` — no longer a scaffold. lsquic-based dial (`c-libp2p/v2/src/net/quic_dial.c`) and listen (`c-libp2p/v2/src/net/quic_listen.c`) are wired into the daemon behind `HAS_LSQUIC`: the listener thread starts per configured `/quic-v1` swarm address (`core/null.c:156-224`) and serves Identify. libp2p TLS 1.3 (`c-libp2p/v2/src/conn/tls.c`, `core/null.c:173`) is used on the QUIC path.
-- **What we need:** end-to-end interop verification against Kubo (handshake + identify + stream dispatch after P0 #5); then serve non-Identify protocols on inbound QUIC streams.
-- **Files:** `c-libp2p/v2/src/net/quic_dial.c`, `c-libp2p/v2/src/net/quic_listen.c`, `core/v2_listen.c`
-- **Complexity:** Medium (verification) / High (full parity)
+- **Status update (2026-11-27, v0.1.25):** `done` — full interop against Kubo v0.43.1 with `HAS_LSQUIC=true` (`test/scripts/test_quic_interop.sh`, all 3 tests green, twice): Kubo dials c-ipfs's QUIC listener and pings over the reused connection; c-ipfs dials Kubo over QUIC via the v2 bridge; Kubo fetches a block from c-ipfs over QUIC (bitswap want answered over a fresh QUIC dial with `/ipfs/bitswap/1.2.0` negotiated on a dedicated stream). Landed with c-libp2p `2a819e0` (handshake inference at first stream, engine serialization via `engine_lock` + `sched_yield`, TLS-certificate peer attribution with Ed25519 identity-multihash peer IDs, dial-side multi-stream support, peerstore/base58 fixes).
+- **Caveats:** the send-back path opens a fresh QUIC dial per response (no cached QUIC sessions yet); CI builds default (no `HAS_LSQUIC`) so the interop script is macOS-manual for now; graceful lsquic teardown at daemon shutdown is unhardened (watch for listener-teardown SIGSEGVs).
+- **Files:** `c-libp2p/v2/src/net/quic_dial.c`, `c-libp2p/v2/src/net/quic_listen.c`, `core/v2_listen.c`, `transport/swarm_dialer_v2_bridge.c`, `test/scripts/test_quic_interop.sh`
+- **Complexity:** (interop done) / Medium (cached QUIC sessions, CI wiring)
 
 ### 16. WebSocket Transport (Listener + Interop)
 - **Status update (2026-11-27):** `partial` — dial side implemented: `ws_dial` (`c-libp2p/v2/src/net/ws_dial.c`), a ws transport (`transport/ws_transport.c`), and a registry fallback used by swarm-connect (`core/http_request.c:498`). The daemon never starts the listener (`ws_listen` at `transport/ws_transport.c:127` has no caller in the daemon path), and plain `/dns4/…/ws` resolution is unverified.
@@ -212,6 +209,8 @@ are marked with their submodule SHA for archaeology.
 | `4aea54a` | v2 yamux routes frames for accepted streams to stream buffers | bitswap regression green |
 | `9b2e209` | **v2 yamux single-reader session** (reader thread, per-stream cond vars, register-before-pop, write_mutex) + **noise read unlock** (blocking raw read no longer holds rw_mutex) | **kubo ping c-ipfs 3/3 pongs**; bitswap green |
 | `6adb29b` | `libp2p_conn_dialer_get_raw_stream` (unframed protocols) | ping raw payload exchange |
+| `9c1993f` | v2 client unified under the single-reader yamux (dialer side) | v0.1.21: kubo reuse 3/3 pongs |
+| `2a819e0` | **QUIC interop**: listener handshake inference, pending re-link, `engine_lock`+`sched_yield`, TLS-cert peer attribution (Ed25519 identity-multihash IDs), dial-side `quic_dial_open_stream`, peerstore borrowed-id fix, base58 leading-zero fix | **v0.1.25: all 3 QUIC interop tests vs kubo green** |
 
 ### Still needed in c-libp2p, in c-ipfs-blocking order
 
@@ -241,16 +240,15 @@ are marked with their submodule SHA for archaeology.
    `libp2p_yamux_stream_open` sessions. Files: `c-libp2p/v2/src/conn/yamux.c`.
    Effort: medium. Unblocks: reliable inbound-on-outbound (Kubo answering
    our requests on our own connection).
-5. **QUIC interop verification — P1.** Dial/listen wired behind `HAS_LSQUIC`
-   (`quic_dial.c`, `quic_listen.c`, `tls.c`) but never run against Kubo.
-   Includes BoringSSL/OpenSSL coexistence risk (GAPS.md). Effort: medium
-   (verification) then follow-ups. Unblocks: modern transports, browser-ish
-   peers, hole-punching later.
-6. **Relay v2 (`/libp2p/circuit/relay/0.2.0/hop`+`/stop`) — P2, large.**
+5. ~~**QUIC interop verification**~~ — **done (v0.1.25, `2a819e0`)**: all 3 interop tests green
+   against Kubo (inbound ping, outbound dial, bitswap). See P2 #15 for caveats
+   (fresh dial per send-back; CI still builds without `HAS_LSQUIC`).
+6. **Relay v2 (`/libp2p/circuit/relay/0.2.0/hop`+`/stop`) — P1, large.**
    New module: hop/stop handlers, reservation bookkeeping, `/p2p-circuit`
    address dial support in the dialer. Files: new `c-libp2p/relay/`,
    `c-libp2p/conn/dialer.c`, dispatch registration in c-ipfs. Effort: high.
-   Unblocks: NAT'd operation, DCUtR.
+   Unblocks: NAT'd operation, DCUtR. **This is the current head of the
+   blocking order.**
 7. **AutoNAT — P2.** Encoder length bug (1-byte, >255 overflow,
    `c-libp2p/autonat/autonat.c:51-62`), then protocol handler + reachability
    probing + client. Effort: medium. Unblocks: relay decisions, address
@@ -285,15 +283,16 @@ are marked with their submodule SHA for archaeology.
 | `ipfs init` | Fixed | Empty-dir bug resolved |
 | `ipfs swarm peers` | Done | Returns JSON peer list |
 | `ipfs add/cat/get/id` | Partial | Basic smoke tests pass |
-| `ipfs ping` | Done inbound | Kubo pings c-ipfs 3/3 pongs (v0.1.12); CLI outbound leg pending (v1 pump collision) |
-| QUIC (quic-v1) | Partial | Dial+listen wired behind `HAS_LSQUIC`; interop unverified (P2 #15) |
+| `ipfs ping` | Done | Both directions vs Kubo, TCP and QUIC (v0.1.12, v0.1.25) |
+| QUIC (quic-v1) | Done (HAS_LSQUIC) | Kubo interop ×3 tests green ×2 runs (v0.1.25, c-libp2p `2a819e0`) |
 | WebSocket | Partial | Dial fallback only; no listener (P2 #16) |
-| Identify | Done (caveats) | Live in daemon; protocols/observedAddr fields and id/push missing (P1 #14) |
-| Bitswap | Partial | Full wire format + engine; inbound dispatch dead (P0 #5) |
+| Identify | Done (caveats) | Live in daemon; protocols field + id/push done (v0.1.19); observedAddr open (P1 #14) |
+| Bitswap | Partial→Done (inbound) | Kubo fetches from c-ipfs over TCP (v0.1.22) and QUIC (v0.1.25); DHT provider behavior still P1 #8/#9 |
 | DHT (kad/1.0.0) | Partial | All 6 message types; 2-round lookup cap, provide-to-all, 127.0.0.1 provider addr (P1 #8) |
 | Noise XX | Done | Inbound + outbound handshake completes against Kubo; `swarm connect` exits 0 |
-| Inbound kad/bitswap dispatch | Needs wiring | v2 listener serves Identify only (P0 #5) |
+| Inbound kad/bitswap dispatch | Done | v2 dispatch adapter serves kad/bitswap/ping on TCP and QUIC (v0.1.22/v0.1.25) |
 | Gossipsub | Scaffold — wire-broken | GRAFT/PRUNE field numbers off, wrong version string, no handler (P2 #17) |
+| NAT traversal (relay/AutoNAT/DCUtR) | Scaffold | Config flags + AutoNAT encoders only; head of the blocking order (P1 #13) |
 
 ---
 
@@ -302,21 +301,22 @@ are marked with their submodule SHA for archaeology.
 Completed since this list was written: #1 (dispatch, v0.1.1–v0.1.3), #2
 (ping inbound, v0.1.11–v0.1.12), #6 (provide/lookup behavior, v0.1.5),
 #7 (IPNS sequence, v0.1.7), #5 (identify protocols field, v0.1.6; observedAddr
-still open). Remaining order:
+still open), #4 (v2 client single-reader, v0.1.21), #5 QUIC interop
+(v0.1.24 build hygiene + v0.1.25 interop, c-libp2p `2a819e0`). Remaining order:
 
-1. **c-libp2p workstream #1 — v1 yamux FIN semantics** (P0): FIN must half-close
-   the stream, not kill the connection read pump. Highest-leverage c-libp2p
-   item for Kubo session longevity.
-2. **c-libp2p workstream #2 — v1/v2 header collision** (low effort, removes an
-   ABI hazard under every future v2 change).
-3. **Ping CLI leg** (P1 #12 remaining): suppress the v1 engine pump on raw
-   streams or route CLI dials through the v2 bridge.
-4. **Kubo `name resolve` investigation** (P1 #11 follow-up): c-ipfs
+1. **NAT traversal chain (P1 #13, c-libp2p workstream #6–#8)** — now the head
+   of the blocking order: relay v2 hop/stop → AutoNAT (fix the 1-byte length
+   encoding bug first) → DCUtR. Details in #13 above.
+2. **c-libp2p workstream #1 — v1 yamux FIN semantics** (P0): FIN must half-close
+   the stream, not kill the connection read pump. Highest-leverage remaining
+   c-libp2p item for Kubo session longevity.
+3. **Kubo `name resolve` investigation** (P1 #11 follow-up): c-ipfs
    publish/self-resolve verified; Kubo emits no DHT queries in the hermetic
    single-peer setup — determine the gating (RT readiness vs record
    validation) with `GOLOG_LOG_LEVEL="dht=debug,ipns=debug"`.
-5. **c-libp2p workstream #4 — v2 client-side single-reader**, then #5 QUIC
-   interop verification behind `HAS_LSQUIC`.
+4. **Identify observedAddr (P1 #14)**: plumb the listener's view of the peer
+   address into `identify_v2_ipfs.c`.
+5. **Cached QUIC sessions + HAS_LSQUIC CI wiring (P2 #15 caveats)**: reuse
+   connections for the bitswap send-back; add a QUIC CI job.
 6. **Fix gossipsub wire defects (P2 #17)** before any pubsub wiring: field
    numbers, `/meshsub/1.1.0`, then register the handler.
-7. **NAT traversal chain (c-libp2p #6–#8):** relay v2 → AutoNAT → DCUtR.
