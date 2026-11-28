@@ -17,6 +17,9 @@
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
 #include "libp2p/relay/relay.h"
+#include "libp2p/autonat/autonat.h"
+#include "libp2p/crypto/rsa.h"
+#include "libp2p/crypto/key.h"
 #include "../c-libp2p/v2/include/libp2p/net/tcp.h"
 #include "../c-libp2p/v2/include/libp2p/conn/yamux.h"
 
@@ -304,6 +307,103 @@ static int do_serve(struct FSRepo *fs_repo, const char *target)
     return 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* AUTONAT: send a DialRequest, print the verdict                      */
+/* ------------------------------------------------------------------ */
+static int scan_for_autonat_response(const uint8_t *buf, size_t got, autonat_message_t *resp)
+{
+    for (size_t off = 0; off + 2 <= got; off++) {
+        uint64_t body_len = 0;
+        size_t consumed = 0;
+        for (size_t i = off; i < got && i - off < 10; i++) {
+            uint8_t b = buf[i];
+            body_len |= (uint64_t)(b & 0x7F) << (7 * (i - off));
+            consumed = i - off + 1;
+            if (!(b & 0x80))
+                break;
+        }
+        if (body_len == 0 || body_len > 1024 || consumed + body_len > got - off)
+            continue;
+        autonat_message_t candidate;
+        if (autonat_decode_message(buf + off + consumed, (size_t)body_len, &candidate) &&
+            candidate.has_type && candidate.is_dial_response == 1 && candidate.has_status) {
+            *resp = candidate;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int do_autonat(struct FSRepo *fs_repo, const char *target, const char *dial_back_addr)
+{
+    ipfs_v2_stream_bridge_t *bridge = NULL;
+    if (ipfs_swarm_connect_v2_bridge(target, "/libp2p/autonat/1.0.0",
+                                     &fs_repo->config->identity->private_key, &bridge) != 0 || !bridge) {
+        fprintf(stderr, "autonat dial failed\n");
+        return 1;
+    }
+
+    /* Our peer id from the repo identity key. */
+    autonat_peer_info_t peer;
+    memset(&peer, 0, sizeof(peer));
+    struct RsaPrivateKey *rsa = &fs_repo->config->identity->private_key;
+    if (rsa && rsa->public_key_der && rsa->public_key_length > 0) {
+        struct PublicKey pubkey;
+        memset(&pubkey, 0, sizeof(pubkey));
+        pubkey.type = KEYTYPE_RSA;
+        pubkey.data = (unsigned char *)rsa->public_key_der;
+        pubkey.data_size = rsa->public_key_length;
+        char *peer_id = NULL;
+        if (libp2p_crypto_public_key_to_peer_id(&pubkey, &peer_id)) {
+            size_t pid_len = strlen(peer_id);
+            if (pid_len > sizeof(peer.id)) pid_len = sizeof(peer.id);
+            memcpy(peer.id, peer_id, pid_len);
+            peer.id_len = pid_len;
+            free(peer_id);
+        }
+    }
+    size_t alen = strlen(dial_back_addr);
+    if (alen > AUTONAT_MAX_ADDR_LEN) alen = AUTONAT_MAX_ADDR_LEN;
+    memcpy(peer.addrs[0], dial_back_addr, alen);
+    peer.addr_lens[0] = alen;
+    peer.addr_count = 1;
+
+    uint8_t req[512];
+    size_t req_len = autonat_encode_dial_frame(&peer, req, sizeof(req));
+    if (req_len == 0 || ipfs_v2_stream_write(bridge, req, req_len) != (ssize_t)req_len) {
+        fprintf(stderr, "autonat request write failed\n");
+        ipfs_v2_stream_free(bridge);
+        return 1;
+    }
+
+    uint8_t rbuf[2048];
+    size_t got = 0;
+    autonat_message_t resp;
+    int ok = 0;
+    while (got < sizeof(rbuf)) {
+        ssize_t n = ipfs_v2_stream_read(bridge, rbuf + got, sizeof(rbuf) - got);
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+        if (scan_for_autonat_response(rbuf, got, &resp)) {
+            ok = 1;
+            break;
+        }
+    }
+    ipfs_v2_stream_free(bridge);
+    if (!ok) {
+        fprintf(stderr, "no DialResponse in %zu bytes\n", got);
+        return 1;
+    }
+    fprintf(stderr, "autonat: status=%d", (int)resp.status);
+    if (resp.has_addr)
+        fprintf(stderr, " addr=%.*s", (int)resp.addr_len, resp.addr);
+    if (resp.has_status_text)
+        fprintf(stderr, " (%s)", resp.status_text);
+    fprintf(stderr, "\n");
+    return resp.status == AUTONAT_STATUS_OK ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -321,6 +421,8 @@ int main(int argc, char **argv)
         rc = do_connect(fs_repo, target, argv[4]);
     } else if (strcmp(mode, "serve") == 0) {
         rc = do_serve(fs_repo, target);
+    } else if (strcmp(mode, "autonat") == 0 && argc > 4) {
+        rc = do_autonat(fs_repo, target, argv[4]);
     } else {
         rc = do_reserve(fs_repo, target);
     }

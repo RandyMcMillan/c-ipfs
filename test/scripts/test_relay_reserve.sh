@@ -76,7 +76,9 @@ grep -q "CONNECT OK" /tmp/relay_dial_out.$$ || { cat /tmp/relay_serve_out.$$; fa
 grep -q "ECHO OK" /tmp/relay_dial_out.$$ || { cat /tmp/relay_serve_out.$$; fail "no ECHO OK"; }
 grep -q "serve: stop CONNECT accepted" /tmp/relay_serve_out.$$ || fail "serve did not see the stop stream"
 rm -f /tmp/relay_dial_out.$$ /tmp/relay_serve_out.$$
-kill "$SERVE_PID" 2>/dev/null || true
+kill -9 "$SERVE_PID" 2>/dev/null || true
+wait "$SERVE_PID" 2>/dev/null || true
+sleep 1
 echo "PASS: CONNECT bridged and echoed through the relay"
 
 cleanup

@@ -213,15 +213,10 @@ are marked with their submodule SHA for archaeology.
 
 ### Still needed in c-libp2p, in c-ipfs-blocking order
 
-0. **v2 yamux server-side `stream_open` blocks forever — P0 (found 2026-11-27).**
-   A listener-side session that opens a stream (identify push, relay stop)
-   before/without its accept loop having processed peer traffic waits on a
-   condvar indefinitely. Sampled: `ipfs_v2_listen_session_thread →
-   libp2p_yamux_stream_open +604 → _pthread_cond_wait`, while the reader
-   thread idles in `noise_stream_read`. Fix: server stream_open must not
-   wait for peer ACK before returning (fire-and-forget SYN like go-yamux),
-   or wait with timeout. Files: `c-libp2p/v2/src/conn/yamux.c`. Unblocks:
-   relay stop streams, identify push, server-initiated anything.
+0. ~~**v2 yamux server-side `stream_open` blocks forever**~~ — RESOLVED
+   2026-11-28 (c-libp2p `63d4dfb`). Our reader never ACKed inbound SYNs;
+   go-yamux does. Listener-initiated streams (identify push, relay stop)
+   deadlocked against any non-go peer. Listed for archaeology.
 1. **v1 yamux FIN semantics — P0 for connection longevity.** A FIN on any
    stream makes the v1 connection read pump exit ("Unable to do network
    read … Exiting the read"), killing the whole connection. Kubo opens and
@@ -230,6 +225,18 @@ are marked with their submodule SHA for archaeology.
    `c-libp2p/yamux/{session.c,stream.c,yamux.c}`. Fix: FIN marks the stream
    EOF (drain then 0-reads), pump continues. Effort: medium. Unblocks:
    long-lived connections to Kubo, relay, everything session-oriented.
+1a. **v2 session-initialization defect on Nth connection — P0 (found
+   2026-11-28).** Against a daemon that has already served 3+ v2
+   connections, the 4th connection's identify push writes its header and
+   then stalls: the push's echo read never completes, no error is logged,
+   and yet a session thread serves the peer's streams anyway (the autonat
+   handler completed while the push hung). Reproducible:
+   `test/scripts/test_relay_reserve.sh` with the autonat tests appended
+   fails deterministically at the 4th connection; the same tests pass as
+   the first connections (`test/scripts/test_autonat.sh`). Suspect the
+   per-connection session/push setup racing accumulated state — instrument
+   `ipfs_v2_listen_session_thread` + `libp2p_yamux_stream_open` with
+   connection counters next.
 2. ~~**v2 noise buffered-plaintext desync**~~ — RESOLVED 2026-11-28. The suspected
    noise-layer desync (garbage 19-byte protocol read; later type=0 stream=446
    len=65536 frames) was actually a double-reader race in
@@ -250,13 +257,13 @@ are marked with their submodule SHA for archaeology.
    Worked around in `send_message_nearest_x`; the general fix is the v2
    stack owning dials. Files: `c-libp2p/conn/dialer.c`. Effort: high.
    Unblocks: any concurrent-dial workload (DHT walks under load).
-5. **Relay v2 CONNECT/stop bridging — P1.** Hop RESERVE is landed (c-ipfs
-   v0.1.27, codecs c-libp2p 53b7e90). Remaining: CONNECT validation against
-   the reservation store, opening the stop stream to the reserved peer
-   (needs item 0), byte bridging between the hop-side and stop-side streams,
-   and `/p2p-circuit` dial support in the dialer so c-ipfs can also be a
-   relay CLIENT. Files: new `c-libp2p/relay/` handlers, `c-libp2p/conn/dialer.c`,
-   `core/relay.c`, `transport/swarm_dialer_v2_bridge.c`. Effort: high.
+5. **Relay v2 CONNECT/stop bridging — P1.** Hop RESERVE landed (v0.1.32)
+   and CONNECT/stop bridging is green (v0.1.34, echo verified through the
+   relay). Remaining: the `/p2p-circuit` dialer/listener so c-ipfs is also
+   a relay CLIENT (reserver side currently echoes as a documented
+   loopback), and kubo E2E (kubo's relay client waits for an AutoNAT
+   verdict — item 7). Files: `c-libp2p/relay/` (done), `core/relay.c`,
+   `transport/swarm_dialer_v2_bridge.c`, new circuit-dial plumbing.
 6. **AutoNAT — P1.** Encoder length bug (1-byte, >127 overflow,
    `c-libp2p/autonat/autonat.c:51-62` — same defect class as relay item 2
    above, fix with varint lengths), then the `/libp2p/autonat/1.0.0`

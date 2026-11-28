@@ -179,10 +179,9 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             /* Identify is a push protocol: negotiate the header, propose
              * /ipfs/id/1.0.0, send our info, and close WITHOUT waiting for
              * the protocol echo.  The session's accept loop is what echoes
-             * the peer's own streams — blocking here on the confirm read
+             * the peer's own streams — blocking on the confirm read
              * deadlocks against peers that complete their outbound identify
-             * only after seeing this push (observed: server stuck in the
-             * confirm read while the peer waited for its stream-1 echo). */
+             * only after seeing this push. */
             if (libp2p_net_multistream_write_protocol(outbound, "/multistream/1.0.0\n") &&
                 libp2p_net_multistream_read_protocol(outbound, protocol, sizeof(protocol)) &&
                 strcmp(protocol, "/multistream/1.0.0\n") == 0 &&
@@ -193,6 +192,12 @@ static void *ipfs_v2_listen_session_thread(void *arg)
                 libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed\n");
             }
             outbound->close(outbound);
+        } else {
+            /* Previously silent: when stream_open fails we skip the push
+             * entirely and the session still serves the accept loop — a
+             * trace then shows the push header with no completion and no
+             * error, which reads as a hang.  Log it. */
+            libp2p_v2_logger_error("v2-listen", "Outbound Identify push skipped: stream_open failed\n");
         }
     }
 
