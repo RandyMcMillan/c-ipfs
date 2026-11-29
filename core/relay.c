@@ -10,6 +10,7 @@
 #include "libp2p/net/protocol.h"
 #include "libp2p/net/connectionstream.h"
 #include "libp2p/relay/relay.h"
+#include "libp2p/utils/debug.h"
 #include "libp2p/utils/linked_list.h"
 #include "libp2p/utils/logger.h"
 #include "libp2p/conn/multistream.h"
@@ -159,10 +160,48 @@ static int ipfs_relay_read_body(struct Stream *stream, uint8_t *buf, size_t buf_
 }
 
 static int ipfs_relay_write_body(struct Stream *stream, const uint8_t *buf, size_t len) {
+    if (libp2p_debug_scope_enabled("relay")) {
+        fprintf(stderr, "[relay] write body (%zu bytes):", len);
+        for (size_t i = 0; i < len; i++)
+            fprintf(stderr, " %02x", buf[i]);
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
     struct StreamMessage out;
     out.data = (uint8_t *)buf;
     out.data_size = len;
     return stream->write(stream->stream_context, &out) > 0;
+}
+
+/* Status responses on the dispatch-wrapped stream must be BARE message
+ * bodies: the dispatch adapter adds the msgio varint framing itself.  The
+ * framed relay_encode_*_status helpers are only for raw streams (the stop
+ * connection to the reserver, the c-ipfs test client); using them here
+ * double-frames the message and kubo's protobuf parser rejects it. */
+static size_t ipfs_relay_hop_status_body(enum relay_status status,
+                                         const struct relay_reservation *res,
+                                         uint8_t *out, size_t cap) {
+    struct relay_hop_message msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.has_type = 1;
+    msg.type = RELAY_HOP_STATUS;
+    msg.has_status = 1;
+    msg.status = status;
+    if (res) {
+        msg.has_reservation = 1;
+        msg.reservation = *res;
+    }
+    return relay_encode_hop(&msg, out, cap);
+}
+
+static size_t ipfs_relay_stop_status_body(enum relay_status status, uint8_t *out, size_t cap) {
+    struct relay_stop_message msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.has_type = 1;
+    msg.type = RELAY_STOP_STATUS;
+    msg.has_status = 1;
+    msg.status = status;
+    return relay_encode_stop(&msg, out, cap);
 }
 
 static void ipfs_relay_hop_handle_reserve(struct IpfsRelay *relay,
@@ -170,7 +209,7 @@ static void ipfs_relay_hop_handle_reserve(struct IpfsRelay *relay,
                                           const char *remote_id) {
     uint8_t buf[1024];
     if (!remote_id) {
-        size_t n = relay_encode_hop_status(RELAY_STATUS_MALFORMED_MESSAGE, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_MALFORMED_MESSAGE, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
@@ -180,12 +219,12 @@ static void ipfs_relay_hop_handle_reserve(struct IpfsRelay *relay,
     res.expire = expire;
     if (ipfs_relay_build_reservation_addrs(relay->node, remote_id, &res) == 0) {
         libp2p_v2_logger_error("relay", "RESERVE from %s refused: no usable listen addrs\n", remote_id);
-        size_t n = relay_encode_hop_status(RELAY_STATUS_RESERVATION_REFUSED, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_RESERVATION_REFUSED, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
     ipfs_relay_reservation_store(remote_id, expire);
-    size_t n = relay_encode_hop_status(RELAY_STATUS_OK, &res, buf, sizeof(buf));
+    size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_OK, &res, buf, sizeof(buf));
     ipfs_relay_write_body(stream, buf, n);
     libp2p_v2_logger_info("relay", "RESERVE ok for %s, expire=%llu, addrs=%zu\n",
                           remote_id, (unsigned long long)expire, res.addr_count);
@@ -271,7 +310,7 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
     (void)remote_id;
 
     if (!msg->has_peer || msg->peer.id_len == 0 || msg->peer.id_len >= 96) {
-        size_t n = relay_encode_hop_status(RELAY_STATUS_MALFORMED_MESSAGE, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_MALFORMED_MESSAGE, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
@@ -282,7 +321,7 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
     uint64_t expire = 0;
     if (!ipfs_relay_reservation_lookup(target_id, &expire) ||
         expire <= ipfs_relay_now_seconds()) {
-        size_t n = relay_encode_hop_status(RELAY_STATUS_NO_RESERVATION, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_NO_RESERVATION, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         libp2p_v2_logger_info("relay", "CONNECT refused: no reservation for %s\n", target_id);
         return;
@@ -290,7 +329,7 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
 
     struct YamuxSession *session = ipfs_v2_listen_session_find(target_id);
     if (session == NULL) {
-        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         libp2p_v2_logger_info("relay", "CONNECT refused: %s not connected\n", target_id);
         return;
@@ -299,7 +338,7 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
     /* Open the stop stream to the reserver and negotiate the protocol. */
     struct Libp2pV2Stream *stop = libp2p_yamux_stream_open(session);
     if (stop == NULL) {
-        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
@@ -312,7 +351,7 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
         strcmp(proto, "/libp2p/circuit/relay/0.2.0/stop\n") != 0) {
         libp2p_v2_logger_error("relay", "stop protocol negotiation failed for %s\n", target_id);
         stop->close(stop);
-        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
@@ -327,7 +366,7 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
         frame_len = relay_encode_stop_connect((const uint8_t *)"", 0, frame, sizeof(frame));
     if (frame_len == 0 || stop->write(stop, frame, frame_len) != (ssize_t)frame_len) {
         stop->close(stop);
-        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
@@ -338,13 +377,13 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
         !stop_resp.has_status || stop_resp.status != RELAY_STATUS_OK) {
         libp2p_v2_logger_info("relay", "reserver %s rejected the stop connection\n", target_id);
         stop->close(stop);
-        size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
 
     /* STATUS OK to the dialer (dispatch adapter varint-frames the body). */
-    size_t n = relay_encode_hop_status(RELAY_STATUS_OK, NULL, buf, sizeof(buf));
+    size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_OK, NULL, buf, sizeof(buf));
     if (!ipfs_relay_write_body(stream, buf, n)) {
         stop->close(stop);
         return;
@@ -430,13 +469,28 @@ int ipfs_relay_hop_handle_message(const struct StreamMessage *first,
         libp2p_v2_logger_error("relay", "hop: failed to read HopMessage\n");
         return 0;
     }
+    if (libp2p_debug_scope_enabled("relay")) {
+        fprintf(stderr, "[relay] hop msg from %s (%zu bytes):", remote_id ? remote_id : "(null)", body_len);
+        for (size_t i = 0; i < body_len; i++)
+            fprintf(stderr, " %02x", body[i]);
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
     struct relay_hop_message msg;
-    if (!relay_decode_hop(body, body_len, &msg) || !msg.has_type) {
+    int dec_ok = relay_decode_hop(body, body_len, &msg);
+    DBG_SCOPE("relay", "hop: decode=%d has_type=%d type=%d has_status=%d\n",
+              dec_ok, msg.has_type, (int)msg.type, msg.has_status);
+    if (!dec_ok) {
         uint8_t buf[128];
-        size_t n = relay_encode_hop_status(RELAY_STATUS_MALFORMED_MESSAGE, NULL, buf, sizeof(buf));
+        size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_MALFORMED_MESSAGE, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return 0;
     }
+    /* proto3: an absent type field defaults to 0 (RESERVE).  go's relay
+     * server treats a type-less HopMessage as RESERVE, so do the same —
+     * this also tolerates a stray empty frame ahead of the real reserve. */
+    if (!msg.has_type)
+        msg.type = RELAY_HOP_RESERVE;
 
     switch (msg.type) {
     case RELAY_HOP_RESERVE:
@@ -448,7 +502,7 @@ int ipfs_relay_hop_handle_message(const struct StreamMessage *first,
     default:
         {
             uint8_t buf[128];
-            size_t n = relay_encode_hop_status(RELAY_STATUS_UNEXPECTED_MESSAGE, NULL, buf, sizeof(buf));
+            size_t n = ipfs_relay_hop_status_body(RELAY_STATUS_UNEXPECTED_MESSAGE, NULL, buf, sizeof(buf));
             ipfs_relay_write_body(stream, buf, n);
         }
         break;
@@ -469,13 +523,14 @@ int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
     struct relay_stop_message msg;
     if (!relay_decode_stop(body, body_len, &msg)) {
         uint8_t buf[128];
-        size_t n = relay_encode_stop_status(RELAY_STATUS_MALFORMED_MESSAGE, buf, sizeof(buf));
+        size_t n = ipfs_relay_stop_status_body(RELAY_STATUS_MALFORMED_MESSAGE, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return 0;
     }
-    if (!(msg.has_type && msg.type == RELAY_STOP_CONNECT)) {
+    /* proto3: absent type defaults to 0 (CONNECT), matching go's server. */
+    if (msg.type != RELAY_STOP_CONNECT) {
         uint8_t buf[128];
-        size_t n = relay_encode_stop_status(RELAY_STATUS_UNEXPECTED_MESSAGE, buf, sizeof(buf));
+        size_t n = ipfs_relay_stop_status_body(RELAY_STATUS_UNEXPECTED_MESSAGE, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);
         return 0;
     }
@@ -486,7 +541,7 @@ int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
      * exercises the full R-side bridging and gives the dialer an
      * observable loopback (REMOVE when the circuit listener exists). */
     uint8_t buf[128];
-    size_t n = relay_encode_stop_status(RELAY_STATUS_OK, buf, sizeof(buf));
+    size_t n = ipfs_relay_stop_status_body(RELAY_STATUS_OK, buf, sizeof(buf));
     if (!ipfs_relay_write_body(stream, buf, n))
         return 0;
     libp2p_v2_logger_info("relay", "stop CONNECT accepted; echoing relayed bytes (temporary loopback)\n");
