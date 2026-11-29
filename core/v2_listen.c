@@ -157,6 +157,46 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
     free(listen_addrs);
 }
 
+/* Deferred close for the pushed Identify stream.  Closing immediately after
+ * sending our info makes the peer's confirm/echo writes race our FIN: yamux
+ * rejects writes to a closed stream, and the peer's choreography (or its
+ * protocol handler) fails nondeterministically — the residual flakiness in
+ * the relay scripts.  The stream holds its own session reference, so a
+ * detached thread can close it after a short grace period while the session
+ * thread proceeds to the accept loop immediately. */
+struct v2_delayed_close_arg {
+    struct Libp2pV2Stream *stream;
+};
+
+static void *ipfs_v2_delayed_stream_close(void *arg)
+{
+    struct v2_delayed_close_arg *d = (struct v2_delayed_close_arg *)arg;
+    if (d == NULL)
+        return NULL;
+    sleep(1);
+    if (d->stream)
+        d->stream->close(d->stream);
+    free(d);
+    return NULL;
+}
+
+static void ipfs_v2_stream_close_deferred(struct Libp2pV2Stream *stream)
+{
+    struct v2_delayed_close_arg *d = (struct v2_delayed_close_arg *)malloc(sizeof(*d));
+    if (d == NULL) {
+        stream->close(stream);
+        return;
+    }
+    d->stream = stream;
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, ipfs_v2_delayed_stream_close, d) != 0) {
+        free(d);
+        stream->close(stream);
+        return;
+    }
+    pthread_detach(tid);
+}
+
 static void *ipfs_v2_listen_session_thread(void *arg)
 {
     struct v2_listen_thread_ctx *ctx = (struct v2_listen_thread_ctx *)arg;
@@ -192,7 +232,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             } else {
                 libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed on session %p\n", (void*)session);
             }
-            outbound->close(outbound);
+            ipfs_v2_stream_close_deferred(outbound);
         } else {
             /* Previously silent: when stream_open fails we skip the push
              * entirely and the session still serves the accept loop — a
