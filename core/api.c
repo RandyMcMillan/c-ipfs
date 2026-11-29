@@ -1285,8 +1285,13 @@ int api_start (struct IpfsNode* local_node, int max_conns, int timeout)
 int api_stop (struct IpfsNode *local_node)
 {
 	if (local_node->api_context->api_thread == 0) return 0;
+	// shutdown() wakes accept() on Linux, but on macOS it fails with ENOTCONN
+	// for listening sockets. Without close() the listener lingers with a full
+	// backlog and later api_running() connect() probes block ~75s on macOS.
 	shutdown(local_node->api_context->socket, SHUT_RDWR);
 	pthread_cancel(local_node->api_context->api_thread);
+	close(local_node->api_context->socket);
+	local_node->api_context->socket = -1;
 
 	api_connections_cleanup (local_node);
 

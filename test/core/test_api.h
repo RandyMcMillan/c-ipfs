@@ -1,3 +1,5 @@
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -7,6 +9,7 @@
 #include "libp2p/utils/logger.h"
 #include "ipfs/cmd/cli.h"
 #include "ipfs/cmd/ipfs/id.h"
+#include "ipfs/core/api.h"
 #include "ipfs/core/client_api.h"
 #include "ipfs/core/daemon.h"
 #include "ipfs/core/http_request.h"
@@ -52,6 +55,50 @@ int test_core_api_startup_shutdown() {
 	if (peer_id != NULL)
 		free(peer_id);
 
+	return retVal;
+}
+
+/***
+ * api_stop() must close the listening socket. On macOS shutdown() alone
+ * leaves it in LISTEN, so later API probes block on the full backlog.
+ */
+int test_core_api_stop_closes_listener() {
+	char* repo_path = "./tmp/ipfs_api_stop";
+	char* peer_id = NULL;
+	struct IpfsNode* node = NULL;
+	int retVal = 0;
+
+	if (!drop_and_build_repository_without_bootstrap(repo_path, 4001, &peer_id))
+		goto exit;
+	if (!ipfs_node_offline_new(repo_path, &node))
+		goto exit;
+
+	// non-default port so a running local daemon on 5001 cannot interfere
+	char api_addr[64];
+	snprintf(api_addr, sizeof(api_addr), "/ip4/127.0.0.1/tcp/%d", 40000 + (int)(getpid() % 20000));
+	free(node->repo->config->addresses->api);
+	node->repo->config->addresses->api = strdup(api_addr);
+	if (!api_start(node, 10, 5)) {
+		fprintf(stderr, "api_start failed\n");
+		goto exit;
+	}
+	int listen_fd = node->api_context->socket;
+	fprintf(stderr, "API listening on fd %d port %d\n", listen_fd, node->api_context->port);
+
+	api_stop(node);
+
+	errno = 0;
+	if (fcntl(listen_fd, F_GETFD) != -1 || errno != EBADF) {
+		fprintf(stderr, "api_stop left listening fd %d open\n", listen_fd);
+		goto exit;
+	}
+
+	retVal = 1;
+	exit:
+	if (node != NULL)
+		ipfs_node_free(node);
+	if (peer_id != NULL)
+		free(peer_id);
 	return retVal;
 }
 
