@@ -176,6 +176,13 @@ static int dispatch_read(void* stream_context, struct StreamMessage** out, int t
         ssize_t n = ctx->v2->read(ctx->v2, buf + len, cap - len);
         if (n <= 0)
             break;
+        if (libp2p_debug_scope_enabled("v2_dispatch")) {
+            fprintf(stderr, "[v2_dispatch] raw read (%zd bytes):", n);
+            for (ssize_t i = 0; i < n; i++)
+                fprintf(stderr, " %02x", buf[len + i]);
+            fprintf(stderr, "\n");
+            fflush(stderr);
+        }
         len += (size_t)n;
     }
 
