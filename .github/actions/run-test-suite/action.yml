@@ -21,4 +21,16 @@ runs:
       shell: bash
       working-directory: test
       run: |
-        timeout ${{ inputs.timeout }} ./test_ipfs ${{ inputs.tests }}
+        # Linux has `timeout`; macOS needs `gtimeout` from Homebrew coreutils.
+        TIMEOUT_CMD="$(command -v timeout || command -v gtimeout || true)"
+        if [ -z "$TIMEOUT_CMD" ] && [ "$RUNNER_OS" = "macOS" ]; then
+          echo "timeout/gtimeout not found; installing coreutils via Homebrew"
+          brew install coreutils
+          TIMEOUT_CMD="$(command -v gtimeout || true)"
+        fi
+        if [ -z "$TIMEOUT_CMD" ]; then
+          echo "::error::Neither timeout nor gtimeout is available"
+          exit 127
+        fi
+        echo "Using timeout command: $TIMEOUT_CMD"
+        "$TIMEOUT_CMD" ${{ inputs.timeout }} ./test_ipfs ${{ inputs.tests }}

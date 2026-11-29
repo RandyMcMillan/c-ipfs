@@ -11,7 +11,8 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: |
-        brew install libtool autoconf automake
+        # coreutils provides `gtimeout`; macOS ships no `timeout` binary.
+        brew install libtool autoconf automake coreutils
         echo "/opt/homebrew/opt/libtool/libexec/gnubin" >> "$GITHUB_PATH"
 
     - name: Install dependencies (Ubuntu)
