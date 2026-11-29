@@ -126,9 +126,10 @@ jobs:
         shell: bash
         run: make selfhost
 
+      # macOS runners run the suite ~3-4x slower than Ubuntu (~73s there).
       - uses: ./.github/actions/run-test-suite
         with:
-          timeout: '180'
+          timeout: ${{ runner.os == 'macOS' && '600' || '180' }}
 
       - name: Optional build — clang
         if: env.CLANG_BUILD == 'true'
