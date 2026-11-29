@@ -83,4 +83,6 @@ echo "PASS: CONNECT bridged and echoed through the relay"
 
 cleanup
 trap - EXIT
+echo "ALL RELAY TESTS PASS"cleanup
+trap - EXIT
 echo "ALL RELAY TESTS PASS"

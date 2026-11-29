@@ -225,18 +225,20 @@ are marked with their submodule SHA for archaeology.
    `c-libp2p/yamux/{session.c,stream.c,yamux.c}`. Fix: FIN marks the stream
    EOF (drain then 0-reads), pump continues. Effort: medium. Unblocks:
    long-lived connections to Kubo, relay, everything session-oriented.
-1a. **v2 session-initialization defect on Nth connection — P0 (found
-   2026-11-28).** Against a daemon that has already served 3+ v2
-   connections, the 4th connection's identify push writes its header and
-   then stalls: the push's echo read never completes, no error is logged,
-   and yet a session thread serves the peer's streams anyway (the autonat
-   handler completed while the push hung). Reproducible:
-   `test/scripts/test_relay_reserve.sh` with the autonat tests appended
-   fails deterministically at the 4th connection; the same tests pass as
-   the first connections (`test/scripts/test_autonat.sh`). Suspect the
-   per-connection session/push setup racing accumulated state — instrument
-   `ipfs_v2_listen_session_thread` + `libp2p_yamux_stream_open` with
-   connection counters next.
+1a. ~~**v2 session-initialization defect on Nth connection**~~ — RESOLVED
+   2026-11-29 (c-libp2p `stream_accept` targeted pop). The accept loop
+   peeked the pending-list head, unlocked to allocate/register the stream
+   ctx, and then popped the head — but the reader PREPENDS new SYNs, so on
+   busy sessions the head changed in between: the wrong entry was popped,
+   the real stream's buffered data was orphaned, ghost stream ctxs
+   appeared (traces showed streams 3/4 on a connection that only had 1/2),
+   and the peer's protocol read hung (the "4th-connection stall" that
+   blocked kubo relay E2E).  Accept now pops the entry BY STREAM ID under
+   the mutex.  Repro that failed before (reserve, serve+connect, autonat
+   as the 4th connection) now passes with the autonat probe returning
+   status=0.  Known remaining: the serve/connect relay path is timing-
+   flaky under rapid sequential connections (hop negotiate occasionally
+   fails on the 2nd connection) — under investigation.
 2. ~~**v2 noise buffered-plaintext desync**~~ — RESOLVED 2026-11-28. The suspected
    noise-layer desync (garbage 19-byte protocol read; later type=0 stream=446
    len=65536 frames) was actually a double-reader race in
