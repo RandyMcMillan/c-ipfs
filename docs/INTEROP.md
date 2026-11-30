@@ -59,7 +59,11 @@ so kubo<->c-ipfs DCUtR cannot be tested locally **by go-libp2p design**
 (verified 2026-11-30 against kubo 0.43.1; no kubo config overrides it —
 `Swarm.ForceReachability` does not exist in 0.43, and autorelay engagement
 alone is insufficient without a public observed addr). c-ipfs has no such
-gate. Real-NAT procedure: `docs/TESTING_REAL_NAT.md`.
+gate. **Escape hatch found 2026-11-30:** a globally-routable **IPv6** listen
+addr passes the same `IsPublicAddr` gate — `PUBLIC=1 ./scripts/nat-test.sh dial`
+gives the kubo dialer real v4+v6 listeners and the full DCUtR upgrade
+completes on an IPv6 LAN with no VPS (verified against kubo 0.43.0).
+Real-NAT procedure: `docs/TESTING_REAL_NAT.md`.
 
 ### act (Docker Desktop, linux/arm64): relay closes the noise handshake
 

@@ -22,11 +22,15 @@ document covers: real sockets, real NAT.
 
 Machine 1 runs the relay (Helia headless), machine 2 runs the c-ipfs client A;
 the dialer B is **kubo** — c-ipfs has no circuit-dial (hop CONNECT) client yet
-(PROTOCOL_GAPS #13). On a LAN, kubo will not attempt DCUtR (public-addr gate
-above), so the expected outcome is: RESERVE + circuit connect + ping over the
-relayed path, with A's DCUtR auto-trigger firing and staying relayed. The full
-direct upgrade needs Topology 2 (kubo on a public addr). The one-script
-wrapper is `scripts/nat-test.sh` (`make nat-test` for usage).
+(PROTOCOL_GAPS #13). The one-script wrapper is `scripts/nat-test.sh`
+(`make nat-test` for usage). On a plain IPv4 LAN, kubo will not attempt DCUtR
+(public-addr gate above) and the expected outcome is RESERVE + circuit
+connect + ping over the relayed path. **If the LAN hands out globally
+routable IPv6** (`ifconfig | grep inet6` shows a non-fe80 addr), run the dial
+with PUBLIC=1: kubo gets real v4+v6 listeners, the IsPublicAddr gate passes,
+and the **full DCUtR upgrade completes on the LAN** — verified 2026-11-30
+against kubo 0.43.0 (c-ipfs auto-trigger → CONNECT/SYNC → simultaneous dial →
+`UPGRADED TO DIRECT`).
 
 On machine 1 (relay + dialer B):
 
@@ -68,6 +72,12 @@ Back on machine 1 (dialer B, kubo), dial A through the relay:
 
 ```bash
 KUBO=/path/to/kubo/ipfs ./scripts/nat-test.sh dial /ip4/192.168.1.10/tcp/4501/p2p/<H_ID>/p2p-circuit/p2p/<A_ID>
+```
+
+With the IPv6 upgrade path:
+
+```bash
+PUBLIC=1 KUBO=/path/to/kubo/ipfs ./scripts/nat-test.sh dial /ip4/192.168.1.10/tcp/4501/p2p/<H_ID>/p2p-circuit/p2p/<A_ID>
 ```
 
 Success markers in the daemons' logs (either side may initiate):

@@ -216,6 +216,7 @@ test-helia: all
 #   make nat-test ROLE=client RELAY_ADDR=/ip4/...    machine 2: autorelay client
 #   make nat-test ROLE=dial CIRCUIT_ADDR=/ip4/...    dialer: connect + watch upgrade
 export KUBO
+export PUBLIC
 nat-test:
 	./scripts/nat-test.sh $(ROLE) $(or $(RELAY_ADDR),$(CIRCUIT_ADDR))
 

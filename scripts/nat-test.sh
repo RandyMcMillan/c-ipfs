@@ -228,7 +228,15 @@ else:
     rm -rf "$REPO"
     IPFS_PATH=$REPO "$KUBO_BIN" init >/dev/null 2>&1 || die "kubo init failed"
     IPFS_PATH=$REPO "$KUBO_BIN" config --json Bootstrap '[]' >/dev/null
-    IPFS_PATH=$REPO "$KUBO_BIN" config --json Addresses.Swarm '["/ip4/127.0.0.1/tcp/'$DIALER_PORT'"]' >/dev/null
+    if [ "${PUBLIC:-0}" = "1" ]; then
+        # PUBLIC=1: give kubo real listeners (v4 any + v6 any). With a
+        # globally-routable IPv6 the holepunch gate (manet.IsPublicAddr)
+        # passes, /libp2p/dcutr registers, and the DCUtR upgrade can
+        # actually complete — no VPS/tunnel needed on an IPv6 LAN.
+        IPFS_PATH=$REPO "$KUBO_BIN" config --json Addresses.Swarm '["/ip4/0.0.0.0/tcp/'$DIALER_PORT'","/ip6/::/tcp/'$DIALER_PORT'"]' >/dev/null
+    else
+        IPFS_PATH=$REPO "$KUBO_BIN" config --json Addresses.Swarm '["/ip4/127.0.0.1/tcp/'$DIALER_PORT'"]' >/dev/null
+    fi
     IPFS_PATH=$REPO "$KUBO_BIN" config Addresses.API /ip4/127.0.0.1/tcp/$((DIALER_PORT+1)) >/dev/null
     IPFS_PATH=$REPO "$KUBO_BIN" config Addresses.Gateway /ip4/127.0.0.1/tcp/$((DIALER_PORT+2)) >/dev/null
     LOG=$REPO/daemon.log
@@ -242,7 +250,11 @@ else:
     echo "== dialing $CIRCUIT_ADDR =="
     IPFS_PATH=$REPO "$KUBO_BIN" swarm connect --api=/ip4/127.0.0.1/tcp/$((DIALER_PORT+1)) "$CIRCUIT_ADDR" \
         || die "swarm connect failed"
-    echo "connected (relayed). watching for a direct upgrade (needs kubo on a public addr)..."
+    if [ "${PUBLIC:-0}" = "1" ]; then
+        echo "connected (relayed). watching for the DCUtR upgrade (PUBLIC=1: kubo has real listeners)..."
+    else
+        echo "connected (relayed). watching for a direct upgrade (needs a public addr — try PUBLIC=1 on an IPv6 LAN)..."
+    fi
     for i in $(seq 1 30); do
         PEERS=$(IPFS_PATH=$REPO "$KUBO_BIN" swarm peers --api=/ip4/127.0.0.1/tcp/$((DIALER_PORT+1)) 2>/dev/null || true)
         if echo "$PEERS" | grep "$TARGET_ID" | grep -qv "p2p-circuit"; then
@@ -254,7 +266,11 @@ else:
         sleep 1
     done
     echo
-    echo "still relayed after 30s (expected on a LAN — kubo holepunch needs a public addr)."
+    if [ "${PUBLIC:-0}" = "1" ]; then
+        echo "still relayed after 30s despite PUBLIC=1 — check kubo's addrs (needs a GLOBAL v6, not ULA) and the client log for dcutr lines."
+    else
+        echo "still relayed after 30s (expected without a public addr — rerun with PUBLIC=1 on an IPv6 LAN)."
+    fi
     echo "verifying the relayed path with ping:"
     IPFS_PATH=$REPO "$KUBO_BIN" ping --api=/ip4/127.0.0.1/tcp/$((DIALER_PORT+1)) -n 3 "$TARGET_ID" \
         && echo "RELAYED PATH OK (ping through the circuit works)" \
