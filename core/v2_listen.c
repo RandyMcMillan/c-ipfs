@@ -3,6 +3,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 #include "libp2p/conn/multistream.h"
 #include "libp2p/conn/noise.h"
@@ -12,6 +15,7 @@
 #include "libp2p/net/tcp.h"
 #include "libp2p/peer/peerstore.h"
 #include "libp2p/utils/logger.h"
+#include "multiaddr/multiaddr.h"
 /* v2 logger lives in c-libp2p/v2 under the same relative header name; the
  * include path collides with v1, so declare it directly. */
 extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...);
@@ -24,6 +28,7 @@ struct v2_listen_thread_ctx {
     struct YamuxSession *yamux_session;
     struct Libp2pPeer remote_peer;
     struct IpfsNode *local_node;
+    char observed_addr[128]; /* the peer's address as we see it (for Identify observedAddr) */
 };
 
 /* ------------------------------------------------------------------ */
@@ -123,7 +128,8 @@ int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, 
     return 1;
 }
 
-void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode *local_node)
+void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode *local_node,
+                                  const char *observed_addr)
 {
     char **listen_addrs = NULL;
     size_t listen_count = 0;
@@ -146,14 +152,32 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
     }
 
     struct RsaPrivateKey *rsa = &local_node->identity->private_key;
+
+    /* Convert the observed multiaddr string to binary multiaddr bytes (field 4
+     * is a bytes field). */
+    unsigned char *obs_bytes = NULL;
+    size_t obs_len = 0;
+    struct MultiAddress *obs_ma = NULL;
+    if (observed_addr != NULL && observed_addr[0] != '\0') {
+        obs_ma = multiaddress_new_from_string(observed_addr);
+        if (obs_ma != NULL && obs_ma->bsize > 0) {
+            obs_bytes = obs_ma->bytes;
+            obs_len = obs_ma->bsize;
+        }
+    }
+
     libp2p_identify_send_response_ipfs(
         stream,
         local_node->identity->peer ? local_node->identity->peer->id : NULL,
         (const unsigned char *)rsa->public_key_der,
         rsa->public_key_length,
         listen_addrs,
-        listen_count);
+        listen_count,
+        obs_bytes,
+        obs_len);
 
+    if (obs_ma != NULL)
+        multiaddress_free(obs_ma);
     free(listen_addrs);
 }
 
@@ -203,6 +227,9 @@ static void *ipfs_v2_listen_session_thread(void *arg)
     struct YamuxSession *session = ctx->yamux_session;
     struct IpfsNode *local_node = ctx->local_node;
     struct Libp2pPeer remote_peer = ctx->remote_peer;
+    char observed_addr[128];
+    snprintf(observed_addr, sizeof(observed_addr), "%s", ctx->observed_addr);
+    const char *observed = observed_addr[0] ? observed_addr : NULL;
     free(ctx);
 
     /* go-libp2p PUSHES its identify as soon as the connection is established
@@ -227,7 +254,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
                 libp2p_net_multistream_read_protocol(outbound, protocol, sizeof(protocol)) &&
                 strcmp(protocol, "/multistream/1.0.0\n") == 0 &&
                 libp2p_net_multistream_write_protocol(outbound, "/ipfs/id/1.0.0\n")) {
-                ipfs_v2_listen_send_identify(outbound, local_node);
+                ipfs_v2_listen_send_identify(outbound, local_node, observed);
                 libp2p_v2_logger_info("v2-listen", "Pushed outbound Identify on session %p\n", (void*)session);
             } else {
                 libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed on session %p\n", (void*)session);
@@ -274,7 +301,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
         if (strcmp(protocol, "/ipfs/id/1.0.0") == 0) {
             /* go-libp2p identify is a push protocol: the initiator opens a
              * stream and the responder sends its Identify info immediately. */
-            ipfs_v2_listen_send_identify(stream, local_node);
+            ipfs_v2_listen_send_identify(stream, local_node, observed);
             stream->close(stream);
         } else {
             /* Dispatch takes ownership of the stream and closes it in all
@@ -471,7 +498,7 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
          * Identify stream BEFORE closing the accepted stream: close frees the
          * accepted stream's context, and quic_conn_open_stream needs it to
          * locate the QUIC connection (use-after-free otherwise). */
-        ipfs_v2_listen_send_identify(inbound, local_node);
+        ipfs_v2_listen_send_identify(inbound, local_node, NULL);
         libp2p_v2_logger_info("v2-quic-listen", "Sent QUIC Identify response on inbound stream; closing it\n");
 
         /* Open our outbound Identify stream before doing anything else;
@@ -503,7 +530,8 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
 
 #endif /* HAS_LSQUIC */
 
-int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct IpfsNode *local_node)
+int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct IpfsNode *local_node,
+                                  const char *observed_addr)
 {
     if (!conn_stream || !local_node) {
         if (conn_stream)
@@ -599,6 +627,8 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct Ipf
     ctx->yamux_session = yamux_sess;
     ctx->remote_peer = remote_peer;
     ctx->local_node = local_node;
+    if (observed_addr != NULL)
+        snprintf(ctx->observed_addr, sizeof(ctx->observed_addr), "%s", observed_addr);
 
     pthread_t tid;
     if (pthread_create(&tid, NULL, ipfs_v2_listen_session_thread, ctx) != 0) {
@@ -619,15 +649,44 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
         return 0;
     }
 
+    /* Capture the peer's address as we see it (for Identify observedAddr). */
+    char observed_addr[128];
+    observed_addr[0] = '\0';
+    {
+        struct sockaddr_storage ss;
+        socklen_t slen = sizeof(ss);
+        if (getpeername(fd, (struct sockaddr *)&ss, &slen) == 0) {
+            char ip[INET6_ADDRSTRLEN];
+            ip[0] = '\0';
+            unsigned port = 0;
+            const char *proto = NULL;
+            if (ss.ss_family == AF_INET) {
+                struct sockaddr_in *a = (struct sockaddr_in *)&ss;
+                if (inet_ntop(AF_INET, &a->sin_addr, ip, sizeof(ip)))
+                    proto = "ip4";
+                port = ntohs(a->sin_port);
+            } else if (ss.ss_family == AF_INET6) {
+                struct sockaddr_in6 *a = (struct sockaddr_in6 *)&ss;
+                if (inet_ntop(AF_INET6, &a->sin6_addr, ip, sizeof(ip)))
+                    proto = "ip6";
+                port = ntohs(a->sin6_port);
+            }
+            if (proto != NULL && ip[0] != '\0')
+                snprintf(observed_addr, sizeof(observed_addr), "/%s/%s/tcp/%u", proto, ip, port);
+        }
+    }
+
     struct Libp2pV2Stream *tcp_stream = libp2p_net_tcp_wrap_fd(fd);
     if (!tcp_stream) {
         close(fd);
         return 0;
     }
 
-    libp2p_logger_info("v2_listen", "New connection on fd %d\n", fd);
+    libp2p_logger_info("v2_listen", "New connection on fd %d (peer %s)\n", fd,
+                       observed_addr[0] ? observed_addr : "?");
 
     /* The fd is now owned by tcp_stream; the inbound handler closes it on all
      * paths (via conn_stream->close). */
-    return ipfs_v2_handle_inbound_stream(tcp_stream, local_node);
+    return ipfs_v2_handle_inbound_stream(tcp_stream, local_node,
+                                         observed_addr[0] ? observed_addr : NULL);
 }

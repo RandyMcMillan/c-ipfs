@@ -35,7 +35,8 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode* local_node);
  * @param local_node  The local IpfsNode.
  * @return 1 on success, 0 on failure.
  */
-int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct IpfsNode* local_node);
+int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct IpfsNode* local_node,
+                                  const char* observed_addr);
 
 /**
  * Handle inbound QUIC streams from a listener using the v2 libp2p stack.
@@ -55,8 +56,11 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
  * proposal echo); returns the negotiated protocol without the newline. */
 int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream* stream, char* protocol, size_t maxlen);
 
-/** Send our Identify response (pubkey, listen addrs, protocols, versions). */
-void ipfs_v2_listen_send_identify(struct Libp2pV2Stream* stream, struct IpfsNode* local_node);
+/** Send our Identify response (pubkey, listen addrs, protocols, versions).
+ * observed_addr (a multiaddr string) is advertised as field 4 (observedAddr) —
+ * the address we see the peer at — or NULL to omit it. */
+void ipfs_v2_listen_send_identify(struct Libp2pV2Stream* stream, struct IpfsNode* local_node,
+                                  const char* observed_addr);
 
 struct YamuxSession;
 

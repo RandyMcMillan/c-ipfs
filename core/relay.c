@@ -582,7 +582,7 @@ static void *ipfs_relay_relayed_inbound_thread(void *arg) {
     if (a != NULL) {
         /* Runs the full inbound handshake and hands the yamux session to its
          * own dispatch thread; closes the stream on all paths. */
-        ipfs_v2_handle_inbound_stream(a->stream, a->node);
+        ipfs_v2_handle_inbound_stream(a->stream, a->node, NULL);
         free(a);
     }
     return NULL;
