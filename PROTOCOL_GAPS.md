@@ -1,7 +1,8 @@
 # Major Protocol Gaps — c-ipfs vs Kubo v0.43.0
 
 **Compiled:** 2026-09-04  
-**Revised:** 2026-11-27 (v0.1.27: relay v2 codecs+hop RESERVE handler; two new P0 c-libp2p blockers found — v2 yamux server stream_open, v2 noise buffered-plaintext desync; QUIC interop landed v0.1.25)
+**Revised:** 2026-11-30 (circuit relay v2 protocol COMPLETE + verified end-to-end in both roles — server: kubo reserves/dials-through/pings on c-ipfs relay (`test/scripts/test_kubo_relay.sh`); client: c-ipfs 3-node reserve+CONNECT+echo. AutoNAT dial-back server + Identify advertisement of relay/autonat landed. Relay codec API aligned (bare=body / `*_frame`=framed). c-multiaddr gained modern protocol parsing — but see #23: its binary encoding is NOT varint-compliant for codes ≥128. **Top remaining implementation gaps recorded this pass: #22 crypto key-type coverage and P1 #8 DHT iterative-lookup client.**)
+**Prior:** 2026-11-27 (v0.1.27: relay v2 codecs+hop RESERVE handler; two new P0 c-libp2p blockers found — v2 yamux server stream_open, v2 noise buffered-plaintext desync; QUIC interop landed v0.1.25)
 **Purpose:** Single-source reference for every remaining gap that blocks full spec compliance and Kubo interoperability. Each gap includes the specific file/area where work is needed, the Kubo behavior we must match, and an estimated complexity.
 
 ---
@@ -124,11 +125,10 @@
 - **Complexity:** Low
 
 ### 13. NAT Traversal (Relay v2 / AutoNAT / DCUtR)
-- **Status (2026-11-27, v0.1.27):** `partial` — circuit relay v2 message codecs landed in c-libp2p (53b7e90, six unit tests) and the hop RESERVE handler + reservation store + stop stub are registered in the c-ipfs daemon (`core/relay.c`). Kubo note: kubo's relay client only reserves on **static relays** (`Swarm.RelayClient.StaticRelays`) and only after an AutoNAT private verdict, so kubo E2E for both relay and reservation gating depends on the AutoNAT server below.
-- **E2E blocker (found 2026-11-27):** two pre-existing c-libp2p defects block the reserve handshake end-to-end — the v2 yamux server-side `stream_open` blocks forever (relay stop/identify-push cannot be initiated by the listener), and the v2 noise buffered-plaintext path was suspected; the actual root cause was a double-reader race in v2 yamux (fixed, c-libp2p 03d0c00). The remaining relay-e2e stall is in the identify-completion choreography.
-- **Still missing:** CONNECT validation + stop-stream bridging (needs the yamux fix), `/p2p-circuit` dial support in the dialer (c-ipfs as relay client), the AutoNAT protocol handler (plus the 1-byte length bug at `c-libp2p/autonat/autonat.c:51-62`), reachability probing, and `/libp2p/dcutr`.
-- **Files:** `c-libp2p/relay/` (codecs done; handlers next), `c-libp2p/autonat/autonat.c`, `c-libp2p/conn/dialer.c`, `core/relay.c`, new dcutr module
-- **Complexity:** High
+- **Status (2026-11-30):** `relay v2 + AutoNAT: done (protocol); DCUtR: not started` — The circuit relay v2 **protocol is complete and verified end-to-end in both roles.** Server role: `test/scripts/test_kubo_relay.sh` (kubo A gets an AutoNAT-private verdict via c-ipfs's dial-back, reserves on the c-ipfs relay, kubo B dials A through `/p2p-circuit` and pings). Client role: c-ipfs 3-node reserve + CONNECT + echo through the relay (`test/test_relay_client`). AutoNAT v1 dial-back server (`core/autonat.c`) and Identify advertisement of hop/stop/autonat (`c-libp2p/v2/src/identify/identify_v2_ipfs.c`) landed. Relay codec encoders aligned to the autonat convention (bare=body, `*_frame`=framed) after a double-framing bug was found+fixed. The old e2e blockers (v2 yamux stream_open, noise desync, autonat 1-byte length) are all resolved.
+- **Still missing (daemon integration, not protocol):** the daemon does not yet act as a relay *client* automatically (no autorelay: decide-to-reserve on AutoNAT-private, maintain/refresh reservations, advertise circuit addrs); the `/p2p-circuit` listener is not wired (the daemon's stop-as-reserver handler is a temporary byte-echo loopback at `core/relay.c`, not handed to the swarm as a real inbound connection); and `/libp2p/dcutr` (hole punching) is unimplemented.
+- **Files:** `core/relay.c`, `core/autonat.c`, `test/test_relay_client.c`, `test/scripts/test_kubo_relay.sh`, `c-libp2p/relay/`, `c-libp2p/autonat/`, new dcutr module
+- **Complexity:** Protocol done; daemon integration High; DCUtR High
 
 ### 14. Identify Completion (protocols, observedAddr, id/push)
 - **Status (2026-11-27, v0.1.19):** `partial` — the protocols field (3) is now populated on both Identify paths and advertised consistently with served protocols; the `/ipfs/id/push/1.0.0` receiver is registered. **observedAddr (field 4) remains unpopulated on send** — no observed-address NAT feedback until the listener's view of the peer address is plumbed into `identify_v2_ipfs.c`.
@@ -187,6 +187,24 @@
 - **What we need:** Add `ipfs_ffi_unixfs_add_bytes_with_progress` to the FFI header; chunk large inputs and fire the callback after each chunk.
 - **Files:** `ffi/ffi.c`, `include/ipfs/ffi/ffi.h`, `importer/importer.c`
 - **Complexity:** Low-Medium
+
+### 22. Crypto Key-Type Coverage (secp256k1 / ECDSA / Ed25519 asymmetry)
+- **Priority: P1** (recorded 2026-11-30 so it is not lost). **Status:** `partial` — only **RSA + Ed25519** peer keys are supported (`enum KeyType { KEYTYPE_RSA, KEYTYPE_ED25519 }` in `c-libp2p/include/libp2p/crypto/key.h`). Gaps:
+  1. **No secp256k1 or ECDSA (P-256) peer-key support** — c-ipfs cannot verify peers using those key types. Rare (Ed25519 is the Kubo default, RSA common) but valid libp2p key types that Kubo supports.
+  2. **v1 crypto path is RSA-only** — Ed25519 sign/verify exists only in the **v2** stack (`c-libp2p/v2/src/crypto/verify.c`); the legacy/v1 verify cannot handle Ed25519 peers.
+  3. **OpenSSL/BoringSSL asymmetry** — v2 Ed25519 verify uses OpenSSL `EVP_PKEY_ED25519`; under a BoringSSL build (the `HAS_LSQUIC`/QUIC config) that EVP API differs/is absent — a latent build+interop risk (same class as the `crypto/verify.c` OpenSSL-3.x note in P0).
+- **What Kubo does:** supports RSA, Ed25519, secp256k1, and ECDSA peer identities.
+- **Files:** `c-libp2p/crypto/key.c`, `c-libp2p/crypto/rsa.c`, `c-libp2p/v2/src/crypto/verify.c`, `crypto/verify.c`. (secp256k1: `c-libnostr`/`nostril` already vendor `libsecp256k1.a`; ECDSA via OpenSSL.)
+- **Complexity:** Medium
+
+### 23. Multiaddr Binary Spec-Compliance (varint code field + length prefixes)
+- **Priority: P1** (recorded 2026-11-30 — found while adding modern protocols). **Status:** `partial` — modern protocol *names* now parse (c-multiaddr `392dc33`: p2p-circuit, tls, noise, dns*, wss, webrtc*), but the **binary encoding is not varint-compliant**:
+  1. The protocol code is emitted with `Int_To_Hex` (big-endian hex bytes), **not varint** — codes ≥128 produce wrong bytes (e.g. `p2p-circuit`=290 → `01 22`, spec varint is `a2 02`). Only codes <128 are correct, which is exactly why the legacy "wrong" codes exist (`udp`=17 should be 273, `p2p`/`ipfs`=42 should be 421) — they are single-byte workarounds.
+  2. The p2p peer-id length prefix is a **hex-char count**, not a byte count.
+  3. `bytes_to_string` reads the code as a **single byte**, so it cannot decode codes ≥128.
+  - **Consequence:** the newly-added protocols parse but emit non-compliant binary; real binary interop for them (and for udp/p2p) needs a spec-compliant rewrite of the code-field varint (encode + decode) and length prefixes, then the code corrections and `webtransport` (its canonical code 465 is currently held by the mislabeled `quic-v1`).
+- **Files:** `c-multiaddr/protoutils.c` (`string_to_bytes` code emit + `bytes_to_string` code read + length prefixes), `c-multiaddr/protocols.c` (code table)
+- **Complexity:** Medium-High (core format change + persisted-data migration risk)
 
 ---
 
@@ -325,21 +343,37 @@ Completed since this list was written: #1 (dispatch, v0.1.1–v0.1.3), #2
 (ping inbound, v0.1.11–v0.1.12), #6 (provide/lookup behavior, v0.1.5),
 #7 (IPNS sequence, v0.1.7), #5 (identify protocols field, v0.1.6; observedAddr
 still open), #4 (v2 client single-reader, v0.1.21), #5 QUIC interop
-(v0.1.24 build hygiene + v0.1.25 interop, c-libp2p `2a819e0`). Remaining order:
+(v0.1.24 build hygiene + v0.1.25 interop, c-libp2p `2a819e0`), and **the
+circuit relay v2 protocol + AutoNAT server (2026-11-30, both roles verified —
+see #13)**. Remaining order:
 
-1. **NAT traversal chain (P1 #13, c-libp2p workstream #6–#8)** — now the head
-   of the blocking order: relay v2 hop/stop → AutoNAT (fix the 1-byte length
-   encoding bug first) → DCUtR. Details in #13 above.
-2. **c-libp2p workstream #1 — v1 yamux FIN semantics** (P0): FIN must half-close
+1. **Crypto key-type coverage (P1 #22)** — TOP REMAINING (recorded 2026-11-30,
+   do not forget): add secp256k1 + ECDSA peer-key verify, give the v1 path
+   Ed25519, and resolve the OpenSSL/BoringSSL Ed25519 asymmetry. Real
+   implementation work, not a quick fix.
+2. **DHT iterative-lookup client (P1 #8)** — TOP REMAINING (recorded
+   2026-11-30, do not forget): `routing/online.c` terminates lookup after 2
+   rounds and provide-to-all / hardcoded-127.0.0.1 provider addrs. Make it a
+   standards-compatible iterative Kademlia client (alpha=3, K=20, iterate until
+   no closer peers; provide to the K closest with observed addrs). Real
+   implementation work.
+3. **Multiaddr binary spec-compliance (P1 #23)** — varint the code field
+   (encode+decode) + fix length prefixes, then correct codes (udp→273,
+   p2p→421) and add webtransport. Foundational for modern-addr binary interop.
+4. **Relay daemon integration + DCUtR (P1 #13)** — relay *protocol* is done;
+   remaining is daemon autorelay (auto-reserve on private verdict, maintain
+   reservations, advertise circuit addrs), the `/p2p-circuit` listener (hand
+   relayed inbound to the swarm instead of the echo loopback), and `/libp2p/dcutr`.
+5. **c-libp2p workstream #1 — v1 yamux FIN semantics** (P0): FIN must half-close
    the stream, not kill the connection read pump. Highest-leverage remaining
    c-libp2p item for Kubo session longevity.
-3. **Kubo `name resolve` investigation** (P1 #11 follow-up): c-ipfs
+6. **Kubo `name resolve` investigation** (P1 #11 follow-up): c-ipfs
    publish/self-resolve verified; Kubo emits no DHT queries in the hermetic
    single-peer setup — determine the gating (RT readiness vs record
    validation) with `GOLOG_LOG_LEVEL="dht=debug,ipns=debug"`.
-4. **Identify observedAddr (P1 #14)**: plumb the listener's view of the peer
+7. **Identify observedAddr (P1 #14)**: plumb the listener's view of the peer
    address into `identify_v2_ipfs.c`.
-5. **Cached QUIC sessions + HAS_LSQUIC CI wiring (P2 #15 caveats)**: reuse
+8. **Cached QUIC sessions + HAS_LSQUIC CI wiring (P2 #15 caveats)**: reuse
    connections for the bitswap send-back; add a QUIC CI job.
-6. **Fix gossipsub wire defects (P2 #17)** before any pubsub wiring: field
+9. **Fix gossipsub wire defects (P2 #17)** before any pubsub wiring: field
    numbers, `/meshsub/1.1.0`, then register the handler.
