@@ -487,11 +487,92 @@ int ipfs_relay_hop_handle_message(const struct StreamMessage *first,
     return 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* /p2p-circuit listener: a relayed inbound connection (a stop stream   */
+/* carrying the dialer's multistream->noise->yamux handshake) is handed */
+/* to ipfs_v2_handle_inbound_stream so it becomes a real swarm          */
+/* connection, exactly as if it had arrived on the TCP listener.        */
+/* ------------------------------------------------------------------ */
+
+/* A v2 stream that first drains a small prefix (bytes the dispatch adapter
+ * already read past the stop CONNECT message) and then delegates to the raw
+ * relayed stream. */
+struct relayed_prefix_ctx {
+    struct Libp2pV2Stream *inner;
+    uint8_t *prefix;
+    size_t prefix_len;
+    size_t prefix_pos;
+};
+
+static ssize_t relayed_prefix_read(struct Libp2pV2Stream *s, unsigned char *buf, size_t count) {
+    struct relayed_prefix_ctx *c = (struct relayed_prefix_ctx *)s->stream_context;
+    if (c->prefix_pos < c->prefix_len) {
+        size_t avail = c->prefix_len - c->prefix_pos;
+        size_t n = count < avail ? count : avail;
+        memcpy(buf, c->prefix + c->prefix_pos, n);
+        c->prefix_pos += n;
+        return (ssize_t)n;
+    }
+    return c->inner->read(c->inner, buf, count);
+}
+
+static ssize_t relayed_prefix_write(struct Libp2pV2Stream *s, const unsigned char *buf, size_t count) {
+    struct relayed_prefix_ctx *c = (struct relayed_prefix_ctx *)s->stream_context;
+    return c->inner->write(c->inner, buf, count);
+}
+
+static void relayed_prefix_close(struct Libp2pV2Stream *s) {
+    struct relayed_prefix_ctx *c = (struct relayed_prefix_ctx *)s->stream_context;
+    if (c) {
+        if (c->inner)
+            c->inner->close(c->inner);
+        free(c->prefix);
+        free(c);
+    }
+    free(s);
+}
+
+static struct Libp2pV2Stream *relayed_prefix_wrap(struct Libp2pV2Stream *inner,
+                                                  uint8_t *prefix, size_t prefix_len) {
+    struct relayed_prefix_ctx *c = (struct relayed_prefix_ctx *)calloc(1, sizeof(*c));
+    struct Libp2pV2Stream *s = (struct Libp2pV2Stream *)calloc(1, sizeof(*s));
+    if (c == NULL || s == NULL) {
+        free(c);
+        free(s);
+        return NULL;
+    }
+    c->inner = inner;
+    c->prefix = prefix;
+    c->prefix_len = prefix_len;
+    c->prefix_pos = 0;
+    s->stream_context = c;
+    s->read = relayed_prefix_read;
+    s->write = relayed_prefix_write;
+    s->close = relayed_prefix_close;
+    return s;
+}
+
+struct relayed_inbound_arg {
+    struct Libp2pV2Stream *stream;
+    struct IpfsNode *node;
+};
+
+static void *ipfs_relay_relayed_inbound_thread(void *arg) {
+    struct relayed_inbound_arg *a = (struct relayed_inbound_arg *)arg;
+    if (a != NULL) {
+        /* Runs the full inbound handshake and hands the yamux session to its
+         * own dispatch thread; closes the stream on all paths. */
+        ipfs_v2_handle_inbound_stream(a->stream, a->node);
+        free(a);
+    }
+    return NULL;
+}
+
 int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
                                    struct Stream *stream,
                                    void *protocol_context) {
     (void)first;
-    (void)protocol_context;
+    struct IpfsNode *node = (struct IpfsNode *)protocol_context;
     uint8_t body[1024];
     size_t body_len = 0;
     if (!ipfs_relay_read_body(stream, body, sizeof(body), &body_len)) {
@@ -512,16 +593,14 @@ int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
         return 0;
     }
 
-    /* Accept the relayed connection.  In circuitv2 this stream becomes a
-     * new inbound connection to the reserver, handed to the swarm.  Until
-     * the /p2p-circuit listener lands, echo the relayed bytes back — this
-     * exercises the full R-side bridging and gives the dialer an
-     * observable loopback (REMOVE when the circuit listener exists). */
+    /* Accept the relayed connection: in circuitv2 this stop stream now carries
+     * the dialer's libp2p connection (multistream -> noise -> yamux -> ...).
+     * Hand it to the v2 inbound handler so it becomes a real swarm connection
+     * (the /p2p-circuit listener), instead of the old byte-echo loopback. */
     uint8_t buf[128];
     size_t n = relay_encode_stop_status(RELAY_STATUS_OK, buf, sizeof(buf));
     if (!ipfs_relay_write_body(stream, buf, n))
         return 0;
-    libp2p_v2_logger_info("relay", "stop CONNECT accepted; echoing relayed bytes (temporary loopback)\n");
 
     struct Libp2pV2Stream *raw = ipfs_v2_dispatch_get_v2(stream);
     if (raw == NULL)
@@ -529,22 +608,41 @@ int ipfs_relay_stop_handle_message(const struct StreamMessage *first,
     uint8_t *stash = NULL;
     size_t stash_len = 0;
     ipfs_v2_dispatch_take_stash(stream, &stash, &stash_len);
-    if (stash != NULL) {
-        ssize_t w = raw->write(raw, stash, stash_len);
-        (void)w;
-        free(stash);
-    }
-    uint8_t ebuf[8192];
-    for (;;) {
-        ssize_t r = raw->read(raw, ebuf, sizeof(ebuf));
-        if (r <= 0)
-            break;
-        ssize_t w = raw->write(raw, ebuf, (size_t)r);
-        if (w != r)
-            break;
-    }
+    /* Detach the raw stream from the dispatch wrapper so the dispatch thread's
+     * close (when this handler returns) does not close it out from under the
+     * inbound handler we are about to hand it to. */
     ipfs_v2_dispatch_release_v2(stream);
-    raw->close(raw);
+
+    if (node == NULL) {
+        free(stash);
+        raw->close(raw);
+        return 1;
+    }
+
+    struct Libp2pV2Stream *relayed = relayed_prefix_wrap(raw, stash, stash_len);
+    if (relayed == NULL) {
+        free(stash);
+        raw->close(raw);
+        return 1;
+    }
+
+    struct relayed_inbound_arg *a = (struct relayed_inbound_arg *)calloc(1, sizeof(*a));
+    if (a == NULL) {
+        relayed->close(relayed);
+        return 1;
+    }
+    a->stream = relayed;
+    a->node = node;
+
+    libp2p_v2_logger_info("relay", "stop CONNECT accepted; handing relayed connection to swarm (/p2p-circuit listener)\n");
+
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, ipfs_relay_relayed_inbound_thread, a) != 0) {
+        free(a);
+        relayed->close(relayed);
+        return 1;
+    }
+    pthread_detach(tid);
     return 1;
 }
 
