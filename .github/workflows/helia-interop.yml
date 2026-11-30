@@ -123,3 +123,11 @@ jobs:
           chmod +x test/scripts/test_kubo_relay.sh test/scripts/test_cipfs_relay_client.sh
           ./test/scripts/test_kubo_relay.sh ./main/ipfs "$KUBO_BIN"
           ./test/scripts/test_cipfs_relay_client.sh ./main/ipfs "$KUBO_BIN"
+
+      - name: Upload daemon logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: kubo-relay-fail-logs
+          path: ci-fail-logs/
+          if-no-files-found: ignore

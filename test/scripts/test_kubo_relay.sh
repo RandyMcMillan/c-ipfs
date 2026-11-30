@@ -23,6 +23,12 @@ PID_R=""; PID_A=""; PID_B=""
 
 fail() {
     echo "FAIL: $1" >&2
+    # Preserve the daemon logs verbatim — the GH log stream mangles/drops
+    # bursts; the workflow uploads ci-fail-logs/ as an artifact on failure.
+    mkdir -p ci-fail-logs
+    cp "$LOG_R" ci-fail-logs/R-cipfs-relay.log 2>/dev/null || true
+    cp "$LOG_A" ci-fail-logs/A-kubo-client.log 2>/dev/null || true
+    cp "$LOG_B" ci-fail-logs/B-kubo-dialer.log 2>/dev/null || true
     for who in R:$PID_R A:$PID_A B:$PID_B; do
         n=${who%%:*}; p=${who##*:}
         if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
