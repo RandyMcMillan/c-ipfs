@@ -503,21 +503,13 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
 
 #endif /* HAS_LSQUIC */
 
-int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
+int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct IpfsNode *local_node)
 {
-    if (fd < 0 || !local_node) {
-        if (fd >= 0)
-            close(fd);
+    if (!conn_stream || !local_node) {
+        if (conn_stream)
+            conn_stream->close(conn_stream);
         return 0;
     }
-
-    struct Libp2pV2Stream *tcp_stream = libp2p_net_tcp_wrap_fd(fd);
-    if (!tcp_stream) {
-        close(fd);
-        return 0;
-    }
-
-    libp2p_logger_info("v2_listen", "New connection on fd %d\n", fd);
 
     /* 1. Security negotiation. go-libp2p dialers (Kubo) propose /tls/1.0.0
      * first and only fall back to /noise after a "na". Reject unknown
@@ -527,12 +519,12 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
         int saw_header = 0;
         for (int tries = 0; tries < 4 && !secured; tries++) {
             char proposal[128];
-            if (!libp2p_net_multistream_read_protocol(tcp_stream, proposal, sizeof(proposal)))
+            if (!libp2p_net_multistream_read_protocol(conn_stream, proposal, sizeof(proposal)))
                 break;
             if (!saw_header) {
                 if (strcmp(proposal, "/multistream/1.0.0\n") != 0)
                     break;
-                if (!libp2p_net_multistream_write_protocol(tcp_stream, "/multistream/1.0.0\n"))
+                if (!libp2p_net_multistream_write_protocol(conn_stream, "/multistream/1.0.0\n"))
                     break;
                 saw_header = 1;
                 continue;
@@ -541,23 +533,22 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
             if (plen > 0 && proposal[plen - 1] == '\n')
                 proposal[plen - 1] = '\0';
             if (strcmp(proposal, "/noise") == 0) {
-                if (!libp2p_net_multistream_write_protocol(tcp_stream, "/noise\n"))
+                if (!libp2p_net_multistream_write_protocol(conn_stream, "/noise\n"))
                     break;
                 secured = 1;
             } else {
-                libp2p_logger_info("v2_listen", "Rejecting security proposal %s with na (fd %d)\n",
-                                   proposal, fd);
-                if (!libp2p_net_multistream_write_protocol(tcp_stream, "na\n"))
+                libp2p_logger_info("v2_listen", "Rejecting security proposal %s with na\n", proposal);
+                if (!libp2p_net_multistream_write_protocol(conn_stream, "na\n"))
                     break;
             }
         }
         if (!secured) {
-            libp2p_logger_error("v2_listen", "Security negotiation failed on fd %d\n", fd);
-            tcp_stream->close(tcp_stream);
+            libp2p_logger_error("v2_listen", "Security negotiation failed on inbound stream\n");
+            conn_stream->close(conn_stream);
             return 0;
         }
     }
-    libp2p_logger_info("v2_listen", "Multistream accepted /noise on fd %d\n", fd);
+    libp2p_logger_info("v2_listen", "Multistream accepted /noise on inbound stream\n");
 
     /* 2. Noise responder handshake */
     noise_identity_callbacks_t noise_cbs;
@@ -567,13 +558,13 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
     memset(&remote_peer, 0, sizeof(remote_peer));
 
     struct Libp2pV2Stream *noise_stream = libp2p_noise_handshake_responder_raw(
-        tcp_stream, &local_node->identity->private_key, &remote_peer, &noise_cbs);
+        conn_stream, &local_node->identity->private_key, &remote_peer, &noise_cbs);
     if (!noise_stream) {
-        libp2p_logger_error("v2_listen", "Noise responder handshake failed on fd %d\n", fd);
-        tcp_stream->close(tcp_stream);
+        libp2p_logger_error("v2_listen", "Noise responder handshake failed on inbound stream\n");
+        conn_stream->close(conn_stream);
         return 0;
     }
-    libp2p_logger_info("v2_listen", "Noise handshake completed on fd %d\n", fd);
+    libp2p_logger_info("v2_listen", "Noise handshake completed on inbound stream\n");
 
     /* 2b. Muxer negotiation over the secure channel: the dialer runs
      * multistream-select here (header, then /yamux/1.0.0 proposal). Echo
@@ -581,24 +572,24 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
     char muxer_protocol[128];
     if (!ipfs_v2_listen_read_protocol(noise_stream, muxer_protocol, sizeof(muxer_protocol)) ||
         strcmp(muxer_protocol, "/yamux/1.0.0") != 0) {
-        libp2p_logger_error("v2_listen", "Muxer negotiation failed on fd %d (got %s)\n", fd,
+        libp2p_logger_error("v2_listen", "Muxer negotiation failed on inbound stream (got %s)\n",
                             muxer_protocol);
         noise_stream->close(noise_stream);
         return 0;
     }
-    libp2p_logger_info("v2_listen", "Muxer /yamux/1.0.0 negotiated on fd %d\n", fd);
+    libp2p_logger_info("v2_listen", "Muxer /yamux/1.0.0 negotiated on inbound stream\n");
 
     /* 3. Yamux server session */
     struct YamuxSession *yamux_sess = libp2p_yamux_session_new(noise_stream, 1);
     if (!yamux_sess) {
-        libp2p_logger_error("v2_listen", "Yamux session creation failed on fd %d\n", fd);
+        libp2p_logger_error("v2_listen", "Yamux session creation failed on inbound stream\n");
         noise_stream->close(noise_stream);
         return 0;
     }
 
-    /* 4. Hand the session off to a background thread so the main listen loop
-     *    can accept more connections. The thread keeps the Yamux session alive
-     *    and dispatches incoming streams. */
+    /* 4. Hand the session off to a background thread so the caller can accept
+     *    more connections. The thread keeps the Yamux session alive and
+     *    dispatches incoming streams. */
     struct v2_listen_thread_ctx *ctx = (struct v2_listen_thread_ctx *)malloc(sizeof(*ctx));
     if (!ctx) {
         libp2p_yamux_session_free(yamux_sess);
@@ -618,4 +609,25 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
     pthread_detach(tid);
 
     return 1;
+}
+
+int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
+{
+    if (fd < 0 || !local_node) {
+        if (fd >= 0)
+            close(fd);
+        return 0;
+    }
+
+    struct Libp2pV2Stream *tcp_stream = libp2p_net_tcp_wrap_fd(fd);
+    if (!tcp_stream) {
+        close(fd);
+        return 0;
+    }
+
+    libp2p_logger_info("v2_listen", "New connection on fd %d\n", fd);
+
+    /* The fd is now owned by tcp_stream; the inbound handler closes it on all
+     * paths (via conn_stream->close). */
+    return ipfs_v2_handle_inbound_stream(tcp_stream, local_node);
 }

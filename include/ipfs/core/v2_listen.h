@@ -21,6 +21,23 @@ struct Libp2pV2Stream;
 int ipfs_v2_listen_handler(int fd, struct IpfsNode* local_node);
 
 /**
+ * Handle an inbound libp2p connection that is already an established v2 stream
+ * (not a raw fd): multistream → Noise XX → Yamux → Identify/dispatch. This is
+ * the transport-agnostic core of ipfs_v2_listen_handler; it is also used to
+ * accept connections that arrive over an existing stream, e.g. a circuit-relay
+ * stop stream (the /p2p-circuit listener — a relayed inbound connection).
+ *
+ * Takes ownership of conn_stream (closes it on all paths). Runs synchronously
+ * through the handshake, then hands the yamux session to a background thread.
+ *
+ * @param conn_stream The inbound v2 stream (e.g. a relayed stop stream, or a
+ *                    wrapped TCP fd).
+ * @param local_node  The local IpfsNode.
+ * @return 1 on success, 0 on failure.
+ */
+int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct IpfsNode* local_node);
+
+/**
  * Handle inbound QUIC streams from a listener using the v2 libp2p stack.
  * TLS 1.3 and QUIC together provide security and multiplexing, so this
  * skips Noise and yamux and runs multistream-select Identify directly.
