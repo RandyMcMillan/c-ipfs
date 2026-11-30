@@ -30,6 +30,8 @@ test/test_secp256k1_cross_boringssl
 test/test_secp256k1_cross_openssl
 test/test_c_libnostr_standalone.dSYM/
 test/test_c_libnostr_standalone
+test/test_nostr_interop_probe.dSYM/
+test/test_nostr_interop_probe
 
 # Module source files
 !crypto/verify.c

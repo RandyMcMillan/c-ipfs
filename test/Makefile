@@ -120,7 +120,12 @@ NOSTR_LIB = ../c-libnostr/build/libnostr.a
 test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB)
 	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../nostril/deps/secp256k1/.libs -lsecp256k1 -lpthread
 
-all: test_ipfs test_c_libnostr_standalone
+# NIP-01 sign/verify probe for the JS (nostr-tools) interop round-trip;
+# driven by test/scripts/test_nostr_interop.sh
+test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB)
+	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../nostril/deps/secp256k1/.libs -lsecp256k1 -lpthread
+
+all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe
 
 # secp256k1 cross-verification: libsecp256k1 vs linked SSL library
 OPENSSL_LDFLAGS =
@@ -148,6 +153,7 @@ clean:
 	rm -f *.o
 	rm -f test_ipfs
 	rm -f test_c_libnostr_standalone
+	rm -f test_nostr_interop_probe
 	rm -f test_secp256k1_cross_openssl test_secp256k1_cross_boringssl
 	
 rebuild: clean all
