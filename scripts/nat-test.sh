@@ -42,7 +42,13 @@ need_built() {
 }
 
 lan_ip() {
-    ipconfig getifaddr en0 2>/dev/null && return
+    # Prefer the default-route interface (macOS), then common interfaces,
+    # then Linux helpers.
+    local IF
+    IF=$(route -n get default 2>/dev/null | awk '/interface:/{print $2;exit}')
+    [ -n "$IF" ] && ipconfig getifaddr "$IF" 2>/dev/null && return
+    for IF in en0 en1 en2; do ipconfig getifaddr "$IF" 2>/dev/null && return; done
+    ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1);exit}}' && return
     hostname -I 2>/dev/null | awk '{print $1}' && return
     echo 127.0.0.1
 }

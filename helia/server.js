@@ -262,11 +262,22 @@ node.services.relay.addEventListener('relay:reservation', (e) => {
 
 /* advertise the git endpoint on gnostr so page peers can discover it */
 const gitAdUrl = (process.env.PUBLIC_URL || 'http://localhost:' + PORT) + GIT_URL_PATH
+let gitAdFailLogged = false
 function publishGitAd () {
   const GIT_AD = { type: 'git', name: 'helia-ipfs-relay-headless', at: Date.now(), url: gitAdUrl }
   node.services.pubsub.publish(PUBSUB_TOPIC, new TextEncoder().encode(JSON.stringify(GIT_AD)))
-    .then(() => console.log('pubsub: git ad published (' + node.services.pubsub.getPeers().length + ' gossipsub peers)'))
-    .catch((err) => console.log('pubsub: git ad not published: ' + err.message))
+    .then(() => {
+      gitAdFailLogged = false
+      console.log('pubsub: git ad published (' + node.services.pubsub.getPeers().length + ' gossipsub peers)')
+    })
+    .catch((err) => {
+      // NoPeersSubscribedToTopic repeats every interval on an isolated node —
+      // log it once, not forever.
+      if (!gitAdFailLogged) {
+        console.log('pubsub: git ad not published: ' + err.message + ' (further failures silenced)')
+        gitAdFailLogged = true
+      }
+    })
 }
 setInterval(publishGitAd, 60000)
 publishGitAd()
