@@ -83,7 +83,15 @@ R_ID=$(IPFS_PATH="$ROOT_R" "$CIPFS" id 2>/dev/null | awk '/^ID/{print $2; exit}'
 
 # A: listens on 4111 but ANNOUNCES 4222 (nothing there) so R's dial-back
 # fails -> verdict private -> kubo dials the static relay and reserves.
-IPFS_PATH="$ROOT_A" "$KUBO" config --json Bootstrap '[]' >/dev/null || fail "A bootstrap"
+# A keeps kubo's DEFAULT bootstrap list on purpose: the AutoNAT-private
+# verdict needs ambient dial-back probes, and go-libp2p's ambient autonat
+# only probes addrs that look public — which A learns as its observed addr
+# from PUBLIC peers. With Bootstrap=[] the only peer is R (loopback
+# observed addr -> no probe candidates -> no verdict -> no autorelay; this
+# is exactly the deterministic CI failure we chased). With the default
+# bootstrappers (reachable on CI, which already downloads kubo from the
+# internet) A gets a public observed addr, dial-backs to it fail, verdict
+# goes private, and autorelay reserves on R.
 IPFS_PATH="$ROOT_A" "$KUBO" config --json Addresses.Swarm '["/ip4/127.0.0.1/tcp/4111"]' >/dev/null || fail "A swarm"
 IPFS_PATH="$ROOT_A" "$KUBO" config --json Addresses.Announce '["/ip4/127.0.0.1/tcp/4222"]' >/dev/null || fail "A announce"
 IPFS_PATH="$ROOT_A" "$KUBO" config Addresses.API /ip4/127.0.0.1/tcp/5113 >/dev/null || fail "A api"
