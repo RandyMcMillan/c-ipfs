@@ -64,6 +64,16 @@ json.dump(c,open(sys.argv[1],"w"),indent=2)
 EOF
 }
 
+banner() {
+    echo
+    echo "================================================================"
+    echo "  $1"
+    shift
+    for l in "$@"; do echo "  $l"; done
+    echo "================================================================"
+    echo
+}
+
 case "$ROLE" in
 relay)
     need_built
@@ -103,9 +113,24 @@ EOF
     echo "   On the relay machine run:"
     echo "   ./scripts/nat-test.sh dial $RELAY_ADDR/p2p-circuit/p2p/$A_ID"
     echo
-    echo "   watching for: autorelay: RESERVED / dcutr: hole punch: direct connection"
+    echo "   watching for the banners below (RESERVED / direct connection)"
     echo
-    IPFS_PATH=$REPO DEBUG_relay=true DEBUG_dcutr=true exec $CIPFS daemon
+    # Pipe the daemon through a watcher that raises a banner at the key
+    # milestones, so they are findable in the protocol chatter.
+    IPFS_PATH=$REPO DEBUG_relay=true DEBUG_dcutr=true $CIPFS daemon 2>&1 |
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+        case "$line" in
+            *"autorelay: RESERVED on "*)
+                banner "RESERVED — this node is reachable through the relay" \
+                       "CIRCUIT_ADDR: $RELAY_ADDR/p2p-circuit/p2p/$A_ID" \
+                       "dial it with: ./scripts/nat-test.sh dial $RELAY_ADDR/p2p-circuit/p2p/$A_ID" ;;
+            *"hole punch: direct connection"*)
+                banner "DCUtR SUCCESS — direct connection established (see line above)" ;;
+            *autorelay*failed*|*"did not reserve"*)
+                banner "RESERVE FAILED — see relay ERROR lines above" ;;
+        esac
+    done
     ;;
 
 dial)
