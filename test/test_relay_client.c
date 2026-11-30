@@ -121,7 +121,7 @@ static int do_reserve(struct FSRepo *fs_repo, const char *target)
         return 1;
     }
     uint8_t req[64];
-    size_t req_len = relay_encode_hop_reserve(req, sizeof(req));
+    size_t req_len = relay_encode_hop_reserve_frame(req, sizeof(req));
     if (ipfs_v2_stream_write(bridge, req, req_len) != (ssize_t)req_len) {
         fprintf(stderr, "short write on RESERVE\n");
         ipfs_v2_stream_free(bridge);
@@ -153,8 +153,8 @@ static int do_connect(struct FSRepo *fs_repo, const char *target, const char *ds
         return 1;
     }
     uint8_t req[256];
-    size_t req_len = relay_encode_hop_connect((const uint8_t *)dst_peer_id, strlen(dst_peer_id),
-                                              req, sizeof(req));
+    size_t req_len = relay_encode_hop_connect_frame((const uint8_t *)dst_peer_id, strlen(dst_peer_id),
+                                                    req, sizeof(req));
     if (req_len == 0 || ipfs_v2_stream_write(bridge, req, req_len) != (ssize_t)req_len) {
         fprintf(stderr, "short write on CONNECT\n");
         ipfs_v2_stream_free(bridge);
@@ -216,7 +216,7 @@ static int do_serve(struct FSRepo *fs_repo, const char *target)
         return 1;
     }
     uint8_t req[64];
-    size_t req_len = relay_encode_hop_reserve(req, sizeof(req));
+    size_t req_len = relay_encode_hop_reserve_frame(req, sizeof(req));
     if (hop->write(hop, req, req_len) != (ssize_t)req_len) {
         fprintf(stderr, "reserve write failed\n");
         return 1;
@@ -290,7 +290,7 @@ static int do_serve(struct FSRepo *fs_repo, const char *target)
             continue;
         }
         uint8_t okf[64];
-        size_t okn = relay_encode_stop_status(RELAY_STATUS_OK, okf, sizeof(okf));
+        size_t okn = relay_encode_stop_status_frame(RELAY_STATUS_OK, okf, sizeof(okf));
         in->write(in, okf, okn);
         fprintf(stderr, "serve: stop CONNECT accepted; echoing\n");
         uint8_t ebuf[8192];
