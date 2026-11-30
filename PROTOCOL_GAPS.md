@@ -224,7 +224,7 @@
 - **Flow (go-libp2p `p2p/protocol/holepunch`):** over an existing **relayed** connection, the initiator opens `/libp2p/dcutr`, sends `CONNECT` with its observed addrs; the responder replies `CONNECT` (its observed addrs) then `SYNC`; the initiator sends `SYNC`; both sides then **simultaneously dial** each other's observed addrs (TCP/QUIC simultaneous-open) to punch the NAT; on success the direct connection replaces the relayed one, else they stay on the relay.
 - **Still to build:**
   - Connection upgrade: once the direct dial succeeds, replace/drop the relayed connection in the swarm (needs connection-lifecycle tracking — relayed vs direct).
-  - Real-NAT verification: the auto-trigger/upgrade path is only exercised on localhost so far; verify against peers behind real NATs before calling DCUtR done.
+  - Real-NAT verification: the auto-trigger fires on relayed connections and the local chain is exercised end-to-end, but kubo only registers `/libp2p/dcutr` when it has a PUBLIC address (go-libp2p `HolePunchAddrs()` filters `manet.IsPublicAddr`) — so kubo<->c-ipfs DCUtR is untestable on localhost/LAN by design. Two-machine procedure: `docs/TESTING_REAL_NAT.md`.
   - Use the peer's real NAT-observed addr (from Identify `observedAddr` #14) rather than the configured listen addrs when behind NAT.
 - **Files:** codec `c-libp2p/relay/dcutr.c`; state machine `core/dcutr.c` + handler registration in `core/ipfs_node.c`; trigger in `core/relay.c`/swarm; upgrade in the swarm; observedAddr already in `c-libp2p/v2/src/identify/identify_v2_ipfs.c` (#14).
 - **Complexity:** codec+handshake DONE; auto-trigger + connection upgrade High

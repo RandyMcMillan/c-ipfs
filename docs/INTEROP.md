@@ -47,6 +47,20 @@ delete the entry.
   harness control. Used by `test/scripts/test_helia_interop.sh` and
   `make helia-serve`.
 
+## Known cross-implementation limitations
+
+### kubo registers /libp2p/dcutr only with a public address
+
+go-libp2p's holepunch service installs its `/libp2p/dcutr` handler only after
+the host has a globally-routable address (`waitForPublicAddr` →
+`HolePunchAddrs()` filters `manet.IsPublicAddr`; go-libp2p v0.49.0). On
+localhost/LAN, kubo answers `na` to the dcutr proposal and never initiates —
+so kubo<->c-ipfs DCUtR cannot be tested locally **by go-libp2p design**
+(verified 2026-11-30 against kubo 0.43.1; no kubo config overrides it —
+`Swarm.ForceReachability` does not exist in 0.43, and autorelay engagement
+alone is insufficient without a public observed addr). c-ipfs has no such
+gate. Real-NAT procedure: `docs/TESTING_REAL_NAT.md`.
+
 ## Resolved cross-implementation gaps
 
 ### Helia dropped the c-ipfs connection ~10-14 s after RESERVE — FIXED
