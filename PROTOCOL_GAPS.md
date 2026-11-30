@@ -205,13 +205,14 @@
 - **Complexity:** Medium
 
 ### 23. Multiaddr Binary Spec-Compliance (varint code field + length prefixes)
-- **Priority: P1** (recorded 2026-11-30 — found while adding modern protocols). **Status:** `partial` — modern protocol *names* now parse (c-multiaddr `392dc33`: p2p-circuit, tls, noise, dns*, wss, webrtc*), but the **binary encoding is not varint-compliant**:
-  1. The protocol code is emitted with `Int_To_Hex` (big-endian hex bytes), **not varint** — codes ≥128 produce wrong bytes (e.g. `p2p-circuit`=290 → `01 22`, spec varint is `a2 02`). Only codes <128 are correct, which is exactly why the legacy "wrong" codes exist (`udp`=17 should be 273, `p2p`/`ipfs`=42 should be 421) — they are single-byte workarounds.
-  2. The p2p peer-id length prefix is a **hex-char count**, not a byte count.
-  3. `bytes_to_string` reads the code as a **single byte**, so it cannot decode codes ≥128.
-  - **Consequence:** the newly-added protocols parse but emit non-compliant binary; real binary interop for them (and for udp/p2p) needs a spec-compliant rewrite of the code-field varint (encode + decode) and length prefixes, then the code corrections and `webtransport` (its canonical code 465 is currently held by the mislabeled `quic-v1`).
-- **Files:** `c-multiaddr/protoutils.c` (`string_to_bytes` code emit + `bytes_to_string` code read + length prefixes), `c-multiaddr/protocols.c` (code table)
-- **Complexity:** Medium-High (core format change + persisted-data migration risk)
+- **Priority: P1** (recorded 2026-11-30). **Status (2026-11-30):** `done` — c-multiaddr `4304ad7` makes the binary encoding spec-compliant:
+  - Protocol code is now emitted as a **proper varint** (`append_code_varint_hex`); identical bytes for codes <128, correct multi-byte varint for ≥128. Decoder varint-decodes the code and branches on size (marker / variable / fixed), with a length guard.
+  - p2p peer-id length prefix fixed to `varint(byte_len)` (was a hex-char count via a buggy always-`0x80` varint); string-protocol (`dns*`) length prefix fixed too.
+  - Canonical codes corrected: `udp` 17→273, `ipfs`/`p2p` 42→421, `quic-v1` 465→461; `webtransport` (465) added; `onion` size 10→96.
+  - Verified: golden-vector test `test_varint_code_bytes` (all 11 c-multiaddr tests pass) and the c-ipfs relay e2e still green.
+  - Cosmetic-only remaining: `bytes_to_string` renders a trailing `/` and renders code 421 as `/ipfs/` (both `ipfs` and `p2p` are 421; ipfs is first in the table) — the binary is correct either way.
+- **Files:** `c-multiaddr/protoutils.c`, `c-multiaddr/protocols.c`, `c-multiaddr/test_multiaddr.h`
+- **Complexity:** Medium-High — DONE
 
 ---
 
