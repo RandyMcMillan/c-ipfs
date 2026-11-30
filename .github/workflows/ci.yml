@@ -135,8 +135,10 @@ jobs:
         if: env.CLANG_BUILD == 'true'
         shell: bash
         run: |
-          make clean all CC=clang
-          cd test && make clean all CC=clang
+          # BoringSSL derives clang-only warnings from the C compiler and
+          # applies them to C++, so CXX must match CC.
+          make clean all CC=clang CXX=clang++
+          cd test && make clean all CC=clang CXX=clang++
 
       - name: Build nostril for Nostr tests
         shell: bash
