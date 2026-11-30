@@ -131,3 +131,57 @@ jobs:
           name: kubo-relay-fail-logs
           path: ci-fail-logs/
           if-no-files-found: ignore
+
+  nat-triangle:
+    # The two-machine NAT test (scripts/nat-test.sh) with all three roles on
+    # one runner over loopback: Helia relay + c-ipfs autorelay client + kubo
+    # circuit dialer, with bare-host discovery, RESERVED banner, relayed
+    # ping, and the DCUtR auto-trigger assertion.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HAS_LSQUIC: true
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/prepare-repo
+
+      - uses: ./.github/actions/install-build-deps
+
+      - uses: ./.github/actions/build-c-ipfs
+        with:
+          has-shared-cache: 'false'
+          build-tests: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: helia/package-lock.json
+
+      - name: Install Helia harness deps
+        working-directory: helia
+        run: npm ci --no-audit --no-fund
+
+      - name: Set up Kubo
+        id: kubo
+        uses: ./.github/actions/kubo-setup
+        with:
+          kubo-version: ${{ inputs.kubo_version || 'v0.43.0' }}
+
+      - name: Run the NAT triangle test
+        run: |
+          chmod +x test/scripts/test_nat_triangle.sh scripts/nat-test.sh
+          ./test/scripts/test_nat_triangle.sh "${{ steps.kubo.outputs.kubo-bin }}"
+
+      - name: Upload daemon logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nat-triangle-fail-logs
+          path: ci-fail-logs/
+          if-no-files-found: ignore
