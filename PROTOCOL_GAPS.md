@@ -141,10 +141,10 @@
 - **Complexity:** Relay server+client done; DCUtR High
 
 ### 14. Identify Completion (protocols, observedAddr, id/push)
-- **Status (2026-11-27, v0.1.19):** `partial` — the protocols field (3) is now populated on both Identify paths and advertised consistently with served protocols; the `/ipfs/id/push/1.0.0` receiver is registered. **observedAddr (field 4) remains unpopulated on send** — no observed-address NAT feedback until the listener's view of the peer address is plumbed into `identify_v2_ipfs.c`.
-- **Consequence until done:** peers must guess our observed address; NAT address discovery relies on AutoNAT/DCUtR instead.
-- **Files:** `c-libp2p/v2/src/identify/identify_v2.c`, `c-libp2p/v2/src/identify/identify_v2_ipfs.c`, `core/v2_listen.c`
-- **Complexity:** Low (observedAddr plumbing)
+- **Status (2026-11-30):** `done` — protocols (field 3) populated and consistent with served protocols; `/ipfs/id/push/1.0.0` receiver registered; and **observedAddr (field 4) now sent** (c-libp2p `2237a6e`): `ipfs_v2_listen_handler` captures the accepted socket's peer address (getpeername) and threads it through to `identify_v2_ipfs.c`, which encodes it as a binary multiaddr. Verified with a go-libp2p probe reading c-ipfs's Identify: `ObservedAddr=/ip4/127.0.0.1/tcp/<peer-source-port>`. This gives NAT'd peers their observed public address and is what DCUtR (#24) dials.
+- **Remaining (minor):** the dialer-side and relayed (`/p2p-circuit`) Identify pass no observedAddr (only the direct TCP listener does); QUIC observedAddr is not wired.
+- **Files:** `c-libp2p/v2/src/identify/identify_v2.c`, `c-libp2p/v2/src/identify/identify_v2_ipfs.c`, `c-libp2p/v2/src/peer/peerstore.c`, `core/v2_listen.c`
+- **Complexity:** Low — DONE
 
 ---
 
