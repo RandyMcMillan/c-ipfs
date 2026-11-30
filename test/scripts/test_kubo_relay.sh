@@ -23,6 +23,14 @@ PID_R=""; PID_A=""; PID_B=""
 
 fail() {
     echo "FAIL: $1" >&2
+    for who in R:$PID_R A:$PID_A B:$PID_B; do
+        n=${who%%:*}; p=${who##*:}
+        if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+            echo "$n (pid $p) alive" >&2
+        else
+            echo "$n (pid $p) DEAD" >&2
+        fi
+    done
     echo "--- R (c-ipfs relay) log tail (raw) ---" >&2; tail -n 30 "$LOG_R" 2>/dev/null >&2 || true
     echo "--- A (kubo behind relay) log tail (raw) ---" >&2; tail -n 30 "$LOG_A" 2>/dev/null >&2 || true
     echo "--- A id (protocols) ---" >&2
@@ -73,9 +81,14 @@ IPFS_PATH="$ROOT_B" "$KUBO" config --json Addresses.Swarm '["/ip4/127.0.0.1/tcp/
 IPFS_PATH="$ROOT_B" "$KUBO" config Addresses.API /ip4/127.0.0.1/tcp/5115 >/dev/null || fail "B api"
 IPFS_PATH="$ROOT_B" "$KUBO" config Addresses.Gateway /ip4/127.0.0.1/tcp/8195 >/dev/null || fail "B gateway"
 
-IPFS_PATH="$ROOT_R" "$CIPFS" daemon >"$LOG_R" 2>&1 & PID_R=$!
-GOLOG_LOG_LEVEL="error,autorelay=debug,autonat=debug" IPFS_PATH="$ROOT_A" "$KUBO" daemon >"$LOG_A" 2>&1 & PID_A=$!
-IPFS_PATH="$ROOT_B" "$KUBO" daemon >"$LOG_B" 2>&1 & PID_B=$!
+# Line-buffer daemon stdout where stdbuf exists (Linux CI): a crashing
+# daemon otherwise takes its buffered log with it and the failure dumps
+# come back empty (observed on the GH runner).
+STDBUF=""
+command -v stdbuf >/dev/null && STDBUF="stdbuf -oL -eL"
+$STDBUF env IPFS_PATH="$ROOT_R" "$CIPFS" daemon >"$LOG_R" 2>&1 & PID_R=$!
+GOLOG_LOG_LEVEL="error,autorelay=debug,autonat=debug" $STDBUF env IPFS_PATH="$ROOT_A" "$KUBO" daemon >"$LOG_A" 2>&1 & PID_A=$!
+$STDBUF env IPFS_PATH="$ROOT_B" "$KUBO" daemon >"$LOG_B" 2>&1 & PID_B=$!
 
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_R" 2>/dev/null && break; sleep 0.5; done
 for i in $(seq 1 90); do
