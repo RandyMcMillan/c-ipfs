@@ -1,0 +1,131 @@
+name: Helia Interoperability
+
+# Protocol interop triangle: c-ipfs <-> Helia (JS libp2p) and c-ipfs <-> kubo
+# circuit relay v2. Complements kubo-interop.yml (noise/swarm/quic/ipns) with
+# the NAT-traversal and JS-libp2p coverage:
+#
+#   helia-interop       c-ipfs dials Helia headless relay (helia/server.js):
+#                       v2-stack dial probe (noise+yamux+multistream), then a
+#                       full daemon autorelay RESERVE over circuit relay v2.
+#                       Pinned Helia/libp2p versions: helia/package.json
+#                       (tracked for compat; see helia/README.md).
+#   kubo-relay-interop  test_kubo_relay.sh (c-ipfs as relay server, kubo
+#                       reserves + dials through) and
+#                       test_cipfs_relay_client.sh (c-ipfs as reserver on a
+#                       c-ipfs relay, kubo dials through the circuit).
+
+on:
+  workflow_dispatch:
+    inputs:
+      strict_persistence:
+        description: Fail if the Helia connection drops within PERSIST_MIN_SECS after reserve
+        type: boolean
+        required: false
+        default: false
+      kubo_version:
+        description: Kubo release version for interop tests
+        type: string
+        required: false
+        default: v0.43.0
+      cache_key:
+        description: Exact shared cache key produced by the Cache Factory to wait for
+        type: string
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      strict_persistence:
+        description: Fail if the Helia connection drops within PERSIST_MIN_SECS after reserve
+        type: boolean
+        required: false
+        default: false
+      kubo_version:
+        description: Kubo release version for interop tests
+        type: string
+        required: false
+        default: v0.43.0
+      cache_key:
+        description: Exact shared cache key produced by the Cache Factory to wait for
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  helia-interop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HAS_LSQUIC: true
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/prepare-repo
+
+      - uses: ./.github/actions/install-build-deps
+
+      - uses: ./.github/actions/build-c-ipfs
+        with:
+          has-shared-cache: 'false'
+          build-tests: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: helia/package-lock.json
+
+      - name: Install Helia harness deps
+        working-directory: helia
+        run: npm ci --no-audit --no-fund
+
+      - name: Run Helia interop tests
+        env:
+          STRICT: ${{ (inputs.strict_persistence || false) && '1' || '0' }}
+        run: |
+          chmod +x test/scripts/test_helia_interop.sh
+          ./test/scripts/test_helia_interop.sh
+
+  kubo-relay-interop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HAS_LSQUIC: true
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/prepare-repo
+
+      - uses: ./.github/actions/install-build-deps
+
+      - uses: ./.github/actions/build-c-ipfs
+        with:
+          has-shared-cache: 'false'
+          build-tests: false
+
+      - name: Set up Kubo
+        id: kubo
+        uses: ./.github/actions/kubo-setup
+        with:
+          kubo-version: ${{ inputs.kubo_version || 'v0.43.0' }}
+
+      - name: Run Kubo relay interop tests
+        env:
+          KUBO_BIN: ${{ steps.kubo.outputs.kubo-bin }}
+        run: |
+          chmod +x test/scripts/test_kubo_relay.sh test/scripts/test_cipfs_relay_client.sh
+          ./test/scripts/test_kubo_relay.sh ./main/ipfs "$KUBO_BIN"
+          ./test/scripts/test_cipfs_relay_client.sh ./main/ipfs "$KUBO_BIN"
