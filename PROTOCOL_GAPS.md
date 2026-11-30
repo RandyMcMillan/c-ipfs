@@ -218,17 +218,15 @@
 - **Complexity:** Medium-High — DONE
 
 ### 24. DCUtR — Direct Connection Upgrade through Relay (hole punching)
-- **Priority: P1** (recorded 2026-11-30 so it is not lost). **Status:** `not started` — `/libp2p/dcutr` is unimplemented. This is the last piece of the NAT-traversal chain (relay v2 + AutoNAT are done — see #13): it upgrades a relayed connection to a direct peer-to-peer connection by punching through NATs, so two NAT'd peers that met over a relay stop paying the relay bandwidth cost.
-- **What Kubo / go-libp2p does** (`/libp2p/dcutr`, `p2p/protocol/holepunch`):
-  1. Over an existing **relayed** connection, the two peers run the DCUtR handshake — a `HolePunch` protobuf message with `type` (`INITIATE=0`, `CONNECT=1`, `SYNC=2`) and `observedAddr` (the sender's view of the peer's public address, learned from Identify `observedAddr`).
-  2. Initiator sends `INITIATE` (with the responder's observed addr it saw); responder replies `CONNECT` (with the initiator's observed addr) then `SYNC`; both sides then **simultaneously dial** each other's observed address (TCP/QUIC simultaneous-open) to punch the NAT.
-  3. On a successful direct dial, the connection is upgraded (the relayed connection is dropped); on failure they stay on the relay.
-- **Depends on / blocked by:**
-  - Relay v2 client + `/p2p-circuit` listener (#13 — protocol done, **daemon integration still needed**): DCUtR only runs on top of a relayed connection, so the daemon must actually be able to hold one.
-  - Identify **observedAddr** (field 4, #14 — currently unpopulated): DCUtR needs each peer's observed public address to know what to dial.
-  - Swarm simultaneous-dial + connection-upgrade path (a direct dial that replaces an existing relayed connection).
-- **Files (new + touch points):** new `c-libp2p/dcutr/` (or `v2/src/dcutr/`) message codec + state machine; `core/relay.c` / swarm to trigger DCUtR on new relayed conns; `c-libp2p/v2/src/identify/identify_v2_ipfs.c` for observedAddr (#14); the v2 dialer for simultaneous connect.
-- **Complexity:** High (new protocol + NAT-punch dialing + depends on relay daemon integration and observedAddr)
+- **Priority: P1** (recorded 2026-11-30). **Status:** `codec done; state machine + integration not started` — the `HolePunch` message codec landed in c-libp2p (`fbad6af`, `relay/dcutr.c`, golden-tested). The last piece of the NAT-traversal chain (relay v2 server+client + AutoNAT are done — see #13): it upgrades a relayed connection to a direct peer-to-peer connection by punching through NATs, so two NAT'd peers that met over a relay stop paying the relay bandwidth cost.
+- **Wire format** (`p2p/protocol/holepunch/pb/holepunch.proto`, proto2): `HolePunch { required Type type = 1; repeated bytes ObsAddrs = 2; }`, `Type { CONNECT = 100; SYNC = 300; }`, msgio varint-framed. `ObsAddrs` are the sender's own observed reachable multiaddrs (binary), learned via Identify `observedAddr`.
+- **Flow (go-libp2p `p2p/protocol/holepunch`):** over an existing **relayed** connection, the initiator opens `/libp2p/dcutr`, sends `CONNECT` with its observed addrs; the responder replies `CONNECT` (its observed addrs) then `SYNC`; the initiator sends `SYNC`; both sides then **simultaneously dial** each other's observed addrs (TCP/QUIC simultaneous-open) to punch the NAT; on success the direct connection replaces the relayed one, else they stay on the relay.
+- **Still to build:**
+  - DCUtR state machine (initiator + responder) + the `/libp2p/dcutr` stream handler, triggered when a relayed connection is established.
+  - Identify **observedAddr** (field 4, #14 — still unpopulated): each peer must learn+advertise its observed public address so the other knows what to dial.
+  - Swarm simultaneous-dial + connection-upgrade path (a direct dial that replaces the relayed connection).
+- **Files:** codec `c-libp2p/relay/dcutr.c` (done); state machine `core/dcutr.c` (new) + `/libp2p/dcutr` handler registration; `core/relay.c`/swarm trigger; `c-libp2p/v2/src/identify/identify_v2_ipfs.c` for observedAddr (#14); the v2 dialer for simultaneous connect.
+- **Complexity:** High (state machine + NAT-punch dialing; codec done)
 
 ---
 
