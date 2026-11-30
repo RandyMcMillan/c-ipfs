@@ -1,5 +1,12 @@
 # Major Protocol Gaps — c-ipfs vs Kubo v0.43.0
 
+> **This is the single source of truth for protocol gaps and the implementation
+> plan.** Older planning/status docs (`GAPS.md`, `NEXT_PLAN.md`, `TODO*.md`,
+> `RESUME_PLAN.md`, `PROGRESS_UPDATE.md`, `PROTOCOL_COMPLIANCE_REPORT.md`,
+> `PROTOCOL_GAP_REPORT_P0_1_to_P0_4.md`, `IPFS.md`) were consolidated here and
+> moved to [`docs/archive/`](docs/archive/) on 2026-11-30 — do not update them.
+> Structured status also lives in `ipfs-compatibility-matrix.json`.
+
 **Compiled:** 2026-09-04  
 **Revised:** 2026-11-30 (circuit relay v2 protocol COMPLETE + verified end-to-end in both roles — server: kubo reserves/dials-through/pings on c-ipfs relay (`test/scripts/test_kubo_relay.sh`); client: c-ipfs 3-node reserve+CONNECT+echo. AutoNAT dial-back server + Identify advertisement of relay/autonat landed. Relay codec API aligned (bare=body / `*_frame`=framed). c-multiaddr gained modern protocol parsing — but see #23: its binary encoding is NOT varint-compliant for codes ≥128. **Top remaining implementation gaps recorded this pass: #22 crypto key-type coverage and P1 #8 DHT iterative-lookup client.**)
 **Prior:** 2026-11-27 (v0.1.27: relay v2 codecs+hop RESERVE handler; two new P0 c-libp2p blockers found — v2 yamux server stream_open, v2 noise buffered-plaintext desync; QUIC interop landed v0.1.25)
