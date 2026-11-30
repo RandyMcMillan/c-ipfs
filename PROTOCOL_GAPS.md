@@ -218,15 +218,15 @@
 - **Complexity:** Medium-High — DONE
 
 ### 24. DCUtR — Direct Connection Upgrade through Relay (hole punching)
-- **Priority: P1** (recorded 2026-11-30). **Status:** `codec done; state machine + integration not started` — the `HolePunch` message codec landed in c-libp2p (`fbad6af`, `relay/dcutr.c`, golden-tested). The last piece of the NAT-traversal chain (relay v2 server+client + AutoNAT are done — see #13): it upgrades a relayed connection to a direct peer-to-peer connection by punching through NATs, so two NAT'd peers that met over a relay stop paying the relay bandwidth cost.
+- **Priority: P1** (recorded 2026-11-30). **Status:** `codec + state machine done (handshake verified); auto-trigger + connection upgrade remaining` — the `HolePunch` codec (`c-libp2p/relay/dcutr.c`) and the daemon-side state machine (`core/dcutr.c`: `/libp2p/dcutr` responder + initiator + simultaneous direct dial) are implemented and the handshake is verified end-to-end against a go-libp2p holepunch client (CONNECT → c-ipfs CONNECT+SYNC → SYNC, then c-ipfs dials the peer's observed addr). `/libp2p/dcutr` is advertised in Identify. This is the last piece of the NAT-traversal chain (relay v2 server+client, AutoNAT, and Identify observedAddr #14 are all done — see #13).
 - **Wire format** (`p2p/protocol/holepunch/pb/holepunch.proto`, proto2): `HolePunch { required Type type = 1; repeated bytes ObsAddrs = 2; }`, `Type { CONNECT = 100; SYNC = 300; }`, msgio varint-framed. `ObsAddrs` are the sender's own observed reachable multiaddrs (binary), learned via Identify `observedAddr`.
 - **Flow (go-libp2p `p2p/protocol/holepunch`):** over an existing **relayed** connection, the initiator opens `/libp2p/dcutr`, sends `CONNECT` with its observed addrs; the responder replies `CONNECT` (its observed addrs) then `SYNC`; the initiator sends `SYNC`; both sides then **simultaneously dial** each other's observed addrs (TCP/QUIC simultaneous-open) to punch the NAT; on success the direct connection replaces the relayed one, else they stay on the relay.
 - **Still to build:**
-  - DCUtR state machine (initiator + responder) + the `/libp2p/dcutr` stream handler, triggered when a relayed connection is established.
-  - Identify **observedAddr** (field 4, #14 — still unpopulated): each peer must learn+advertise its observed public address so the other knows what to dial.
-  - Swarm simultaneous-dial + connection-upgrade path (a direct dial that replaces the relayed connection).
-- **Files:** codec `c-libp2p/relay/dcutr.c` (done); state machine `core/dcutr.c` (new) + `/libp2p/dcutr` handler registration; `core/relay.c`/swarm trigger; `c-libp2p/v2/src/identify/identify_v2_ipfs.c` for observedAddr (#14); the v2 dialer for simultaneous connect.
-- **Complexity:** High (state machine + NAT-punch dialing; codec done)
+  - Auto-trigger: run DCUtR automatically when a relayed connection is established (today `ipfs_dcutr_initiate` is available but nothing calls it on new relayed conns).
+  - Connection upgrade: once the direct dial succeeds, replace/drop the relayed connection in the swarm (needs connection-lifecycle tracking — relayed vs direct).
+  - Use the peer's real NAT-observed addr (from Identify `observedAddr` #14) rather than the configured listen addrs when behind NAT.
+- **Files:** codec `c-libp2p/relay/dcutr.c`; state machine `core/dcutr.c` + handler registration in `core/ipfs_node.c`; trigger in `core/relay.c`/swarm; upgrade in the swarm; observedAddr already in `c-libp2p/v2/src/identify/identify_v2_ipfs.c` (#14).
+- **Complexity:** codec+handshake DONE; auto-trigger + connection upgrade High
 
 ---
 
