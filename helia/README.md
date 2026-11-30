@@ -83,9 +83,22 @@ interoperating with it.
 | `@libp2p/tcp` | 11.0.32 | TCP transport |
 | `@libp2p/websockets` | 10.1.25 | WS transport (browser page path) |
 | `@libp2p/bootstrap` | 12.0.36 | public bootstrap (disabled under `NO_BOOTSTRAP=1`) |
+| `nostr-tools` | 2.26.1 | NIP-01 event sign/verify vs c-libnostr (`nostr-interop.js`, `test/scripts/test_nostr_interop.sh`) |
 | `helia` / `@helia/unixfs` | 7.1.16 / 8.0.9 | content layer (browser page) |
 
 Node >= 22 required (`engines`).
+
+## Nostr interop (nostr-tools)
+
+`nostr-interop.js` is a NIP-01 sign/verify CLI used by
+`test/scripts/test_nostr_interop.sh` to round-trip events between JS
+(nostr-tools) and C (c-libnostr via `test/test_nostr_interop_probe`): C signs
+→ JS verifies, JS signs → C verifies, both must derive identical event ids,
+and both must reject tampered content. No network or daemons needed:
+
+```bash
+./test/scripts/test_nostr_interop.sh
+```
 
 ## Status / known issue
 

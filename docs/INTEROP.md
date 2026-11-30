@@ -78,5 +78,21 @@ delete the entry.
 | c-ipfs as relay server ← kubo reserver/dialer | `test/scripts/test_kubo_relay.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs as reserver → c-ipfs relay, kubo dials through | `test/scripts/test_cipfs_relay_client.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs ↔ kubo: noise / swarm connect / QUIC / ipns-pubsub | `test/scripts/test_kubo_*.sh` | `kubo-interop.yml` |
+| c-libnostr ↔ nostr-tools (JS): NIP-01 sign/verify round-trip | `test/scripts/test_nostr_interop.sh` | `helia-interop.yml` |
 
 Local entry points: `make test-helia`, `make helia-serve`, `make helia`.
+
+## Port allocations (local runs)
+
+Other IPFS dev may be running on this machine (IPFS Desktop holds
+4001/4002/5001/8080). The interop scripts claim these ranges — keep new
+scripts inside them and out of everyone else's way:
+
+| range | used by |
+|---|---|
+| 4111–4222 | `test_kubo_interop.sh`, `test_kubo_swarm_connect.sh`, `test_kubo_noise_handshake.sh`, `test_kubo_quic_dial.sh`, `test_kubo_ipns_pubsub.sh` (5113/5115/8193/8195 for APIs/gateways) |
+| 4405–4407, 5511–5512, 5119, 8391–8399 | `test_kubo_relay.sh`, `test_cipfs_relay_client.sh` |
+| 4501–4502, 8080 | helia harness defaults (`make helia-serve`) — 4501/4502 moved off IPFS Desktop's 4001/4002 |
+| 4611–4616 | `test_helia_interop.sh` (isolated; never collides with a running harness) |
+
+`test_nostr_interop.sh` uses no ports (pure crypto round-trip).

@@ -96,6 +96,11 @@ jobs:
           chmod +x test/scripts/test_helia_interop.sh
           ./test/scripts/test_helia_interop.sh
 
+      - name: Run nostr interop tests (c-libnostr <-> nostr-tools)
+        run: |
+          chmod +x test/scripts/test_nostr_interop.sh
+          ./test/scripts/test_nostr_interop.sh
+
   kubo-relay-interop:
     runs-on: ubuntu-latest
     timeout-minutes: 20
