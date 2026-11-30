@@ -219,7 +219,7 @@ nat-test:
 	./scripts/nat-test.sh $(ROLE) $(or $(RELAY_ADDR),$(CIRCUIT_ADDR))
 
 # ---------------------------------------------------------------------------
-# Help
+# Help  (act targets live in ACT.mk: make act-help)
 # ---------------------------------------------------------------------------
 help:
 	@echo "c-ipfs build commands"
@@ -228,12 +228,14 @@ help:
 	@echo "  make clean              Remove all build artifacts"
 	@echo "  make rebuild            clean + all"
 	@echo "  make selfhost           Build then run self-host script"
-	@echo "  make act-build          Run the CI build job locally"
-	@echo "  make act-kubo-interop   Run the Kubo interop job locally"
-	@echo "  make act-list           List workflows and jobs"
-	@echo "  make act-watch          Watch repo changes and rerun the workflow"
-	@echo "  make act-shell          Open a shell in the act runner image"
-	@echo "  make act-job            Run any workflow job with ACT_JOB=<job>"
+	@echo "  make act-build              Run the CI build job locally (see ACT.mk / make act-help)"
+	@echo "  make act-kubo-interop       Run the Kubo interop job locally"
+	@echo "  make act-helia              Run the whole Helia Interoperability workflow locally"
+	@echo "  make act-helia-interop      Just the helia-interop job"
+	@echo "  make act-kubo-relay-interop Just the kubo-relay-interop job"
+	@echo "  make act-nat-triangle       Just the nat-triangle job"
+	@echo "  make act-job ACT_JOB=<job> ACT_WORKFLOW=<file>   Any job (default ci-act.yml)"
+	@echo "  make act-list               List workflows and jobs"
 	@echo ""
 	@echo "Submodule targets:"
 	@echo "  make c-libp2p           Build c-libp2p submodule"
@@ -257,30 +259,15 @@ help:
 	@echo "Two-machine NAT test (docs/TESTING_REAL_NAT.md):"
 	@echo "  make nat-test           Show role usage (relay / client / dial)"
 	@echo ""
-	@echo "Act flags:"
-	@echo "  ACT_REUSE=true          Keep containers after successful runs"
-	@echo "  ACT_BIND=true           Bind mount the workspace for reused artifacts"
-	@echo "  ACT_REBUILD=true        Rebuild local action images"
-	@echo "  ACT_QUIET=true          Silence step output"
-	@echo "  ACT_PRIVILEGED=true     Run containers in privileged mode"
-	@echo "  ACT_LIST=true           List workflows and jobs"
-	@echo "  ACT_WATCH=true          Watch files and rerun workflows"
-	@echo "  ACT_DRYRUN=true         Validate workflows without creating containers"
-	@echo "  ACT_CLANG_BUILD=true    Also run the optional clang build"
-	@echo "  ACT_SHELL=bash          Shell to launch inside the runner image"
-	@echo ""
 	@echo "Examples:"
-	@echo "  make act-build"
-	@echo "  make act-build ACT_REUSE=true ACT_BIND=true"
-	@echo "  make act-watch ACT_REUSE=true ACT_BIND=true"
-	@echo "  make act-shell"
-	@echo "  make act-kubo-interop ACT_PRIVILEGED=true"
-	@echo "  make act-job ACT_JOB=build ACT_CLANG_BUILD=true"
+	@echo "  make act-nat-triangle"
+	@echo "  make act-helia ACT_EXTRA_FLAGS=--rm"
 	@echo ""
 	@echo "Clean targets:"
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost prepare help test test-build test-run build-test-module clean-build-test-module
 .PHONY: helia helia-serve test-helia nat-test
+.PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))

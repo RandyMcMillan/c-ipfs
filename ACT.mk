@@ -1,6 +1,7 @@
 ACT ?= act
 ACT_CI_WORKFLOW ?= .github/workflows/ci-act.yml
 ACT_KUBO_WORKFLOW ?= .github/workflows/kubo-interop.yml
+ACT_HELIA_WORKFLOW ?= .github/workflows/helia-interop.yml
 ACT_WORKFLOW ?= $(ACT_CI_WORKFLOW)
 ACT_SUBMODULE_TARGET ?= act-build
 ACT_IMAGE ?= ghcr.io/catthehacker/ubuntu:act-latest
@@ -61,7 +62,7 @@ ACT_OPTIONAL_FLAGS += --env CLANG_BUILD=true
 endif
 ACT_RUN_FLAGS := $(ACT_BASE_FLAGS) $(ACT_WORKFLOW_FLAGS) $(ACT_OPTIONAL_FLAGS) $(ACT_EXTRA_FLAGS)
 
-.PHONY: act-help act-build act-kubo-interop act-job act-list act-watch act-shell act-build-ubuntu act-build-macos act-kubo
+.PHONY: act-help act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list act-watch act-shell act-build-ubuntu act-build-macos act-kubo
 
 ifeq ($(firstword $(MAKEFILE_LIST)),$(lastword $(MAKEFILE_LIST)))
 act-help:
@@ -69,6 +70,8 @@ act-help:
 	@printf '%s\n' ""
 	@printf '%s\n' "  make -f ACT.mk act-build         Run the CI build job locally"
 	@printf '%s\n' "  make -f ACT.mk act-kubo-interop  Run the Kubo interop job locally"
+	@printf '%s\n' "  make -f ACT.mk act-helia         Run the whole Helia Interoperability workflow"
+	@printf '%s\n' "  make -f ACT.mk act-helia-interop / act-kubo-relay-interop / act-nat-triangle"
 	@printf '%s\n' "  make -f ACT.mk act-list          List workflows and jobs"
 	@printf '%s\n' "  make -f ACT.mk act-watch         Watch repo changes and rerun the workflow"
 	@printf '%s\n' "  make -f ACT.mk act-shell         Open a shell in the act runner image"
@@ -92,6 +95,20 @@ act-kubo-interop:
 	$(ACT) $(ACT_BASE_FLAGS) -W $(ACT_KUBO_WORKFLOW) $(ACT_OPTIONAL_FLAGS) $(ACT_EXTRA_FLAGS) -j kubo-interop
 
 act-kubo: act-kubo-interop
+
+# helia-interop.yml triggers on workflow_dispatch only — pass the event
+# explicitly so act schedules its jobs.
+act-helia:
+	$(ACT) workflow_dispatch $(ACT_BASE_FLAGS) -W $(ACT_HELIA_WORKFLOW) $(ACT_OPTIONAL_FLAGS) $(ACT_EXTRA_FLAGS)
+
+act-helia-interop:
+	$(ACT) workflow_dispatch $(ACT_BASE_FLAGS) -W $(ACT_HELIA_WORKFLOW) $(ACT_OPTIONAL_FLAGS) $(ACT_EXTRA_FLAGS) -j helia-interop
+
+act-kubo-relay-interop:
+	$(ACT) workflow_dispatch $(ACT_BASE_FLAGS) -W $(ACT_HELIA_WORKFLOW) $(ACT_OPTIONAL_FLAGS) $(ACT_EXTRA_FLAGS) -j kubo-relay-interop
+
+act-nat-triangle:
+	$(ACT) workflow_dispatch $(ACT_BASE_FLAGS) -W $(ACT_HELIA_WORKFLOW) $(ACT_OPTIONAL_FLAGS) $(ACT_EXTRA_FLAGS) -j nat-triangle
 
 act-job:
 	$(ACT) $(ACT_RUN_FLAGS) -j $(ACT_JOB)
