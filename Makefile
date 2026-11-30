@@ -198,6 +198,18 @@ test-run:
 test: test-build test-run
 
 # ---------------------------------------------------------------------------
+# Helia (JS libp2p) interop harness — see helia/README.md and docs/INTEROP.md
+# ---------------------------------------------------------------------------
+helia:
+	cd helia && npm ci --no-audit --no-fund
+
+helia-serve: helia
+	cd helia && $(if $(BOOTSTRAP),,NO_BOOTSTRAP=1) node server.js
+
+test-helia: all
+	./test/scripts/test_helia_interop.sh
+
+# ---------------------------------------------------------------------------
 # Help
 # ---------------------------------------------------------------------------
 help:
@@ -228,6 +240,11 @@ help:
 	@echo "  make test-run           Run tests without rebuilding"
 	@echo "  make test TESTS='t1'    Build and run specific test(s)"
 	@echo ""
+	@echo "Helia (JS libp2p) interop:"
+	@echo "  make helia              Install the vendored Helia harness deps (npm ci)"
+	@echo "  make helia-serve        Run the headless Helia relay (BOOTSTRAP=1 for public net)"
+	@echo "  make test-helia         Run the c-ipfs <-> Helia interop tests"
+	@echo ""
 	@echo "Act flags:"
 	@echo "  ACT_REUSE=true          Keep containers after successful runs"
 	@echo "  ACT_BIND=true           Bind mount the workspace for reused artifacts"
@@ -252,5 +269,6 @@ help:
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost prepare help test test-build test-run build-test-module clean-build-test-module
+.PHONY: helia helia-serve test-helia
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))
