@@ -214,6 +214,19 @@
 - **Files:** `c-multiaddr/protoutils.c`, `c-multiaddr/protocols.c`, `c-multiaddr/test_multiaddr.h`
 - **Complexity:** Medium-High — DONE
 
+### 24. DCUtR — Direct Connection Upgrade through Relay (hole punching)
+- **Priority: P1** (recorded 2026-11-30 so it is not lost). **Status:** `not started` — `/libp2p/dcutr` is unimplemented. This is the last piece of the NAT-traversal chain (relay v2 + AutoNAT are done — see #13): it upgrades a relayed connection to a direct peer-to-peer connection by punching through NATs, so two NAT'd peers that met over a relay stop paying the relay bandwidth cost.
+- **What Kubo / go-libp2p does** (`/libp2p/dcutr`, `p2p/protocol/holepunch`):
+  1. Over an existing **relayed** connection, the two peers run the DCUtR handshake — a `HolePunch` protobuf message with `type` (`INITIATE=0`, `CONNECT=1`, `SYNC=2`) and `observedAddr` (the sender's view of the peer's public address, learned from Identify `observedAddr`).
+  2. Initiator sends `INITIATE` (with the responder's observed addr it saw); responder replies `CONNECT` (with the initiator's observed addr) then `SYNC`; both sides then **simultaneously dial** each other's observed address (TCP/QUIC simultaneous-open) to punch the NAT.
+  3. On a successful direct dial, the connection is upgraded (the relayed connection is dropped); on failure they stay on the relay.
+- **Depends on / blocked by:**
+  - Relay v2 client + `/p2p-circuit` listener (#13 — protocol done, **daemon integration still needed**): DCUtR only runs on top of a relayed connection, so the daemon must actually be able to hold one.
+  - Identify **observedAddr** (field 4, #14 — currently unpopulated): DCUtR needs each peer's observed public address to know what to dial.
+  - Swarm simultaneous-dial + connection-upgrade path (a direct dial that replaces an existing relayed connection).
+- **Files (new + touch points):** new `c-libp2p/dcutr/` (or `v2/src/dcutr/`) message codec + state machine; `core/relay.c` / swarm to trigger DCUtR on new relayed conns; `c-libp2p/v2/src/identify/identify_v2_ipfs.c` for observedAddr (#14); the v2 dialer for simultaneous connect.
+- **Complexity:** High (new protocol + NAT-punch dialing + depends on relay daemon integration and observedAddr)
+
 ---
 
 ## c-libp2p Workstream Detail
@@ -368,10 +381,11 @@ see #13)**. Remaining order:
 3. **Multiaddr binary spec-compliance (P1 #23)** — varint the code field
    (encode+decode) + fix length prefixes, then correct codes (udp→273,
    p2p→421) and add webtransport. Foundational for modern-addr binary interop.
-4. **Relay daemon integration + DCUtR (P1 #13)** — relay *protocol* is done;
-   remaining is daemon autorelay (auto-reserve on private verdict, maintain
+4. **Relay daemon integration (P1 #13) + DCUtR (P1 #24)** — relay *protocol* is
+   done; remaining is daemon autorelay (auto-reserve on private verdict, maintain
    reservations, advertise circuit addrs), the `/p2p-circuit` listener (hand
-   relayed inbound to the swarm instead of the echo loopback), and `/libp2p/dcutr`.
+   relayed inbound to the swarm instead of the echo loopback), and then
+   `/libp2p/dcutr` hole punching (see #24 — depends on the listener + observedAddr #14).
 5. **c-libp2p workstream #1 — v1 yamux FIN semantics** (P0): FIN must half-close
    the stream, not kill the connection read pump. Highest-leverage remaining
    c-libp2p item for Kubo session longevity.
