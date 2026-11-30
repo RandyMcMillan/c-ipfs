@@ -75,6 +75,10 @@ relay)
 client)
     RELAY_ADDR="${2:-}"
     [ -n "$RELAY_ADDR" ] || die "usage: $0 client <RELAY_ADDR>   (printed by the relay role)"
+    case "$RELAY_ADDR" in
+        */ws/*|*/ws)
+            die "that is the WebSocket addr (for the browser page) — use the plain TCP one: same peer id, port $RELAY_PORT, no /ws (e.g. /ip4/<ip>/tcp/$RELAY_PORT/p2p/<ID>)";;
+    esac
     need_built
     REPO=/tmp/nat-test-client
     rm -rf "$REPO"
@@ -101,6 +105,10 @@ EOF
 dial)
     CIRCUIT_ADDR="${2:-}"
     [ -n "$CIRCUIT_ADDR" ] || die "usage: $0 dial <CIRCUIT_ADDR>   (printed by the client role)"
+    case "$CIRCUIT_ADDR" in
+        */ws/*|*/ws)
+            die "that circuit addr goes over the WebSocket listener — rebuild it from the client's TCP relay addr (no /ws)";;
+    esac
     TARGET_ID="${CIRCUIT_ADDR##*/p2p/}"
     # c-ipfs cannot yet DIAL through a circuit (no hop CONNECT client — see
     # PROTOCOL_GAPS #13); the dialer must be kubo. Note: on a LAN kubo will
