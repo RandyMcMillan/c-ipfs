@@ -136,7 +136,8 @@
   - **Server role** (`test/scripts/test_kubo_relay.sh`): kubo A gets an AutoNAT-private verdict via c-ipfs's dial-back, reserves on the c-ipfs relay, kubo B dials A through `/p2p-circuit` and pings.
   - **Client role** (`test/scripts/test_cipfs_relay_client.sh`, 3/3): c-ipfs A autorelays on relay R at daemon startup (`IPFS_RELAY_STATIC`, `ipfs_relay_autorelay_start` → `ipfs_relay_client_reserve` over the cached persistent session), and kubo B dials A *through R's circuit* and pings — the relayed inbound connection is handled by A's `/p2p-circuit` listener (the stop handler hands it to `ipfs_v2_handle_inbound_stream`, a real swarm connection).
   - AutoNAT v1 dial-back server + Identify advertisement of hop/stop/autonat landed; relay codec aligned (bare=body / `*_frame`); the relay CONNECT peer-id (raw multihash → base58) and the c-ipfs↔c-ipfs dial deadlock (accept loop before Identify push) are fixed.
-- **Still missing:** autorelay reads `Swarm.RelayClient.StaticRelays` from config (done) and/or the `IPFS_RELAY_STATIC` env var, but does not yet auto-refresh reservations or advertise the circuit addr in Identify; `/libp2p/dcutr` (hole punching) state machine is done and the handshake is verified (see #24), but the automatic trigger + connection upgrade are not wired.
+  - **JS libp2p (Helia) client role** (`test/scripts/test_helia_interop.sh`, CI `helia-interop.yml`): c-ipfs autorelays on a Helia circuit-relay-v2 server — RESERVE succeeds and Helia records the reservation. This required the yamux SYN-ACK deadline shim (JS-yamux never ACKs a new stream — see `docs/INTEROP.md` shim #1). Remaining gap: Helia closes the connection ~13 s after the reserve (`docs/INTEROP.md` known gaps; Test 3 tracks it, `STRICT=1` gates).
+- **Still missing:** autorelay reads `Swarm.RelayClient.StaticRelays` from config (done) and/or the `IPFS_RELAY_STATIC` env var, but does not yet auto-refresh reservations or advertise the circuit addr in Identify; `/libp2p/dcutr` auto-trigger is wired (see #24), but the connection upgrade + real-NAT verification are not done.
 - **Files:** `core/relay.c`, `core/daemon.c`, `core/autonat.c`, `transport/swarm_dialer_v2_bridge.c`, `test/scripts/test_kubo_relay.sh`, `test/scripts/test_cipfs_relay_client.sh`, `c-libp2p/relay/`, `c-libp2p/autonat/`, new dcutr module
 - **Complexity:** Relay server+client done; DCUtR High
 
@@ -218,12 +219,12 @@
 - **Complexity:** Medium-High — DONE
 
 ### 24. DCUtR — Direct Connection Upgrade through Relay (hole punching)
-- **Priority: P1** (recorded 2026-11-30). **Status:** `codec + state machine done (handshake verified); auto-trigger + connection upgrade remaining` — the `HolePunch` codec (`c-libp2p/relay/dcutr.c`) and the daemon-side state machine (`core/dcutr.c`: `/libp2p/dcutr` responder + initiator + simultaneous direct dial) are implemented and the handshake is verified end-to-end against a go-libp2p holepunch client (CONNECT → c-ipfs CONNECT+SYNC → SYNC, then c-ipfs dials the peer's observed addr). `/libp2p/dcutr` is advertised in Identify. This is the last piece of the NAT-traversal chain (relay v2 server+client, AutoNAT, and Identify observedAddr #14 are all done — see #13).
+- **Priority: P1** (recorded 2026-11-30). **Status:** `codec + state machine + auto-trigger done (handshake verified); connection upgrade + real-NAT verification remaining` — the `HolePunch` codec (`c-libp2p/relay/dcutr.c`) and the daemon-side state machine (`core/dcutr.c`: `/libp2p/dcutr` responder + initiator + simultaneous direct dial) are implemented and the handshake is verified end-to-end against a go-libp2p holepunch client (CONNECT → c-ipfs CONNECT+SYNC → SYNC, then c-ipfs dials the peer's observed addr). The auto-trigger is wired (c-ipfs `4477666`): new relayed connections kick off `ipfs_dcutr_initiate` automatically and non-disruptively (e2e green). `/libp2p/dcutr` is advertised in Identify. This is the last piece of the NAT-traversal chain (relay v2 server+client, AutoNAT, and Identify observedAddr #14 are all done — see #13).
 - **Wire format** (`p2p/protocol/holepunch/pb/holepunch.proto`, proto2): `HolePunch { required Type type = 1; repeated bytes ObsAddrs = 2; }`, `Type { CONNECT = 100; SYNC = 300; }`, msgio varint-framed. `ObsAddrs` are the sender's own observed reachable multiaddrs (binary), learned via Identify `observedAddr`.
 - **Flow (go-libp2p `p2p/protocol/holepunch`):** over an existing **relayed** connection, the initiator opens `/libp2p/dcutr`, sends `CONNECT` with its observed addrs; the responder replies `CONNECT` (its observed addrs) then `SYNC`; the initiator sends `SYNC`; both sides then **simultaneously dial** each other's observed addrs (TCP/QUIC simultaneous-open) to punch the NAT; on success the direct connection replaces the relayed one, else they stay on the relay.
 - **Still to build:**
-  - Auto-trigger: run DCUtR automatically when a relayed connection is established (today `ipfs_dcutr_initiate` is available but nothing calls it on new relayed conns).
   - Connection upgrade: once the direct dial succeeds, replace/drop the relayed connection in the swarm (needs connection-lifecycle tracking — relayed vs direct).
+  - Real-NAT verification: the auto-trigger/upgrade path is only exercised on localhost so far; verify against peers behind real NATs before calling DCUtR done.
   - Use the peer's real NAT-observed addr (from Identify `observedAddr` #14) rather than the configured listen addrs when behind NAT.
 - **Files:** codec `c-libp2p/relay/dcutr.c`; state machine `core/dcutr.c` + handler registration in `core/ipfs_node.c`; trigger in `core/relay.c`/swarm; upgrade in the swarm; observedAddr already in `c-libp2p/v2/src/identify/identify_v2_ipfs.c` (#14).
 - **Complexity:** codec+handshake DONE; auto-trigger + connection upgrade High
@@ -355,7 +356,7 @@ are marked with their submodule SHA for archaeology.
 | Noise XX | Done | Inbound + outbound handshake completes against Kubo; `swarm connect` exits 0 |
 | Inbound kad/bitswap dispatch | Done | v2 dispatch adapter serves kad/bitswap/ping on TCP and QUIC (v0.1.22/v0.1.25) |
 | Gossipsub | Scaffold — wire-broken | GRAFT/PRUNE field numbers off, wrong version string, no handler (P2 #17) |
-| NAT traversal (relay/AutoNAT/DCUtR) | Scaffold | Config flags + AutoNAT encoders only; head of the blocking order (P1 #13) |
+| NAT traversal (relay/AutoNAT/DCUtR) | Mostly done | Relay v2 server+client verified vs kubo and Helia; AutoNAT dial-back done; DCUtR handshake+auto-trigger done — connection upgrade, reservation refresh, real-NAT verification remain (P1 #13/#24, `docs/INTEROP.md`) |
 
 ---
 

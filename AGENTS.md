@@ -27,10 +27,27 @@ cd test && make clean all     # full rebuild after source/header changes
 
 The test binary is `test/test_ipfs`. Test registration is manual in `test/testit.c` via `add_test(name, func, part_of_suite)`.
 
+Interop tests (cross-implementation, also run by CI — see `docs/INTEROP.md` for the full matrix and the interop-shim register):
+
+```bash
+make test-helia
+```
+
+```bash
+make helia-serve
+```
+
+```bash
+STRICT=1 ./test/scripts/test_helia_interop.sh
+```
+
+`make test-helia` runs the c-ipfs ↔ Helia (JS libp2p) dial probe + relay RESERVE checks; `make helia-serve` runs the headless Helia node (`helia/`, NO_BOOTSTRAP=1); `STRICT=1` hard-gates connection persistence.
+
 Notes:
 - QUIC/BoringSSL linkage is optional: tests use `HAS_LSQUIC=true`; otherwise OpenSSL.
 - Some tests are intentionally disabled for timing/CI crashes; do not casually re-enable them without fixing the underlying issue.
 - Multi-node tests are timing-sensitive and may hang on slow machines.
+- Any deliberate accommodation for another implementation (kubo, JS libp2p) is an **interop shim** — register it in `docs/INTEROP.md` in the same commit.
 
 ## Runtime / CLI
 

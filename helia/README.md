@@ -9,10 +9,24 @@ client, DCUtR, and basic connection/identify against JS.
 
 ## Run the headless node
 
+From the repo root (installs deps, disables public bootstrap):
+
+```bash
+make helia-serve
+```
+
+To re-enable public bootstrap for that run:
+
+```bash
+make helia-serve BOOTSTRAP=1
+```
+
+Or directly:
+
 ```bash
 cd helia
 npm install
-node server.js
+NO_BOOTSTRAP=1 node server.js
 ```
 
 It prints its peer id and listen addrs. Defaults were moved off 4001/4002 (IPFS
@@ -21,6 +35,16 @@ Desktop uses those) to **4501 (TCP)** and **4502 (WS)**; override with
 on `PORT` (default 8080).
 
 ## Test c-ipfs against it
+
+The automated path (what CI runs) is one command from the repo root:
+
+```bash
+make test-helia
+```
+
+It starts this node isolated (NO_BOOTSTRAP=1, ports 4611-4613), runs the
+v2-stack dial probe, verifies the autorelay RESERVE, and measures connection
+persistence. Manual equivalents:
 
 Basic C↔JS interop (noise/yamux/identify):
 
@@ -37,13 +61,42 @@ config, then start the daemon and watch for `autorelay: RESERVED`:
   "StaticRelays": ["/ip4/127.0.0.1/tcp/4501/p2p/<HELIA_PEER_ID>"] } }
 ```
 
+## Pinned versions (tracked for ongoing compat)
+
+All dependencies are exact-pinned in `package.json` (+ committed
+`package-lock.json`); CI installs with `npm ci`. When bumping a package,
+re-run `make test-helia` — each row maps to a c-ipfs code path that must keep
+interoperating with it.
+
+| package | pinned | exercises in c-ipfs |
+|---|---|---|
+| `libp2p` | 3.5.1 | overall JS libp2p stack behavior |
+| `@libp2p/noise` | 17.0.7 | `/noise` XX handshake (`c-libp2p/v2/src/conn/noise.c`) |
+| `@libp2p/yamux` | 8.0.7 | `/yamux/1.0.0` — **sends no SYN-ACK** (see shim #1 in `docs/INTEROP.md`) |
+| `@libp2p/identify` | 4.1.18 | `/ipfs/id/1.0.0` + push, observedAddr |
+| `@libp2p/ping` | 3.1.17 | `/ipfs/ping/1.0.0` |
+| `@libp2p/circuit-relay-v2` | 4.2.17 | hop/stop server vs our relay client + `/p2p-circuit` listener |
+| `@libp2p/dcutr` | 3.0.32 | `/libp2p/dcutr` hole punching |
+| `@libp2p/autonat` | 3.0.32 | AutoNAT v1 dial-back |
+| `@libp2p/kad-dht` | 16.4.9 | `/ipfs/kad/1.0.0` |
+| `@libp2p/gossipsub` | 15.0.23 | gossipsub (c-ipfs side is scaffold — P2 #17) |
+| `@libp2p/tcp` | 11.0.32 | TCP transport |
+| `@libp2p/websockets` | 10.1.25 | WS transport (browser page path) |
+| `@libp2p/bootstrap` | 12.0.36 | public bootstrap (disabled under `NO_BOOTSTRAP=1`) |
+| `helia` / `@helia/unixfs` | 7.1.16 / 8.0.9 | content layer (browser page) |
+
+Node >= 22 required (`engines`).
+
 ## Status / known issue
 
 - Basic connect + identify between c-ipfs and this node is verified.
-- The relay reservation does not complete yet: this node closes the connection
-  ~13s after connect (connection-manager prune / idle timeout on a busy public
-  node), which drops the in-progress reserve. Investigating c-ipfs keepalive vs
-  the peer's connection manager is the next step.
+- The relay reservation **completes** (`autorelay: RESERVED`, `/api/relay`
+  shows `reservations: 1`) — this needed the yamux SYN-ACK deadline shim
+  (JS-yamux never ACKs a new stream; see `docs/INTEROP.md` shim #1).
+- Remaining gap: this node still closes the connection ~13 s after the
+  reserve (connection-manager prune / keepalive — hypotheses in
+  `docs/INTEROP.md`). `test/scripts/test_helia_interop.sh` tracks it
+  (`STRICT=1` makes it a hard gate).
 - `app.js` / `index.html` are the in-browser Helia node (the gh-pages app); it
   can only reach c-ipfs over WebSocket, which c-ipfs has (`ws_listen`) but has
   not yet wired into the daemon.
