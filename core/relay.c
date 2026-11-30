@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "libp2p/net/protocol.h"
 #include "libp2p/net/connectionstream.h"
@@ -15,9 +16,12 @@
 #include "libp2p/utils/logger.h"
 #include "libp2p/conn/multistream.h"
 #include "libp2p/conn/yamux.h"
+#include "multiaddr/multiaddr.h"
+#include "multiaddr/base58.h"
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/v2_dispatch.h"
 #include "ipfs/core/v2_listen.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
 
 /* v2 logger lives in c-libp2p/v2 under the same relative header name; the
  * include path collides with v1, so declare it directly. */
@@ -289,9 +293,25 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
         ipfs_relay_write_body(stream, buf, n);
         return;
     }
+    /* msg->peer.id is the raw multihash of the target; the reservation store
+     * and the session registry are keyed by the base58 peer-id string, so
+     * encode it before looking anything up. */
     char target_id[96];
-    memcpy(target_id, msg->peer.id, msg->peer.id_len);
-    target_id[msg->peer.id_len] = 0;
+    {
+        unsigned char b58_buf[96];
+        unsigned char *b58_ptr = b58_buf;
+        size_t b58_len = sizeof(b58_buf);
+        if (msg->peer.id_len > 0 &&
+            multiaddr_encoding_base58_encode(msg->peer.id, msg->peer.id_len, &b58_ptr, &b58_len) &&
+            b58_len < sizeof(target_id)) {
+            memcpy(target_id, b58_buf, b58_len);
+            target_id[b58_len] = 0;
+        } else {
+            size_t n = msg->peer.id_len < sizeof(target_id) - 1 ? msg->peer.id_len : sizeof(target_id) - 1;
+            memcpy(target_id, msg->peer.id, n);
+            target_id[n] = 0;
+        }
+    }
 
     uint64_t expire = 0;
     if (!ipfs_relay_reservation_lookup(target_id, &expire) ||
@@ -695,4 +715,179 @@ void ipfs_relay_free(struct IpfsNode *node) {
     g_relay.reservations = NULL;
     g_relay.count = 0;
     pthread_mutex_unlock(&g_relay.lock);
+}
+
+/* ------------------------------------------------------------------ */
+/* Relay CLIENT (autorelay): reserve on a relay so this node can be     */
+/* dialed through it. The daemon keeps a persistent v2 session to the   */
+/* relay (ipfs_v2_dial_cached runs the client accept loop that receives */
+/* the relay's inbound stop streams -> the /p2p-circuit listener).      */
+/* ------------------------------------------------------------------ */
+
+/* Read one varint-length-delimited HopMessage from a raw v2 stream and decode
+ * it. Returns 1 on success. */
+static int ipfs_relay_client_read_hop(struct Libp2pV2Stream *stream, struct relay_hop_message *out) {
+    uint8_t buf[1024];
+    size_t got = 0;
+    while (got < sizeof(buf)) {
+        ssize_t n = stream->read(stream, buf + got, sizeof(buf) - got);
+        if (n <= 0)
+            return 0;
+        got += (size_t)n;
+        /* Try to parse a varint-framed message from what we have. */
+        uint64_t body_len = 0;
+        size_t consumed = 0;
+        for (size_t i = 0; i < got && i < 10; i++) {
+            uint8_t b = buf[i];
+            body_len |= (uint64_t)(b & 0x7F) << (7 * i);
+            consumed = i + 1;
+            if (!(b & 0x80))
+                break;
+        }
+        if (body_len > 0 && body_len <= sizeof(buf) && consumed + body_len <= got) {
+            if (relay_decode_hop(buf + consumed, (size_t)body_len, out))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* Reserve on a relay: dial (or reuse) a persistent session, negotiate hop on a
+ * new stream, send RESERVE, and read the STATUS response. Logs the relay's
+ * circuit addresses on success. Returns 1 on a confirmed reservation. */
+int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr) {
+    if (node == NULL || relay_multiaddr == NULL)
+        return 0;
+
+    /* Extract the relay peer id from the /p2p/<id> suffix. */
+    char *relay_peer_id = NULL;
+    struct MultiAddress *ma = multiaddress_new_from_string(relay_multiaddr);
+    if (ma != NULL) {
+        relay_peer_id = multiaddress_get_peer_id(ma);
+        multiaddress_free(ma);
+    }
+    if (relay_peer_id == NULL || relay_peer_id[0] == '\0') {
+        libp2p_v2_logger_error("relay", "autorelay: %s has no /p2p/<peer-id>\n", relay_multiaddr);
+        free(relay_peer_id);
+        return 0;
+    }
+
+    struct YamuxSession *session = NULL;
+    if (ipfs_v2_dial_cached(relay_multiaddr, relay_peer_id,
+                            &node->identity->private_key, node, &session) != 0 || session == NULL) {
+        libp2p_v2_logger_error("relay", "autorelay: dial to relay %s failed\n", relay_multiaddr);
+        free(relay_peer_id);
+        return 0;
+    }
+
+    struct Libp2pV2Stream *hop = libp2p_yamux_stream_open(session);
+    if (hop == NULL) {
+        libp2p_v2_logger_error("relay", "autorelay: stream_open on relay session failed\n");
+        free(relay_peer_id);
+        return 0;
+    }
+
+    char proto[128];
+    int ok = libp2p_net_multistream_write_protocol(hop, "/multistream/1.0.0\n") &&
+             libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
+             strcmp(proto, "/multistream/1.0.0\n") == 0 &&
+             libp2p_net_multistream_write_protocol(hop, "/libp2p/circuit/relay/0.2.0/hop\n") &&
+             libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
+             strcmp(proto, "/libp2p/circuit/relay/0.2.0/hop\n") == 0;
+    if (!ok) {
+        libp2p_v2_logger_error("relay", "autorelay: hop protocol negotiation failed\n");
+        hop->close(hop);
+        free(relay_peer_id);
+        return 0;
+    }
+
+    uint8_t req[64];
+    size_t req_len = relay_encode_hop_reserve_frame(req, sizeof(req));
+    if (req_len == 0 || hop->write(hop, req, req_len) != (ssize_t)req_len) {
+        libp2p_v2_logger_error("relay", "autorelay: RESERVE write failed\n");
+        hop->close(hop);
+        free(relay_peer_id);
+        return 0;
+    }
+
+    struct relay_hop_message resp;
+    int reserved = 0;
+    if (ipfs_relay_client_read_hop(hop, &resp) &&
+        resp.has_type && resp.type == RELAY_HOP_STATUS &&
+        resp.has_status && resp.status == RELAY_STATUS_OK) {
+        reserved = 1;
+        libp2p_v2_logger_info("relay", "autorelay: RESERVED on %s\n", relay_peer_id);
+        for (size_t i = 0; i < resp.reservation.addr_count; i++)
+            libp2p_v2_logger_info("relay", "autorelay: circuit addr: %.*s\n",
+                                  (int)resp.reservation.addr_lens[i], resp.reservation.addrs[i]);
+    } else {
+        libp2p_v2_logger_error("relay", "autorelay: RESERVE refused by %s (status=%d)\n",
+                               relay_peer_id, resp.has_status ? (int)resp.status : -1);
+    }
+
+    /* Keep the session (and its accept loop) alive; just close the hop stream. */
+    hop->close(hop);
+    free(relay_peer_id);
+    return reserved;
+}
+
+struct autorelay_arg {
+    struct IpfsNode *node;
+    char *relays; /* owned copy of the IPFS_RELAY_STATIC value */
+};
+
+static void *ipfs_relay_autorelay_thread(void *arg) {
+    struct autorelay_arg *a = (struct autorelay_arg *)arg;
+    if (a == NULL)
+        return NULL;
+    /* Give the swarm listener a moment to come up before dialing out. */
+    sleep(2);
+    char *save = NULL;
+    for (char *tok = strtok_r(a->relays, ", \t\n", &save); tok != NULL;
+         tok = strtok_r(NULL, ", \t\n", &save)) {
+        /* Retry: the first reserve can race the fresh session's Identify
+         * exchange on the relay's single-threaded accept loop. The dial is
+         * cached, so retries after the first are cheap. */
+        int ok = 0;
+        for (int attempt = 0; attempt < 6 && !ok; attempt++) {
+            if (attempt > 0)
+                sleep(1);
+            libp2p_v2_logger_info("relay", "autorelay: reserving on %s (attempt %d)\n", tok, attempt + 1);
+            ok = ipfs_relay_client_reserve(a->node, tok);
+        }
+        if (!ok)
+            libp2p_v2_logger_error("relay", "autorelay: reservation on %s failed after retries\n", tok);
+    }
+    free(a->relays);
+    free(a);
+    return NULL;
+}
+
+/* Start the autorelay client from the IPFS_RELAY_STATIC env var (a comma/space
+ * separated list of relay multiaddrs, each ending in /p2p/<relay-peer-id>).
+ * No-op if unset. Runs in the background. (Proper Swarm.RelayClient config
+ * parsing is a follow-up; the env var keeps this testable today.) */
+int ipfs_relay_autorelay_start(struct IpfsNode *node) {
+    if (node == NULL)
+        return 0;
+    const char *relays = getenv("IPFS_RELAY_STATIC");
+    if (relays == NULL || relays[0] == '\0')
+        return 0;
+    struct autorelay_arg *a = (struct autorelay_arg *)calloc(1, sizeof(*a));
+    if (a == NULL)
+        return 0;
+    a->node = node;
+    a->relays = strdup(relays);
+    if (a->relays == NULL) {
+        free(a);
+        return 0;
+    }
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, ipfs_relay_autorelay_thread, a) != 0) {
+        free(a->relays);
+        free(a);
+        return 0;
+    }
+    pthread_detach(tid);
+    return 1;
 }

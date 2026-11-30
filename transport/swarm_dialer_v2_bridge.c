@@ -811,20 +811,11 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
         return -ENOMEM;
     }
 
-    /* Send our Identify on an outbound stream (best effort). */
-    struct Libp2pV2Stream* id_stream = libp2p_yamux_stream_open(session);
-    if (id_stream != NULL) {
-        if (libp2p_net_multistream_write_protocol(id_stream, "/multistream/1.0.0\n")) {
-            char msg[256];
-            if (libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg)) &&
-                libp2p_net_multistream_write_protocol(id_stream, "/ipfs/id/1.0.0\n") &&
-                libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg))) {
-                ipfs_v2_listen_send_identify(id_stream, node);
-            }
-        }
-        id_stream->close(id_stream);
-    }
-
+    /* Start the client accept loop BEFORE pushing our Identify. The accept loop
+     * echoes the peer's inbound streams; if the peer (e.g. another c-ipfs
+     * listener) also pushes Identify before its own accept loop, doing our push
+     * first would deadlock — each side blocks reading the other's echo while
+     * neither echo loop is running. Starting the accept loop first breaks that. */
     struct v2_accept_args* args = (struct v2_accept_args*)calloc(1, sizeof(*args));
     struct v2_session_entry* entry = (struct v2_session_entry*)calloc(1, sizeof(*entry));
     if (args == NULL || entry == NULL) {
@@ -857,6 +848,21 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
         return -EIO;
     }
     pthread_detach(tid);
+
+    /* Send our Identify on an outbound stream (best effort). The accept loop is
+     * already running, so the peer's own push is echoed concurrently. */
+    struct Libp2pV2Stream* id_stream = libp2p_yamux_stream_open(session);
+    if (id_stream != NULL) {
+        if (libp2p_net_multistream_write_protocol(id_stream, "/multistream/1.0.0\n")) {
+            char msg[256];
+            if (libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg)) &&
+                libp2p_net_multistream_write_protocol(id_stream, "/ipfs/id/1.0.0\n") &&
+                libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg))) {
+                ipfs_v2_listen_send_identify(id_stream, node);
+            }
+        }
+        id_stream->close(id_stream);
+    }
 
     if (out_session != NULL)
         *out_session = session;
