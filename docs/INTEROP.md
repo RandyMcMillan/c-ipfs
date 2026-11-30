@@ -61,6 +61,19 @@ so kubo<->c-ipfs DCUtR cannot be tested locally **by go-libp2p design**
 alone is insufficient without a public observed addr). c-ipfs has no such
 gate. Real-NAT procedure: `docs/TESTING_REAL_NAT.md`.
 
+### act (Docker Desktop, linux/arm64): relay closes the noise handshake
+
+Running the `nat-triangle` workflow job under act on Apple Silicon fails at
+the client reserve: Helia accepts the TCP connection and EOFs during the
+noise handshake (`stream read: short frame header (-1)` right after the
+/multistream header). The identical job is green on real CI (x86_64
+ubuntu-latest), and on macOS arm64 hosts — so this is specific to the
+containerized linux/arm64 build (gcc 13 vs clang; suspect latent UB in the
+noise path). Not a gate; investigate if arm64-linux becomes a target.
+Also under act: actions/upload-artifact cannot upload (no runtime token) —
+the triangle script therefore dumps its logs to stdout with `cat -v` on
+failure.
+
 ## Resolved cross-implementation gaps
 
 ### Helia dropped the c-ipfs connection ~10-14 s after RESERVE — FIXED

@@ -39,9 +39,12 @@ fail() {
     echo "FAIL: $1" >&2
     mkdir -p ci-fail-logs
     cp "$LOGS"/*.log ci-fail-logs/ 2>/dev/null || true
+    # Dump to STDOUT with cat -v: stderr bursts get dropped by act's log
+    # rendering (and GitHub's stream mangles them too), and raw multiaddr
+    # bytes in the daemon logs can break log pipelines.
     for f in "$LOGS"/relay.log "$LOGS"/client.log "$LOGS"/dial.log; do
-        echo "--- $f (tail) ---" >&2
-        tail -n 20 "$f" 2>/dev/null >&2 || true
+        echo "--- $f (tail) ---"
+        tail -n 25 "$f" 2>/dev/null | cat -v || true
     done
     exit 1
 }
