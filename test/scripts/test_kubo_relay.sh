@@ -23,8 +23,14 @@ PID_R=""; PID_A=""; PID_B=""
 
 fail() {
     echo "FAIL: $1" >&2
-    echo "--- R (c-ipfs relay) log tail ---" >&2; grep -E "relay|autonat|RESERVE|CONNECT" "$LOG_R" 2>/dev/null | tail -8 >&2 || true
-    echo "--- A (kubo behind relay) log tail ---" >&2; tail -n 8 "$LOG_A" 2>/dev/null >&2 || true
+    echo "--- R (c-ipfs relay) log tail (raw) ---" >&2; tail -n 30 "$LOG_R" 2>/dev/null >&2 || true
+    echo "--- A (kubo behind relay) log tail (raw) ---" >&2; tail -n 30 "$LOG_A" 2>/dev/null >&2 || true
+    echo "--- A id (protocols) ---" >&2
+    IPFS_PATH="$ROOT_A" "$KUBO" id --api=/ip4/127.0.0.1/tcp/5113 2>/dev/null >&2 || true
+    echo "--- A swarm addrs ---" >&2
+    IPFS_PATH="$ROOT_A" "$KUBO" swarm addrs --api=/ip4/127.0.0.1/tcp/5113 2>/dev/null >&2 || true
+    echo "--- A connections to R ---" >&2
+    IPFS_PATH="$ROOT_A" "$KUBO" swarm peers --api=/ip4/127.0.0.1/tcp/5113 2>/dev/null >&2 || true
     exit 1
 }
 
@@ -68,7 +74,7 @@ IPFS_PATH="$ROOT_B" "$KUBO" config Addresses.API /ip4/127.0.0.1/tcp/5115 >/dev/n
 IPFS_PATH="$ROOT_B" "$KUBO" config Addresses.Gateway /ip4/127.0.0.1/tcp/8195 >/dev/null || fail "B gateway"
 
 IPFS_PATH="$ROOT_R" "$CIPFS" daemon >"$LOG_R" 2>&1 & PID_R=$!
-GOLOG_LOG_LEVEL="error,autorelay=debug" IPFS_PATH="$ROOT_A" "$KUBO" daemon >"$LOG_A" 2>&1 & PID_A=$!
+GOLOG_LOG_LEVEL="error,autorelay=debug,autonat=debug" IPFS_PATH="$ROOT_A" "$KUBO" daemon >"$LOG_A" 2>&1 & PID_A=$!
 IPFS_PATH="$ROOT_B" "$KUBO" daemon >"$LOG_B" 2>&1 & PID_B=$!
 
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_R" 2>/dev/null && break; sleep 0.5; done
