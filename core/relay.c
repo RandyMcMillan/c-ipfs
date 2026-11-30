@@ -779,6 +779,7 @@ int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr
         free(relay_peer_id);
         return 0;
     }
+    DBG_SCOPE("relay", "reserve: dial_cached returned session=%p; opening hop stream\n", (void*)session);
 
     struct Libp2pV2Stream *hop = libp2p_yamux_stream_open(session);
     if (hop == NULL) {
@@ -786,8 +787,10 @@ int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr
         free(relay_peer_id);
         return 0;
     }
+    DBG_SCOPE("relay", "reserve: hop stream %p opened; negotiating\n", (void*)hop);
 
     char proto[128];
+    proto[0] = 0;
     int ok = libp2p_net_multistream_write_protocol(hop, "/multistream/1.0.0\n") &&
              libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
              strcmp(proto, "/multistream/1.0.0\n") == 0 &&
@@ -795,11 +798,12 @@ int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr
              libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
              strcmp(proto, "/libp2p/circuit/relay/0.2.0/hop\n") == 0;
     if (!ok) {
-        libp2p_v2_logger_error("relay", "autorelay: hop protocol negotiation failed\n");
+        libp2p_v2_logger_error("relay", "autorelay: hop protocol negotiation failed (got '%s')\n", proto);
         hop->close(hop);
         free(relay_peer_id);
         return 0;
     }
+    DBG_SCOPE("relay", "reserve: hop negotiated; sending RESERVE\n");
 
     uint8_t req[64];
     size_t req_len = relay_encode_hop_reserve_frame(req, sizeof(req));
