@@ -92,7 +92,7 @@ const node = await createLibp2p({
   transports: [tcp(), webSockets(), circuitRelayTransport()],
   connectionEncrypters: [noise()],
   streamMuxers: [yamux()],
-  peerDiscovery: [bootstrap({ list: BOOTSTRAP_LIST })],
+  peerDiscovery: process.env.NO_BOOTSTRAP ? [] : [bootstrap({ list: BOOTSTRAP_LIST })],
   services: {
     identify: identify(),
     ping: ping(),
