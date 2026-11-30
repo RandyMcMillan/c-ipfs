@@ -3,24 +3,25 @@
 # (docs/TESTING_REAL_NAT.md, Topology 1). Run one role per terminal/machine:
 #
 #   ./scripts/nat-test.sh relay
-#       Machine 1 (reachable addr): starts the Helia circuit relay and prints
-#       RELAY_ADDR to copy to the other machine.
+#       Machine 1 (reachable addr): starts the Helia circuit relay.
 #
-#   ./scripts/nat-test.sh client <RELAY_ADDR>
-#       Machine 2 (the NAT'd node): starts a c-ipfs daemon that autorelays on
-#       the relay; prints its peer id and the CIRCUIT_ADDR for the dialer,
-#       then stays in the foreground. Watch for:
-#         autorelay: RESERVED on <relay-id>
-#         dcutr: CONNECT from <peer> ...
-#         dcutr: hole punch: direct connection to <peer> established
+#   ./scripts/nat-test.sh client <RELAY_HOST>
+#       Machine 2 (the NAT'd node): pass just the relay machine's IP — the
+#       relay's peer id is discovered over its HTTP API. Starts a c-ipfs
+#       daemon that autorelays on the relay, then stays in the foreground.
+#       Watch for the RESERVED banner.
 #
-#   KUBO=/path/to/kubo/ipfs ./scripts/nat-test.sh dial <CIRCUIT_ADDR>
-#       Machine 1 (second terminal) or any third node: starts a kubo dialer,
-#       connects to the client through the relay circuit, watches for the
-#       DCUtR upgrade to a direct connection, and falls back to verifying the
-#       relayed path with ping. The dialer must be kubo for now — c-ipfs has
-#       no circuit-dial (hop CONNECT) client yet (PROTOCOL_GAPS #13); note
-#       kubo only hole-punches when it has a public address (docs/INTEROP.md).
+#   KUBO=/path/to/kubo/ipfs ./scripts/nat-test.sh dial <RELAY_HOST>
+#       Machine 1 (second terminal) or any third node: pass the relay IP
+#       again — the reserved client is discovered over the relay API. Starts
+#       a kubo dialer, connects through the circuit, watches for the DCUtR
+#       upgrade to direct, falls back to verifying the relayed path with
+#       ping. The dialer must be kubo for now — c-ipfs has no circuit-dial
+#       (hop CONNECT) client yet (PROTOCOL_GAPS #13); kubo only hole-punches
+#       with a public address (docs/INTEROP.md).
+#
+# Full multiaddrs are still accepted everywhere; stale nat-test processes
+# holding our ports are killed automatically at startup.
 #
 # All state lives under /tmp/nat-test-* (wiped per run). Ports default to the
 # 4711-4733 range (clear of IPFS Desktop and the other interop scripts);
@@ -64,6 +65,26 @@ json.dump(c,open(sys.argv[1],"w"),indent=2)
 EOF
 }
 
+# Kill a leftover from a previous nat-test run holding one of our ports.
+# Only touches processes named node (the helia relay) or ipfs (our daemons);
+# anything else on the port is reported, not killed.
+free_port() {
+    local pid cmd
+    pid=$(lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -1 || true)
+    [ -z "$pid" ] && return 0
+    cmd=$(ps -p "$pid" -o comm= 2>/dev/null || true)
+    case "$cmd" in
+        *node*|*ipfs*)
+            echo "killing stale $2 (pid $pid, $cmd) holding port $1"
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || true
+            ;;
+        *)
+            die "port $1 is held by '$cmd' (pid $pid) — free it and retry";;
+    esac
+}
+
 banner() {
     echo
     echo "================================================================"
@@ -79,10 +100,14 @@ relay)
     need_built
     command -v node >/dev/null || die "node >= 22 required for the Helia relay"
     [ -d helia/node_modules ] || { echo "== installing helia deps =="; make helia; }
+    free_port $RELAY_PORT relay
+    free_port $((RELAY_PORT+1)) relay-ws
+    free_port $((RELAY_PORT+2)) relay-http
     IP=$(lan_ip)
     echo "== Helia relay starting (tcp:$RELAY_PORT) =="
     echo "   On the other machine run:"
-    echo "   ./scripts/nat-test.sh client /ip4/$IP/tcp/$RELAY_PORT/p2p/<ID-printed-below>"
+    echo "       ./scripts/nat-test.sh client $IP"
+    echo   # peer id is discovered via http://$IP:$((RELAY_PORT+2))/api/relay
     echo
     NO_BOOTSTRAP=1 LIBP2P_TCP_PORT=$RELAY_PORT LIBP2P_WS_PORT=$((RELAY_PORT+1)) \
         PORT=$((RELAY_PORT+2)) exec node helia/server.js
@@ -90,12 +115,31 @@ relay)
 
 client)
     RELAY_ADDR="${2:-}"
-    [ -n "$RELAY_ADDR" ] || die "usage: $0 client <RELAY_ADDR>   (printed by the relay role)"
+    [ -n "$RELAY_ADDR" ] || die "usage: $0 client <RELAY_HOST or RELAY_ADDR>"
     case "$RELAY_ADDR" in
         */ws/*|*/ws)
-            die "that is the WebSocket addr (for the browser page) — use the plain TCP one: same peer id, port $RELAY_PORT, no /ws (e.g. /ip4/<ip>/tcp/$RELAY_PORT/p2p/<ID>)";;
+            die "that is the WebSocket addr (for the browser page) — just pass the relay machine's IP instead, e.g. $0 client 192.168.1.75";;
+        /ip4/*)
+            : ;;  # full multiaddr given
+        *)
+            # Bare host: discover the relay's peer id from its HTTP API.
+            HOST="$RELAY_ADDR"
+            API="http://$HOST:$((RELAY_PORT+2))/api/relay"
+            echo "discovering relay peer id via $API ..."
+            H_ID=""
+            for i in $(seq 1 30); do
+                H_ID=$(curl -s "$API" 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin)["peerId"])' 2>/dev/null || true)
+                [ -n "$H_ID" ] && break
+                sleep 1
+            done
+            [ -n "$H_ID" ] || die "cannot reach the relay API at $API — is 'make nat-test ROLE=relay' running on $HOST?"
+            RELAY_ADDR="/ip4/$HOST/tcp/$RELAY_PORT/p2p/$H_ID"
+            echo "discovered: $RELAY_ADDR";;
     esac
     need_built
+    free_port $CLIENT_PORT client-api
+    free_port $((CLIENT_PORT+1)) client-swarm
+    free_port $((CLIENT_PORT+2)) client-gateway
     REPO=/tmp/nat-test-client
     rm -rf "$REPO"
     IPFS_PATH=$REPO $CIPFS init >/dev/null 2>&1 || die "init failed"
@@ -107,11 +151,12 @@ c.setdefault("Swarm",{})["RelayClient"]={"Enabled":True,"StaticRelays":[sys.argv
 json.dump(c,open(sys.argv[1],"w"),indent=2)
 EOF
     A_ID=$(IPFS_PATH=$REPO $CIPFS id 2>/dev/null | awk '/^ID/{print $2;exit}')
+    RELAY_HOST=$(echo "$RELAY_ADDR" | awk -F/ '{print $3}')
     echo "== c-ipfs autorelay client =="
     echo "   peer id:      $A_ID"
     echo "   CIRCUIT_ADDR: $RELAY_ADDR/p2p-circuit/p2p/$A_ID"
     echo "   On the relay machine run:"
-    echo "   ./scripts/nat-test.sh dial $RELAY_ADDR/p2p-circuit/p2p/$A_ID"
+    echo "       ./scripts/nat-test.sh dial $RELAY_HOST"
     echo
     echo "   watching for the banners below (RESERVED / direct connection)"
     echo
@@ -124,7 +169,7 @@ EOF
             *"autorelay: RESERVED on "*)
                 banner "RESERVED — this node is reachable through the relay" \
                        "CIRCUIT_ADDR: $RELAY_ADDR/p2p-circuit/p2p/$A_ID" \
-                       "dial it with: ./scripts/nat-test.sh dial $RELAY_ADDR/p2p-circuit/p2p/$A_ID" ;;
+                       "dial it with: ./scripts/nat-test.sh dial $RELAY_HOST" ;;
             *"hole punch: direct connection"*)
                 banner "DCUtR SUCCESS — direct connection established (see line above)" ;;
             *autorelay*failed*|*"did not reserve"*)
@@ -135,10 +180,32 @@ EOF
 
 dial)
     CIRCUIT_ADDR="${2:-}"
-    [ -n "$CIRCUIT_ADDR" ] || die "usage: $0 dial <CIRCUIT_ADDR>   (printed by the client role)"
+    [ -n "$CIRCUIT_ADDR" ] || die "usage: $0 dial <RELAY_HOST or CIRCUIT_ADDR>"
     case "$CIRCUIT_ADDR" in
         */ws/*|*/ws)
-            die "that circuit addr goes over the WebSocket listener — rebuild it from the client's TCP relay addr (no /ws)";;
+            die "that circuit addr goes over the WebSocket listener — just pass the relay machine's IP instead";;
+        /ip4/*)
+            : ;;  # full circuit addr given
+        *)
+            # Bare host: discover the relay id and the reserved client via the API.
+            HOST="$CIRCUIT_ADDR"
+            API="http://$HOST:$((RELAY_PORT+2))/api/relay"
+            echo "waiting for a client to reserve on $API ..."
+            H_ID=""; TARGET_ID=""
+            for i in $(seq 1 60); do
+                J=$(curl -s "$API" 2>/dev/null || true)
+                H_ID=$(echo "$J" | python3 -c 'import sys,json;print(json.load(sys.stdin)["peerId"])' 2>/dev/null || true)
+                TARGET_ID=$(echo "$J" | python3 -c 'import sys,json
+d=json.load(sys.stdin); ps=[p for p in d.get("peers",[]) if p]
+q=[p for p in ps if p.startswith("Qm")]
+print((q or ps or [""])[0])' 2>/dev/null || true)
+                [ -n "$H_ID" ] && [ -n "$TARGET_ID" ] && break
+                sleep 1
+            done
+            [ -n "$H_ID" ] || die "cannot reach the relay API at $API"
+            [ -n "$TARGET_ID" ] || die "no client reserved on the relay yet — start the client role first"
+            CIRCUIT_ADDR="/ip4/$HOST/tcp/$RELAY_PORT/p2p/$H_ID/p2p-circuit/p2p/$TARGET_ID"
+            echo "discovered: $CIRCUIT_ADDR";;
     esac
     TARGET_ID="${CIRCUIT_ADDR##*/p2p/}"
     # c-ipfs cannot yet DIAL through a circuit (no hop CONNECT client — see
@@ -148,6 +215,9 @@ dial)
     # direct upgrade needs kubo on a public addr (Topology 2).
     KUBO_BIN="${KUBO:-}"
     [ -n "$KUBO_BIN" ] && [ -x "$KUBO_BIN" ] || die "set KUBO=/path/to/kubo/ipfs (c-ipfs circuit-dial client not implemented yet)"
+    free_port $DIALER_PORT dialer-swarm
+    free_port $((DIALER_PORT+1)) dialer-api
+    free_port $((DIALER_PORT+2)) dialer-gateway
     REPO=/tmp/nat-test-dialer
     rm -rf "$REPO"
     IPFS_PATH=$REPO "$KUBO_BIN" init >/dev/null 2>&1 || die "kubo init failed"
@@ -186,6 +256,7 @@ dial)
 
 *)
     sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    [ -z "$ROLE" ] && exit 0
     exit 1
     ;;
 esac
