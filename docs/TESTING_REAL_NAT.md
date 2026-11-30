@@ -18,11 +18,15 @@ go-libp2p holepunch probe (PROTOCOL_GAPS #24), and autorelay/persistence
 against Helia (`test/scripts/test_helia_interop.sh`). What remains is what this
 document covers: real sockets, real NAT.
 
-## Topology 1 — LAN, two machines, all c-ipfs (no VPS needed)
+## Topology 1 — LAN, two machines (no VPS needed)
 
 Machine 1 runs the relay (Helia headless), machine 2 runs the c-ipfs client A;
-machine 1 also runs the c-ipfs dialer B. Both c-ipfs nodes exercise the
-auto-trigger + simultaneous dial over real sockets (LAN addrs are dialable).
+the dialer B is **kubo** — c-ipfs has no circuit-dial (hop CONNECT) client yet
+(PROTOCOL_GAPS #13). On a LAN, kubo will not attempt DCUtR (public-addr gate
+above), so the expected outcome is: RESERVE + circuit connect + ping over the
+relayed path, with A's DCUtR auto-trigger firing and staying relayed. The full
+direct upgrade needs Topology 2 (kubo on a public addr). The one-script
+wrapper is `scripts/nat-test.sh` (`make nat-test` for usage).
 
 On machine 1 (relay + dialer B):
 
@@ -60,16 +64,10 @@ IPFS_PATH=/tmp/nat_a DEBUG_relay=true DEBUG_dcutr=true ./main/ipfs daemon
 
 Wait for `autorelay: RESERVED on <H_ID>`.
 
-Back on machine 1 (dialer B), init a second repo and start a second daemon on
-free ports (edit its config Addresses to e.g. API 4701 / Swarm 4702 /
-Gateway 4703 first), then dial A through the relay:
+Back on machine 1 (dialer B, kubo), dial A through the relay:
 
 ```bash
-IPFS_PATH=/tmp/nat_b ./main/ipfs daemon
-```
-
-```bash
-IPFS_PATH=/tmp/nat_b ./main/ipfs swarm connect /ip4/192.168.1.10/tcp/4501/p2p/<H_ID>/p2p-circuit/p2p/<A_ID>
+KUBO=/path/to/kubo/ipfs ./scripts/nat-test.sh dial /ip4/192.168.1.10/tcp/4501/p2p/<H_ID>/p2p-circuit/p2p/<A_ID>
 ```
 
 Success markers in the daemons' logs (either side may initiate):

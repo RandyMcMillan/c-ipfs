@@ -209,6 +209,15 @@ helia-serve: helia
 test-helia: all
 	./test/scripts/test_helia_interop.sh
 
+# Two-machine NAT-traversal / DCUtR test — wraps scripts/nat-test.sh
+# (procedure: docs/TESTING_REAL_NAT.md). Usage:
+#   make nat-test                                    show role usage
+#   make nat-test ROLE=relay                         machine 1: run the Helia relay
+#   make nat-test ROLE=client RELAY_ADDR=/ip4/...    machine 2: autorelay client
+#   make nat-test ROLE=dial CIRCUIT_ADDR=/ip4/...    dialer: connect + watch upgrade
+nat-test:
+	./scripts/nat-test.sh $(ROLE) $(or $(RELAY_ADDR),$(CIRCUIT_ADDR))
+
 # ---------------------------------------------------------------------------
 # Help
 # ---------------------------------------------------------------------------
@@ -245,6 +254,9 @@ help:
 	@echo "  make helia-serve        Run the headless Helia relay (BOOTSTRAP=1 for public net)"
 	@echo "  make test-helia         Run the c-ipfs <-> Helia interop tests"
 	@echo ""
+	@echo "Two-machine NAT test (docs/TESTING_REAL_NAT.md):"
+	@echo "  make nat-test           Show role usage (relay / client / dial)"
+	@echo ""
 	@echo "Act flags:"
 	@echo "  ACT_REUSE=true          Keep containers after successful runs"
 	@echo "  ACT_BIND=true           Bind mount the workspace for reused artifacts"
@@ -269,6 +281,6 @@ help:
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost prepare help test test-build test-run build-test-module clean-build-test-module
-.PHONY: helia helia-serve test-helia
+.PHONY: helia helia-serve test-helia nat-test
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))
