@@ -196,9 +196,15 @@ dial)
                 J=$(curl -s "$API" 2>/dev/null || true)
                 H_ID=$(echo "$J" | python3 -c 'import sys,json;print(json.load(sys.stdin)["peerId"])' 2>/dev/null || true)
                 TARGET_ID=$(echo "$J" | python3 -c 'import sys,json
-d=json.load(sys.stdin); ps=[p for p in d.get("peers",[]) if p]
-q=[p for p in ps if p.startswith("Qm")]
-print((q or ps or [""])[0])' 2>/dev/null || true)
+d=json.load(sys.stdin)
+c=[p for p in d.get("clients") or [] if p]
+if c:
+    print(c[0])  # server-sorted newest-first
+else:
+    ps=[p for p in d.get("peers") or [] if p]
+    q=[p for p in ps if p.startswith("Qm")]
+    # old servers: peers is connection-insertion order — newest is LAST
+    print((q or ps or [""])[-1])' 2>/dev/null || true)
                 [ -n "$H_ID" ] && [ -n "$TARGET_ID" ] && break
                 sleep 1
             done
@@ -251,7 +257,8 @@ print((q or ps or [""])[0])' 2>/dev/null || true)
     echo "still relayed after 30s (expected on a LAN — kubo holepunch needs a public addr)."
     echo "verifying the relayed path with ping:"
     IPFS_PATH=$REPO "$KUBO_BIN" ping --api=/ip4/127.0.0.1/tcp/$((DIALER_PORT+1)) -n 3 "$TARGET_ID" \
-        && echo "RELAYED PATH OK (ping through the circuit works)"
+        && echo "RELAYED PATH OK (ping through the circuit works)" \
+        || die "ping through the circuit failed (stale reservation? restart the client)"
     ;;
 
 *)

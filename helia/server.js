@@ -191,7 +191,9 @@ function snapshot () {
     pubsubPeers: node.services.pubsub.getPeers().length,
     git: Boolean(gitRoot),
     connections: conns.length,
-    peers: [...new Set(conns.map((c) => c.remotePeer.toString()))].slice(0, 25)
+    peers: [...new Set(conns.map((c) => c.remotePeer.toString()))].slice(0, 25),
+    // connected peer ids, most-recently-connected first (zombie-tolerant)
+    clients: [...connTimes.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
   }
 }
 
@@ -251,9 +253,16 @@ server.listen(PORT, () => {
   console.log('http://localhost:' + PORT + ' shows this node in the "Headless relay" card.')
 })
 
+/* connection recency per peer: lets /api/relay consumers pick the NEWEST
+ * connection — killed clients leave zombie connections that getConnections()
+ * still lists, so a plain peer list can hand out dead circuit addrs. */
+const connTimes = new Map()
 for (const evt of ['peer:connect', 'peer:disconnect']) {
   node.addEventListener(evt, (e) => {
-    console.log(evt + ' ' + e.detail.toString() + '  (' + node.getConnections().length + ' conns, ' + (node.services.relay.reservations?.size ?? 0) + ' reservations)')
+    const id = e.detail.toString()
+    if (evt === 'peer:connect') connTimes.set(id, Date.now())
+    else connTimes.delete(id)
+    console.log(evt + ' ' + id + '  (' + node.getConnections().length + ' conns, ' + (node.services.relay.reservations?.size ?? 0) + ' reservations)')
   })
 }
 node.services.relay.addEventListener('relay:reservation', (e) => {
