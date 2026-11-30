@@ -11,21 +11,20 @@
 #           exercises the yamux SYN-ACK interop path) and H's /api/relay must
 #           report the reservation.
 #   Test 3: connection persistence — polls /api/relay for the daemon's peer id
-#           after the reserve. JS libp2p's connection manager prunes "slow"
-#           peers, and c-ipfs currently loses the connection some seconds after
-#           the reserve (KNOWN GAP, see docs/INTEROP.md). Non-strict mode
-#           reports the survival time and only warns; STRICT=1 makes survival
-#           >= PERSIST_MIN_SECS a hard failure.
+#           for PERSIST_MIN_SECS after the reserve. This is the regression
+#           gate for the yamux WINDOW_UPDATE+FIN bug (js-yamux FINs streams on
+#           WINDOW_UPDATE frames; missing them let @libp2p/ping's second
+#           interval ping abort the whole connection ~10-14s in — see
+#           docs/INTEROP.md). 25s covers two 10s ping intervals.
 #
 # Usage: test/scripts/test_helia_interop.sh [c-ipfs-binary] [helia-dir]
-# Env:   STRICT=1  -> persistence is a hard gate
-#        PERSIST_MIN_SECS (default 15)
+# Env:   PERSIST_MIN_SECS (default 25)
 set -euo pipefail
 
 CIPFS="${1:-./main/ipfs}"
 HELIA_DIR="${2:-./helia}"
 V2_PROBE="./test/test_v2_kubo"
-PERSIST_MIN_SECS="${PERSIST_MIN_SECS:-15}"
+PERSIST_MIN_SECS="${PERSIST_MIN_SECS:-25}"
 
 # Isolated ports: never collide with a developer's running helia (4501/4502/8080),
 # IPFS Desktop (4001/4002), or the kubo interop scripts (44xx/5xxx/8xxx).
@@ -134,8 +133,7 @@ done
 if [ "$SURVIVED" -ge "$PERSIST_MIN_SECS" ]; then
     echo "PASS: connection to Helia alive ${SURVIVED}s after reserve"
 else
-    echo "WARN: KNOWN-GAP connection to Helia dropped ~${SURVIVED}s after reserve (docs/INTEROP.md)"
-    [ "${STRICT:-0}" = "1" ] && fail "STRICT: connection must survive ${PERSIST_MIN_SECS}s (survived ${SURVIVED}s)"
+    fail "connection to Helia dropped ~${SURVIVED}s after reserve (must survive ${PERSIST_MIN_SECS}s — yamux FIN regression? see docs/INTEROP.md)"
 fi
 
 cleanup

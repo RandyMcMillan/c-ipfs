@@ -5,8 +5,9 @@ name: Helia Interoperability
 # the NAT-traversal and JS-libp2p coverage:
 #
 #   helia-interop       c-ipfs dials Helia headless relay (helia/server.js):
-#                       v2-stack dial probe (noise+yamux+multistream), then a
-#                       full daemon autorelay RESERVE over circuit relay v2.
+#                       v2-stack dial probe (noise+yamux+multistream), a full
+#                       daemon autorelay RESERVE over circuit relay v2, and a
+#                       connection-persistence gate (yamux FIN regression).
 #                       Pinned Helia/libp2p versions: helia/package.json
 #                       (tracked for compat; see helia/README.md).
 #   kubo-relay-interop  test_kubo_relay.sh (c-ipfs as relay server, kubo
@@ -17,11 +18,6 @@ name: Helia Interoperability
 on:
   workflow_dispatch:
     inputs:
-      strict_persistence:
-        description: Fail if the Helia connection drops within PERSIST_MIN_SECS after reserve
-        type: boolean
-        required: false
-        default: false
       kubo_version:
         description: Kubo release version for interop tests
         type: string
@@ -34,11 +30,6 @@ on:
         default: ''
   workflow_call:
     inputs:
-      strict_persistence:
-        description: Fail if the Helia connection drops within PERSIST_MIN_SECS after reserve
-        type: boolean
-        required: false
-        default: false
       kubo_version:
         description: Kubo release version for interop tests
         type: string
@@ -90,8 +81,6 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Run Helia interop tests
-        env:
-          STRICT: ${{ (inputs.strict_persistence || false) && '1' || '0' }}
         run: |
           chmod +x test/scripts/test_helia_interop.sh
           ./test/scripts/test_helia_interop.sh

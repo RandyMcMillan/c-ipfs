@@ -106,10 +106,10 @@ and both must reject tampered content. No network or daemons needed:
 - The relay reservation **completes** (`autorelay: RESERVED`, `/api/relay`
   shows `reservations: 1`) — this needed the yamux SYN-ACK deadline shim
   (JS-yamux never ACKs a new stream; see `docs/INTEROP.md` shim #1).
-- Remaining gap: this node still closes the connection ~13 s after the
-  reserve (connection-manager prune / keepalive — hypotheses in
-  `docs/INTEROP.md`). `test/scripts/test_helia_interop.sh` tracks it
-  (`STRICT=1` makes it a hard gate).
+- The ~13 s post-reserve connection drop is **fixed** (js-yamux FINs streams
+  on WINDOW_UPDATE frames, which c-libp2p's v2 reader dropped — root cause in
+  `docs/INTEROP.md`). The connection now survives the 10 s interval pings;
+  `test/scripts/test_helia_interop.sh` Test 3 hard-gates 25 s of persistence.
 - `app.js` / `index.html` are the in-browser Helia node (the gh-pages app); it
   can only reach c-ipfs over WebSocket, which c-ipfs has (`ws_listen`) but has
   not yet wired into the daemon.

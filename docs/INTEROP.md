@@ -47,26 +47,32 @@ delete the entry.
   harness control. Used by `test/scripts/test_helia_interop.sh` and
   `make helia-serve`.
 
-## Known cross-implementation gaps
+## Resolved cross-implementation gaps
 
-### Helia drops the c-ipfs connection ~13 s after RESERVE
+### Helia dropped the c-ipfs connection ~10-14 s after RESERVE — FIXED
 
-- **Symptom:** after a successful autorelay RESERVE against Helia, the JS side
-  closes the connection (yamux RST + GO_AWAY) roughly 13 s later; the
-  reservation stays recorded on Helia but without a live connection, inbound
-  relay routing cannot work yet.
-- **Observed in:** `test/scripts/test_helia_interop.sh` Test 3 — prints
-  `WARN: KNOWN-GAP connection to Helia dropped ~Ns after reserve`; run with
-  `STRICT=1` to make survival >= `PERSIST_MIN_SECS` (default 15) a hard
-  failure. The CI workflow exposes this as the `strict_persistence` input —
-  flip it on when this gap is fixed.
-- **Hypotheses (unverified):** (a) JS libp2p's connection manager prunes the
-  connection because c-ipfs sends no traffic after the reserve (no yamux
-  keepalive/ping); (b) Helia's identify push to us is left unanswered and its
-  service times out; (c) JS-yamux expects a WINDOW_UPDATE/keepalive cadence we
-  never send on idle streams.
-- **Not the cause:** the SYN-ACK wait (shim #1 fixed that; the reserve
-  completes and the connection lives well past the 1 s deadline).
+- **Was:** after a successful autorelay RESERVE, Helia RST every stream and
+  sent GO_AWAY ~10-14 s in; the reservation survived but inbound relay
+  routing could not work.
+- **Root cause (two cooperating bugs, found 2026-11-30):**
+  1. **c-ipfs missed FIN on WINDOW_UPDATE frames.** go-yamux closes a stream
+     with an empty DATA+FIN; **js-yamux closes with FIN on a WINDOW_UPDATE
+     frame**. The v2 reader's WINDOW_UPDATE branch `continue`d before the FIN
+     check, so the stream never EOF'd, the ping handler never exited, and our
+     FIN was never sent (and `stream_close` would have suppressed it anyway,
+     since peer-FIN had not yet been distinguished from local close).
+  2. **js-libp2p aborts the connection on ping-stream exhaustion.** Its
+     connection-monitor pings every 10 s with one outbound stream per
+     protocol; the still-half-open first ping stream made ping #2 throw
+     `TooManyOutboundProtocolStreamsError`, which tears down the whole
+     connection (RST all streams + GO_AWAY).
+- **Fix:** c-libp2p v2 yamux honors FIN/RST on WINDOW_UPDATE (and RST on any
+  frame), and a `fin_sent` flag makes `stream_close` always send our FIN
+  unless we already did (or the peer RST). go-yamux interop unaffected (its
+  DATA+FIN path is unchanged).
+- **Regression gate:** `test_helia_interop.sh` Test 3 (survive
+  `PERSIST_MIN_SECS`=25 s — two ping intervals — after RESERVE; hard gate,
+  runs in CI).
 
 ## Test matrix
 
@@ -74,7 +80,7 @@ delete the entry.
 |---|---|---|
 | c-ipfs → Helia: v2 dial probe (noise+yamux+multistream) | `test/scripts/test_helia_interop.sh` Test 1 | `helia-interop.yml` |
 | c-ipfs → Helia: autorelay RESERVE (circuit relay v2 client) | `test/scripts/test_helia_interop.sh` Test 2 | `helia-interop.yml` |
-| c-ipfs → Helia: connection persistence (known gap) | `test/scripts/test_helia_interop.sh` Test 3 (`STRICT=1` to gate) | `helia-interop.yml` (`strict_persistence`) |
+| c-ipfs → Helia: connection persistence (25s, two ping intervals) | `test/scripts/test_helia_interop.sh` Test 3 | `helia-interop.yml` |
 | c-ipfs as relay server ← kubo reserver/dialer | `test/scripts/test_kubo_relay.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs as reserver → c-ipfs relay, kubo dials through | `test/scripts/test_cipfs_relay_client.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs ↔ kubo: noise / swarm connect / QUIC / ipns-pubsub | `test/scripts/test_kubo_*.sh` | `kubo-interop.yml` |
