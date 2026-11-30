@@ -155,12 +155,8 @@ int ipfs_dcutr_handle_message(const struct StreamMessage *first, struct Stream *
     if (n == 0 || !dcutr_write_body(stream, out, n))
         return 0;
 
-    /* 3. Send SYNC (its arrival is the trigger for the simultaneous dial). */
-    n = dcutr_encode_sync(out, sizeof(out));
-    if (n == 0 || !dcutr_write_body(stream, out, n))
-        return 0;
-
-    /* 4. Read the initiator's SYNC, then dial simultaneously. */
+    /* 3. Read the initiator's SYNC (go-libp2p: SYNC is initiator-only; its
+     * arrival triggers the simultaneous dial and measures the RTT). */
     if (!dcutr_read_body(stream, body, sizeof(body), &body_len))
         return 0;
     struct dcutr_message sync;
@@ -197,27 +193,55 @@ int ipfs_dcutr_register_handler(struct IpfsNode *node) {
 /* ------------------------------------------------------------------ */
 
 /* Read one varint-framed HolePunch from a raw v2 stream. */
-static int dcutr_read_frame(struct Libp2pV2Stream *stream, struct dcutr_message *out) {
+/* Framed reader with a stash: responders (go-libp2p included) write CONNECT
+ * and SYNC back-to-back and the transport coalesces them into one read — a
+ * read-one-frame-and-drop-the-rest reader deadlocks the handshake (observed
+ * against kubo: got CONNECT, waited forever for SYNC, relayed conn died). */
+struct dcutr_reader {
+    struct Libp2pV2Stream *stream;
     uint8_t buf[8192];
-    size_t got = 0;
-    while (got < sizeof(buf)) {
-        ssize_t r = stream->read(stream, buf + got, sizeof(buf) - got);
-        if (r <= 0)
-            return 0;
-        got += (size_t)r;
-        uint64_t body_len = 0;
-        size_t consumed = 0;
-        for (size_t i = 0; i < got && i < 10; i++) {
-            uint8_t b = buf[i];
-            body_len |= (uint64_t)(b & 0x7F) << (7 * i);
-            consumed = i + 1;
-            if (!(b & 0x80))
-                break;
+    size_t len;
+    size_t pos;
+};
+
+static int dcutr_reader_next(struct dcutr_reader *r, struct dcutr_message *out) {
+    for (;;) {
+        size_t avail = r->len - r->pos;
+        if (avail > 0) {
+            uint64_t body_len = 0;
+            size_t consumed = 0;
+            int complete_prefix = 0;
+            for (size_t i = 0; i < avail && i < 10; i++) {
+                uint8_t b = r->buf[r->pos + i];
+                body_len |= (uint64_t)(b & 0x7F) << (7 * i);
+                consumed = i + 1;
+                if (!(b & 0x80)) {
+                    complete_prefix = 1;
+                    break;
+                }
+            }
+            if (complete_prefix && consumed + body_len > sizeof(r->buf))
+                return 0; /* implausible frame */
+            if (complete_prefix && body_len > 0 && consumed + body_len <= avail) {
+                int ok = dcutr_decode(r->buf + r->pos + consumed, (size_t)body_len, out);
+                r->pos += consumed + (size_t)body_len;
+                if (r->pos == r->len) {
+                    r->pos = 0;
+                    r->len = 0;
+                }
+                return ok;
+            }
+            if (r->pos > 0) { /* compact so the read below appends */
+                memmove(r->buf, r->buf + r->pos, avail);
+                r->len = avail;
+                r->pos = 0;
+            }
         }
-        if (body_len > 0 && consumed + body_len <= got)
-            return dcutr_decode(buf + consumed, (size_t)body_len, out);
+        ssize_t n = r->stream->read(r->stream, r->buf + r->len, sizeof(r->buf) - r->len);
+        if (n <= 0)
+            return 0;
+        r->len += (size_t)n;
     }
-    return 0;
 }
 
 int ipfs_dcutr_initiate(struct IpfsNode *node, struct Libp2pV2Stream *stream, const char *peer_id) {
@@ -251,25 +275,28 @@ int ipfs_dcutr_initiate(struct IpfsNode *node, struct Libp2pV2Stream *stream, co
         aptrs[i] = our_addrs[i];
     uint8_t out[8192];
     size_t n = dcutr_encode_connect_frame(aptrs, our_lens, our_count, out, sizeof(out));
-    if (n == 0 || stream->write(stream, out, n) != (ssize_t)n)
+    DBG_SCOPE("dcutr", "initiate: sending CONNECT with %zu addr(s) (%zu bytes)\n", our_count, n);
+    if (n == 0 || stream->write(stream, out, n) != (ssize_t)n) {
+        libp2p_v2_logger_error("dcutr", "initiate: CONNECT write failed (%zu bytes)\n", n);
         return 0;
+    }
 
-    /* Read responder's CONNECT (its observed addrs). */
+    /* Read responder's CONNECT (its observed addrs), then its SYNC — both
+     * may arrive coalesced in one read; the stashing reader handles that. */
+    struct dcutr_reader reader = { .stream = stream, .len = 0, .pos = 0 };
+    DBG_SCOPE("dcutr", "initiate: waiting for responder CONNECT\n");
     struct dcutr_message connect;
-    if (!dcutr_read_frame(stream, &connect) || !connect.has_type || connect.type != DCUTR_CONNECT) {
+    if (!dcutr_reader_next(&reader, &connect) || !connect.has_type || connect.type != DCUTR_CONNECT) {
         libp2p_v2_logger_error("dcutr", "initiate: expected CONNECT\n");
         return 0;
     }
+    DBG_SCOPE("dcutr", "initiate: got responder CONNECT with %zu addr(s)\n", connect.addr_count);
 
-    /* Read responder's SYNC. */
-    struct dcutr_message sync;
-    if (!dcutr_read_frame(stream, &sync) || !sync.has_type || sync.type != DCUTR_SYNC) {
-        libp2p_v2_logger_error("dcutr", "initiate: expected SYNC\n");
-        return 0;
-    }
-
-    /* Send our SYNC, then dial simultaneously. */
+    /* go-libp2p's responder does NOT send a SYNC — the initiator's SYNC is
+     * the only one on the wire (its arrival is the responder's punch trigger
+     * and RTT measurement). Send ours and dial simultaneously. */
     n = dcutr_encode_sync_frame(out, sizeof(out));
+    DBG_SCOPE("dcutr", "initiate: sending SYNC; dialing\n");
     if (n == 0 || stream->write(stream, out, n) != (ssize_t)n)
         return 0;
 
