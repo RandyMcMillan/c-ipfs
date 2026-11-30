@@ -254,6 +254,15 @@ int ipfs_repo_config_free(struct RepoConfig* config) {
 			repo_config_identity_free(config->identity);
 		if (&(config->bootstrap_peers) != NULL)
 			repo_config_bootstrap_peers_free(config->bootstrap_peers);
+		if (config->relay_static_relays != NULL) {
+			struct Libp2pLinkedList* cur = config->relay_static_relays;
+			while (cur != NULL) {
+				struct Libp2pLinkedList* next = cur->next;
+				free(cur->item);
+				free(cur);
+				cur = next;
+			}
+		}
 		if (config->datastore != NULL)
 			libp2p_datastore_free(config->datastore);
 		if (config->filestore != NULL)

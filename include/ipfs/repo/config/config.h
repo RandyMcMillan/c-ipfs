@@ -56,6 +56,7 @@ struct RepoConfig {
 	struct Discovery discovery;
 	struct Ipns ipns;
 	struct Libp2pVector* bootstrap_peers; // MultiAddresses
+	struct Libp2pLinkedList* relay_static_relays; // Swarm.RelayClient.StaticRelays (multiaddr strings)
 	//struct tour tour;
 	struct Gateway* gateway;
 	//struct supernode_routing supernode_client_config;

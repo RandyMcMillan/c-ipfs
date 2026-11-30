@@ -833,8 +833,23 @@ int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr
 
 struct autorelay_arg {
     struct IpfsNode *node;
-    char *relays; /* owned copy of the IPFS_RELAY_STATIC value */
+    char *relays; /* owned copy of the IPFS_RELAY_STATIC value (may be NULL) */
 };
+
+/* Reserve on one relay with a few retries (the first reserve can race the fresh
+ * session's Identify exchange on the relay's single-threaded accept loop; the
+ * dial is cached so retries are cheap). */
+static void ipfs_relay_autorelay_reserve_one(struct IpfsNode *node, const char *relay) {
+    int ok = 0;
+    for (int attempt = 0; attempt < 6 && !ok; attempt++) {
+        if (attempt > 0)
+            sleep(1);
+        libp2p_v2_logger_info("relay", "autorelay: reserving on %s (attempt %d)\n", relay, attempt + 1);
+        ok = ipfs_relay_client_reserve(node, relay);
+    }
+    if (!ok)
+        libp2p_v2_logger_error("relay", "autorelay: reservation on %s failed after retries\n", relay);
+}
 
 static void *ipfs_relay_autorelay_thread(void *arg) {
     struct autorelay_arg *a = (struct autorelay_arg *)arg;
@@ -842,45 +857,52 @@ static void *ipfs_relay_autorelay_thread(void *arg) {
         return NULL;
     /* Give the swarm listener a moment to come up before dialing out. */
     sleep(2);
-    char *save = NULL;
-    for (char *tok = strtok_r(a->relays, ", \t\n", &save); tok != NULL;
-         tok = strtok_r(NULL, ", \t\n", &save)) {
-        /* Retry: the first reserve can race the fresh session's Identify
-         * exchange on the relay's single-threaded accept loop. The dial is
-         * cached, so retries after the first are cheap. */
-        int ok = 0;
-        for (int attempt = 0; attempt < 6 && !ok; attempt++) {
-            if (attempt > 0)
-                sleep(1);
-            libp2p_v2_logger_info("relay", "autorelay: reserving on %s (attempt %d)\n", tok, attempt + 1);
-            ok = ipfs_relay_client_reserve(a->node, tok);
+
+    /* 1. Swarm.RelayClient.StaticRelays from config. */
+    if (a->node->repo && a->node->repo->config) {
+        for (struct Libp2pLinkedList *cur = a->node->repo->config->relay_static_relays;
+             cur != NULL; cur = cur->next) {
+            if (cur->item != NULL)
+                ipfs_relay_autorelay_reserve_one(a->node, (const char *)cur->item);
         }
-        if (!ok)
-            libp2p_v2_logger_error("relay", "autorelay: reservation on %s failed after retries\n", tok);
     }
+
+    /* 2. IPFS_RELAY_STATIC env var (comma/space separated). */
+    if (a->relays != NULL) {
+        char *save = NULL;
+        for (char *tok = strtok_r(a->relays, ", \t\n", &save); tok != NULL;
+             tok = strtok_r(NULL, ", \t\n", &save))
+            ipfs_relay_autorelay_reserve_one(a->node, tok);
+    }
+
     free(a->relays);
     free(a);
     return NULL;
 }
 
-/* Start the autorelay client from the IPFS_RELAY_STATIC env var (a comma/space
- * separated list of relay multiaddrs, each ending in /p2p/<relay-peer-id>).
- * No-op if unset. Runs in the background. (Proper Swarm.RelayClient config
- * parsing is a follow-up; the env var keeps this testable today.) */
+/* Start the autorelay client. Reserves on Swarm.RelayClient.StaticRelays from
+ * the config and/or the IPFS_RELAY_STATIC env var (comma/space separated relay
+ * multiaddrs, each ending in /p2p/<relay-peer-id>). No-op if neither is set.
+ * Runs in the background. */
 int ipfs_relay_autorelay_start(struct IpfsNode *node) {
     if (node == NULL)
         return 0;
     const char *relays = getenv("IPFS_RELAY_STATIC");
-    if (relays == NULL || relays[0] == '\0')
+    int have_env = (relays != NULL && relays[0] != '\0');
+    int have_cfg = (node->repo && node->repo->config &&
+                    node->repo->config->relay_static_relays != NULL);
+    if (!have_env && !have_cfg)
         return 0;
     struct autorelay_arg *a = (struct autorelay_arg *)calloc(1, sizeof(*a));
     if (a == NULL)
         return 0;
     a->node = node;
-    a->relays = strdup(relays);
-    if (a->relays == NULL) {
-        free(a);
-        return 0;
+    if (have_env) {
+        a->relays = strdup(relays);
+        if (a->relays == NULL) {
+            free(a);
+            return 0;
+        }
     }
     pthread_t tid;
     if (pthread_create(&tid, NULL, ipfs_relay_autorelay_thread, a) != 0) {

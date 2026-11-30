@@ -71,11 +71,20 @@ IPFS_PATH="$ROOT_B" "$KUBO" config Addresses.Gateway /ip4/127.0.0.1/tcp/8399 >/d
 
 R_ADDR="/ip4/127.0.0.1/tcp/4405/p2p/$R_ID"
 
+# A: configure Swarm.RelayClient.StaticRelays = [R] (the kubo-compatible config
+# path for autorelay; the daemon reads it at startup).
+python3 - "$ROOT_A/config" "$R_ADDR" <<'EOF' || fail "A static relay config"
+import json,sys
+c=json.load(open(sys.argv[1]))
+c.setdefault("Swarm",{})["RelayClient"]={"Enabled":True,"StaticRelays":[sys.argv[2]]}
+json.dump(c,open(sys.argv[1],"w"),indent=2)
+EOF
+
 IPFS_PATH="$ROOT_R" "$CIPFS" daemon >"$LOG_R" 2>&1 & PID_R=$!
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_R" 2>/dev/null && break; sleep 0.5; done
 
-# A: c-ipfs reserver; autorelay reserves on R at startup.
-IPFS_PATH="$ROOT_A" IPFS_RELAY_STATIC="$R_ADDR" DEBUG_relay=true "$CIPFS" daemon >"$LOG_A" 2>&1 & PID_A=$!
+# A: c-ipfs reserver; autorelay reserves on R (from config) at startup.
+IPFS_PATH="$ROOT_A" DEBUG_relay=true "$CIPFS" daemon >"$LOG_A" 2>&1 & PID_A=$!
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_A" 2>/dev/null && break; sleep 0.5; done
 
 IPFS_PATH="$ROOT_B" "$KUBO" daemon >"$LOG_B" 2>&1 & PID_B=$!

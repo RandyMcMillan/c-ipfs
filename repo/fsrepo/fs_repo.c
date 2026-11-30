@@ -741,6 +741,35 @@ int fs_repo_open_config(struct FSRepo* repo) {
 		}
 	}
 
+	// Swarm.RelayClient.StaticRelays (relay client autorelay targets).
+	// "StaticRelays" is unique in the config, so search from the top.
+	int sr_pos = _find_token(data, tokens, num_tokens, 0, "StaticRelays");
+	if (sr_pos >= 0) {
+		sr_pos++;
+		if (tokens[sr_pos].type == JSMN_ARRAY) {
+			int sr_size = tokens[sr_pos].size;
+			sr_pos++;
+			repo->config->relay_static_relays = NULL;
+			struct Libp2pLinkedList* sr_last = NULL;
+			for (int i = 0; i < sr_size; i++) {
+				char* val = NULL;
+				if (!_get_json_string_value(data, tokens, num_tokens, sr_pos + i, NULL, &val))
+					break;
+				struct Libp2pLinkedList* srnode = libp2p_utils_linked_list_new();
+				if (srnode != NULL) {
+					srnode->item = val; /* takes ownership of val */
+					if (repo->config->relay_static_relays == NULL)
+						repo->config->relay_static_relays = srnode;
+					else
+						sr_last->next = srnode;
+					sr_last = srnode;
+				} else {
+					free(val);
+				}
+			}
+		}
+	}
+
 	// replication
 	curr_pos = _find_token(data, tokens, num_tokens, curr_pos, "Replication");
 	if (curr_pos >= 0) {
