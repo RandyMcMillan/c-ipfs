@@ -853,15 +853,23 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
      * already running, so the peer's own push is echoed concurrently. */
     struct Libp2pV2Stream* id_stream = libp2p_yamux_stream_open(session);
     if (id_stream != NULL) {
+        DBG_SCOPE("v2_bridge", "dial_cached: identify push start\n");
         if (libp2p_net_multistream_write_protocol(id_stream, "/multistream/1.0.0\n")) {
             char msg[256];
-            if (libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg)) &&
-                libp2p_net_multistream_write_protocol(id_stream, "/ipfs/id/1.0.0\n") &&
-                libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg))) {
+            msg[0] = 0;
+            if (!libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg))) {
+                libp2p_v2_logger_error("v2-bridge", "dial_cached: no /multistream echo\n");
+            } else if (!libp2p_net_multistream_write_protocol(id_stream, "/ipfs/id/1.0.0\n")) {
+                libp2p_v2_logger_error("v2-bridge", "dial_cached: id proposal write failed\n");
+            } else if (!libp2p_net_multistream_read_protocol(id_stream, msg, sizeof(msg))) {
+                libp2p_v2_logger_error("v2-bridge", "dial_cached: no /ipfs/id/1.0.0 echo\n");
+            } else {
+                DBG_SCOPE("v2_bridge", "dial_cached: id negotiated (%s); sending identify\n", msg);
                 ipfs_v2_listen_send_identify(id_stream, node, NULL);
             }
         }
         id_stream->close(id_stream);
+        DBG_SCOPE("v2_bridge", "dial_cached: identify push done\n");
     }
 
     if (out_session != NULL)
