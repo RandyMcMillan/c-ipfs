@@ -31,10 +31,21 @@ fail() {
             echo "$n (pid $p) DEAD" >&2
         fi
     done
+    ps -o pid,stat,etime,wchan:30,command -p "$PID_R,$PID_A,$PID_B" >&2 2>/dev/null \
+        || ps -o pid,stat,etime,command -p "$PID_R" -p "$PID_A" -p "$PID_B" >&2 2>/dev/null || true
+    ls -la "$LOG_R" "$LOG_A" "$LOG_B" >&2 2>/dev/null || true
+    # A is a Go process: SIGQUIT dumps every goroutine stack to its stderr
+    # (LOG_A) — shows exactly where autonat/autorelay/API are blocked.
+    if [ -n "$PID_A" ] && kill -0 "$PID_A" 2>/dev/null; then
+        kill -QUIT "$PID_A" 2>/dev/null || true
+        sleep 2
+        echo "--- A goroutine dump (tail) ---" >&2
+        tail -n 80 "$LOG_A" >&2 2>/dev/null || true
+    fi
     echo "--- R (c-ipfs relay) log tail (raw) ---" >&2; tail -n 30 "$LOG_R" 2>/dev/null >&2 || true
     echo "--- A (kubo behind relay) log tail (raw) ---" >&2; tail -n 30 "$LOG_A" 2>/dev/null >&2 || true
-    echo "--- A id (protocols) ---" >&2
-    IPFS_PATH="$ROOT_A" "$KUBO" id --api=/ip4/127.0.0.1/tcp/5113 2>/dev/null >&2 || true
+    echo "--- A id (protocols; stderr shown) ---" >&2
+    IPFS_PATH="$ROOT_A" "$KUBO" id --api=/ip4/127.0.0.1/tcp/5113 >&2 2>&1 || true
     echo "--- A swarm addrs ---" >&2
     IPFS_PATH="$ROOT_A" "$KUBO" swarm addrs --api=/ip4/127.0.0.1/tcp/5113 2>/dev/null >&2 || true
     echo "--- A connections to R ---" >&2
@@ -91,6 +102,7 @@ GOLOG_LOG_LEVEL="error,autorelay=debug,autonat=debug" $STDBUF env IPFS_PATH="$RO
 $STDBUF env IPFS_PATH="$ROOT_B" "$KUBO" daemon >"$LOG_B" 2>&1 & PID_B=$!
 
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_R" 2>/dev/null && break; sleep 0.5; done
+echo "R log size after ready-wait: $(wc -c <"$LOG_R" 2>/dev/null || echo missing) bytes"
 for i in $(seq 1 90); do
     A_ID=$(IPFS_PATH="$ROOT_A" "$KUBO" id --api=/ip4/127.0.0.1/tcp/5113 2>/dev/null \
            | python3 -c 'import sys,json;print(json.load(sys.stdin)["ID"])' 2>/dev/null || true)
