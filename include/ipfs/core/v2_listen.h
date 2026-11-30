@@ -36,7 +36,7 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode* local_node);
  * @return 1 on success, 0 on failure.
  */
 int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct IpfsNode* local_node,
-                                  const char* observed_addr);
+                                  const char* observed_addr, int relayed);
 
 /**
  * Handle inbound QUIC streams from a listener using the v2 libp2p stack.

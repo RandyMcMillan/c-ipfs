@@ -22,6 +22,7 @@ extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...
 extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ...);
 #include "ipfs/core/v2_dispatch.h"
 #include "ipfs/core/v2_listen.h"
+#include "ipfs/core/dcutr.h"
 #include "ipfs/core/ipfs_node.h"
 
 struct v2_listen_thread_ctx {
@@ -29,6 +30,7 @@ struct v2_listen_thread_ctx {
     struct Libp2pPeer remote_peer;
     struct IpfsNode *local_node;
     char observed_addr[128]; /* the peer's address as we see it (for Identify observedAddr) */
+    int relayed;             /* this connection arrived over a circuit relay (/p2p-circuit) */
 };
 
 /* ------------------------------------------------------------------ */
@@ -221,12 +223,44 @@ static void ipfs_v2_stream_close_deferred(struct Libp2pV2Stream *stream)
     pthread_detach(tid);
 }
 
+/* Auto-trigger DCUtR on a relayed connection: open /libp2p/dcutr on the
+ * (relayed) session and run the initiator handshake + simultaneous direct dial.
+ * Best-effort — if the peer doesn't speak DCUtR the negotiation fails and the
+ * connection simply stays relayed. Runs in its own thread so it never blocks
+ * the session's accept loop. */
+struct dcutr_autotrigger_arg {
+    struct YamuxSession *session;
+    struct IpfsNode *node;
+    char peer_id[128];
+};
+
+static void *ipfs_v2_dcutr_autotrigger_thread(void *arg)
+{
+    struct dcutr_autotrigger_arg *a = (struct dcutr_autotrigger_arg *)arg;
+    if (a == NULL)
+        return NULL;
+    /* Let the connection + identify settle before punching. */
+    usleep(300000);
+    struct Libp2pV2Stream *s = libp2p_yamux_stream_open(a->session);
+    if (s != NULL) {
+        libp2p_v2_logger_info("dcutr", "auto-trigger: initiating DCUtR to %s over relayed connection\n",
+                              a->peer_id[0] ? a->peer_id : "?");
+        if (!ipfs_dcutr_initiate(a->node, s, a->peer_id[0] ? a->peer_id : NULL))
+            libp2p_v2_logger_info("dcutr", "auto-trigger: DCUtR to %s did not complete (staying relayed)\n",
+                                  a->peer_id[0] ? a->peer_id : "?");
+        s->close(s);
+    }
+    free(a);
+    return NULL;
+}
+
 static void *ipfs_v2_listen_session_thread(void *arg)
 {
     struct v2_listen_thread_ctx *ctx = (struct v2_listen_thread_ctx *)arg;
     struct YamuxSession *session = ctx->yamux_session;
     struct IpfsNode *local_node = ctx->local_node;
     struct Libp2pPeer remote_peer = ctx->remote_peer;
+    int relayed = ctx->relayed;
     char observed_addr[128];
     snprintf(observed_addr, sizeof(observed_addr), "%s", ctx->observed_addr);
     const char *observed = observed_addr[0] ? observed_addr : NULL;
@@ -266,6 +300,27 @@ static void *ipfs_v2_listen_session_thread(void *arg)
              * trace then shows the push header with no completion and no
              * error, which reads as a hang.  Log it. */
             libp2p_v2_logger_error("v2-listen", "Outbound Identify push skipped on session %p: stream_open failed\n", (void*)session);
+        }
+    }
+
+    /* DCUtR auto-trigger: this connection arrived over a circuit relay, so try
+     * to upgrade it to a direct connection by punching to the peer. */
+    if (relayed && session != NULL) {
+        struct dcutr_autotrigger_arg *da = (struct dcutr_autotrigger_arg *)calloc(1, sizeof(*da));
+        if (da != NULL) {
+            da->session = session;
+            da->node = local_node;
+            if (remote_peer.id != NULL) {
+                size_t n = remote_peer.id_size > 0 ? remote_peer.id_size : strlen(remote_peer.id);
+                if (n >= sizeof(da->peer_id)) n = sizeof(da->peer_id) - 1;
+                memcpy(da->peer_id, remote_peer.id, n);
+                da->peer_id[n] = 0;
+            }
+            pthread_t dtid;
+            if (pthread_create(&dtid, NULL, ipfs_v2_dcutr_autotrigger_thread, da) == 0)
+                pthread_detach(dtid);
+            else
+                free(da);
         }
     }
 
@@ -531,7 +586,7 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
 #endif /* HAS_LSQUIC */
 
 int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct IpfsNode *local_node,
-                                  const char *observed_addr)
+                                  const char *observed_addr, int relayed)
 {
     if (!conn_stream || !local_node) {
         if (conn_stream)
@@ -627,6 +682,7 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct Ipf
     ctx->yamux_session = yamux_sess;
     ctx->remote_peer = remote_peer;
     ctx->local_node = local_node;
+    ctx->relayed = relayed;
     if (observed_addr != NULL)
         snprintf(ctx->observed_addr, sizeof(ctx->observed_addr), "%s", observed_addr);
 
@@ -688,5 +744,5 @@ int ipfs_v2_listen_handler(int fd, struct IpfsNode *local_node)
     /* The fd is now owned by tcp_stream; the inbound handler closes it on all
      * paths (via conn_stream->close). */
     return ipfs_v2_handle_inbound_stream(tcp_stream, local_node,
-                                         observed_addr[0] ? observed_addr : NULL);
+                                         observed_addr[0] ? observed_addr : NULL, 0);
 }

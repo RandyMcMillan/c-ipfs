@@ -227,13 +227,18 @@ int ipfs_dcutr_initiate(struct IpfsNode *node, struct Libp2pV2Stream *stream, co
     /* Negotiate /libp2p/dcutr (the stream is raw; the caller opened it on the
      * relayed connection). */
     char proto[128];
+    proto[0] = 0;
     if (!libp2p_net_multistream_write_protocol(stream, "/multistream/1.0.0\n") ||
         !libp2p_net_multistream_read_protocol(stream, proto, sizeof(proto)) ||
-        strcmp(proto, "/multistream/1.0.0\n") != 0 ||
-        !libp2p_net_multistream_write_protocol(stream, DCUTR_PROTOCOL_ID "\n") ||
+        strcmp(proto, "/multistream/1.0.0\n") != 0) {
+        libp2p_v2_logger_error("dcutr", "initiate: multistream header negotiation failed (got '%s')\n", proto);
+        return 0;
+    }
+    proto[0] = 0;
+    if (!libp2p_net_multistream_write_protocol(stream, DCUTR_PROTOCOL_ID "\n") ||
         !libp2p_net_multistream_read_protocol(stream, proto, sizeof(proto)) ||
         strcmp(proto, DCUTR_PROTOCOL_ID "\n") != 0) {
-        libp2p_v2_logger_error("dcutr", "initiate: protocol negotiation failed\n");
+        libp2p_v2_logger_error("dcutr", "initiate: peer did not accept %s (got '%s')\n", DCUTR_PROTOCOL_ID, proto);
         return 0;
     }
 
