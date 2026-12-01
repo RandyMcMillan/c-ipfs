@@ -34,7 +34,9 @@ A_API=4614; A_SWARM=4615; A_GW=4616
 ROOT_H_LOG=$(mktemp /tmp/helia-interop-hlog.XXXXXX)
 ROOT_A=$(mktemp -d /tmp/helia-interop-A.XXXXXX)
 LOG_A="$ROOT_A/daemon.log"
-PID_H=""; PID_A=""
+PID_H=""; PID_A=""; PID_B=""
+ROOT_B=$(mktemp -d /tmp/helia-interop-B.XXXXXX)
+LOG_B="$ROOT_B/daemon.log"
 
 fail() {
     echo "FAIL: $1" >&2
@@ -46,6 +48,7 @@ fail() {
 cleanup() {
     [ -n "$PID_H" ] && kill "$PID_H" 2>/dev/null || true
     [ -n "$PID_A" ] && kill -9 "$PID_A" 2>/dev/null || true
+    [ -n "$PID_B" ] && kill -9 "$PID_B" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -134,6 +137,41 @@ if [ "$SURVIVED" -ge "$PERSIST_MIN_SECS" ]; then
     echo "PASS: connection to Helia alive ${SURVIVED}s after reserve"
 else
     fail "connection to Helia dropped ~${SURVIVED}s after reserve (must survive ${PERSIST_MIN_SECS}s — yamux FIN regression? see docs/INTEROP.md)"
+fi
+
+echo "== Test 4: c-ipfs ping -> Helia (JS ping responder) =="
+PONG=$(IPFS_PATH="$ROOT_A" timeout 20 "$CIPFS" ping "$H_ADDR" 2>&1) || fail "ping CLI failed: $PONG"
+echo "$PONG" | grep -qi "pong\|round-trip\|time=" || fail "no pong from Helia: $PONG"
+echo "PASS: c-ipfs pinged Helia over the direct connection"
+
+echo "== Test 5: c-ipfs circuit-dial through the Helia relay =="
+# B (c-ipfs) -> hop CONNECT via Helia's JS relay -> A (c-ipfs). Exercises
+# the circuit-dial client against a JS relay server, then the DCUtR
+# auto-trigger should upgrade the relayed connection (both ends c-ipfs).
+IPFS_PATH="$ROOT_B" "$CIPFS" init >/dev/null 2>&1 || fail "B init"
+python3 - "$ROOT_B/config" <<'EOF' || fail "B config"
+import json,sys
+c=json.load(open(sys.argv[1])); c["Bootstrap"]=[]
+c["Addresses"]["API"]="/ip4/127.0.0.1/tcp/4617"
+c["Addresses"]["Swarm"]=["/ip4/127.0.0.1/tcp/4618"]
+c["Addresses"]["Gateway"]="/ip4/127.0.0.1/tcp/4619"
+json.dump(c,open(sys.argv[1],"w"),indent=2)
+EOF
+IPFS_PATH="$ROOT_B" DEBUG_relay=true DEBUG_dcutr=true "$CIPFS" daemon >"$LOG_B" 2>&1 & PID_B=$!
+for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_B" 2>/dev/null && break; sleep 0.5; done
+CIRC="$H_ADDR/p2p-circuit/p2p/$A_ID"
+IPFS_PATH="$ROOT_B" "$CIPFS" swarm connect "$CIRC" >"$ROOT_B/connect.out" 2>&1     || fail "circuit dial via Helia failed: $(cat "$ROOT_B/connect.out")"
+grep -aq "circuit dial: connected to $A_ID through the relay" "$LOG_B"     || fail "B log missing circuit-dial success via Helia"
+echo "PASS: c-ipfs circuit-dialed through the Helia (JS) relay"
+UP=""
+for i in $(seq 1 30); do
+    if grep -aq "hole punch: direct connection" "$LOG_A" "$LOG_B" 2>/dev/null; then UP=1; break; fi
+    sleep 0.5
+done
+if [ -n "$UP" ]; then
+    echo "PASS: relayed connection via Helia upgraded to direct (DCUtR)"
+else
+    echo "WARN: no DCUtR upgrade observed via Helia relay (relayed path still verified)"
 fi
 
 cleanup
