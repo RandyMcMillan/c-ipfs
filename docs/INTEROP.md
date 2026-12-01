@@ -116,6 +116,11 @@ failure.
 | c-ipfs as reserver → c-ipfs relay, kubo dials through | `test/scripts/test_cipfs_relay_client.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs ↔ kubo: noise / swarm connect / QUIC / ipns-pubsub | `test/scripts/test_kubo_*.sh` | `kubo-interop.yml` |
 | c-libnostr ↔ nostr-tools (JS): NIP-01 sign/verify round-trip | `test/scripts/test_nostr_interop.sh` | `helia-interop.yml` |
+| c-ipfs ← kubo: data layer (file/dir/chunked/dag-cbor fetch, byte-exact) | `test/scripts/test_kubo_dag.sh` | `helia-interop.yml` (kubo-relay-interop job) |
+| c-ipfs vs kubo: importer CID parity (single-block exact) | `test/scripts/test_cid_parity.sh` (`STRICT_PARITY=1` gates known-gaps) | `helia-interop.yml` (kubo-relay-interop job) |
+| c-ipfs ↔ kubo: WebSocket listener (dial gated: `WS_DIAL_TEST=1`) | `test/scripts/test_kubo_ws.sh` | `helia-interop.yml` (kubo-relay-interop job) |
+| c-ipfs ← public network: gh-pages manifest CIDs (self-verifying sha256) | `test/scripts/test_public_fetch.sh` | `helia-interop.yml` (public-fetch job) |
+| c-libp2p ↔ libp2p-js: subsystem suite (identify/ping/FIN-storm/mux) | `helia/compat-suite.js` (via `test_helia_interop.sh` Test 6) | `helia-interop.yml` |
 
 Local entry points: `make test-helia`, `make helia-serve`, `make helia`.
 

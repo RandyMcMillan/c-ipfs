@@ -126,12 +126,51 @@ jobs:
           ./test/scripts/test_cipfs_circuit_dial.sh ./main/ipfs
           chmod +x test/scripts/test_kubo_ws.sh
           ./test/scripts/test_kubo_ws.sh ./main/ipfs "$KUBO_BIN"
+          chmod +x test/scripts/test_kubo_dag.sh test/scripts/test_cid_parity.sh
+          ./test/scripts/test_kubo_dag.sh ./main/ipfs "$KUBO_BIN"
+          ./test/scripts/test_cid_parity.sh ./main/ipfs "$KUBO_BIN"
 
       - name: Upload daemon logs on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: kubo-relay-fail-logs
+          path: ci-fail-logs/
+          if-no-files-found: ignore
+
+  public-fetch:
+    # Fetches gh-pages-manifest CIDs from the PUBLIC IPFS network with a
+    # c-ipfs daemon on the default bootstrap. Dispatch-only workflow, so the
+    # public-network dependency is opt-in by construction.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      HAS_LSQUIC: true
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/prepare-repo
+
+      - uses: ./.github/actions/install-build-deps
+
+      - uses: ./.github/actions/build-c-ipfs
+        with:
+          has-shared-cache: 'false'
+          build-tests: false
+
+      - name: Run the public fetch test
+        run: |
+          chmod +x test/scripts/test_public_fetch.sh
+          TIMEOUT_SECS=420 ./test/scripts/test_public_fetch.sh ./main/ipfs
+
+      - name: Upload daemon logs on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: public-fetch-fail-logs
           path: ci-fail-logs/
           if-no-files-found: ignore
 
