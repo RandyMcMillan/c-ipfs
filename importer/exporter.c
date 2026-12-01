@@ -5,6 +5,7 @@
 #include "ipfs/cid/cid.h"
 #include "ipfs/core/http_request.h"
 #include "ipfs/importer/exporter.h"
+#include "ipfs/blocks/block.h"
 #include "ipfs/merkledag/merkledag.h"
 #include "ipfs/merkledag/node.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
@@ -287,6 +288,66 @@ int ipfs_exporter_cat_node(struct HashtableNode* node, struct IpfsNode* local_no
 	}
 
 	return 1;
+}
+
+/* CID-aware block fetch: unlike ipfs_exporter_get_node (which builds a
+ * v0/dag-pb want and protobuf-decodes the result), this passes the real CID
+ * to bitswap — response CIDs must compare equal to the want — and keeps
+ * non-dag-pb blocks as raw bytes instead of forcing a UnixFS/protobuf
+ * decode. dag-cbor/raw fetches failed on both counts before. */
+int ipfs_exporter_get_node_with_cid(struct IpfsNode* local_node, const struct Cid* cid, struct HashtableNode** result) {
+	if (local_node == NULL || cid == NULL || result == NULL)
+		return 0;
+	const unsigned char* dg = NULL;
+	size_t dg_len = 0;
+	if (!ipfs_cid_digest(cid, &dg, &dg_len))
+		return 0;
+	*result = NULL;
+
+	if (ipfs_merkledag_get(dg, dg_len, result, local_node->repo))
+		return 1;
+
+	if (local_node->mode != MODE_OFFLINE && local_node->exchange != NULL && local_node->exchange->GetBlock != NULL) {
+		struct Block* block = NULL;
+		if (local_node->exchange->GetBlock(local_node->exchange, (struct Cid*)cid, &block) && block != NULL) {
+			int retVal = 0;
+			if (cid->codec == CID_DAG_PROTOBUF) {
+				if (ipfs_hashtable_node_protobuf_decode(block->data, block->data_length, result)) {
+					(*result)->hash_size = dg_len;
+					(*result)->hash = (unsigned char*)malloc(dg_len);
+					if ((*result)->hash != NULL) {
+						memcpy((*result)->hash, dg, dg_len);
+						retVal = 1;
+					} else {
+						ipfs_hashtable_node_free(*result);
+						*result = NULL;
+					}
+				}
+			} else {
+				*result = (struct HashtableNode*)calloc(1, sizeof(struct HashtableNode));
+				if (*result != NULL) {
+					(*result)->data = (unsigned char*)malloc(block->data_length > 0 ? block->data_length : 1);
+					if ((*result)->data != NULL) {
+						memcpy((*result)->data, block->data, block->data_length);
+						(*result)->data_size = block->data_length;
+						(*result)->hash = (unsigned char*)malloc(dg_len);
+						if ((*result)->hash != NULL) {
+							memcpy((*result)->hash, dg, dg_len);
+							(*result)->hash_size = dg_len;
+							retVal = 1;
+						}
+					}
+					if (!retVal) {
+						ipfs_hashtable_node_free(*result);
+						*result = NULL;
+					}
+				}
+			}
+			ipfs_block_free(block);
+			return retVal;
+		}
+	}
+	return 0;
 }
 
 int ipfs_exporter_object_cat_to_file(struct IpfsNode *local_node, unsigned char* hash, int hash_size, FILE* file) {

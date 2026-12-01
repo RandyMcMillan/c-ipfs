@@ -77,21 +77,38 @@ int ipfs_cid_from_bytes(const unsigned char* incoming, size_t incoming_size, str
 	if (!ipfs_cid_codec_supported((int)version, (int)codec))
 		return 0;
 
-	/* Parse the multihash (varint code, varint length, digest) and store the
-	 * bare digest like the CIDv0 path does — the blockstore, bitswap wants,
-	 * and hash verification all key on the digest. Storing the multihash
-	 * prefix here made CIDv1 bitswap wants unanswerable (observed: dag-cbor
-	 * fetch stalls forever while Qm fetches on the same connection work). */
-	size_t mh_code_len = 0;
-	varint_decode(&incoming[pos], incoming_size - pos, &mh_code_len);
-	if (mh_code_len == 0)
-		return 0;
-	size_t mh_len_len = 0;
-	unsigned long long mh_len = varint_decode(&incoming[pos + mh_code_len], incoming_size - pos - mh_code_len, &mh_len_len);
-	if (mh_len_len == 0 || pos + mh_code_len + mh_len_len + mh_len > incoming_size)
-		return 0;
-	*cid = ipfs_cid_new((int)version, &incoming[pos + mh_code_len + mh_len_len], (size_t)mh_len, (int)codec);
+	/* CIDv1 keeps the FULL multihash in cid->hash (the identity-multihash
+	 * round-trip and ipfs_cid_to_string depend on it). Consumers that need
+	 * the bare digest (blockstore keys, bitswap wants, hash verification)
+	 * must go through ipfs_cid_digest(). */
+	*cid = ipfs_cid_new((int)version, &incoming[pos], incoming_size - pos, (int)codec);
 	return *cid != NULL;
+}
+
+/* Digest view of a CID's multihash: v0 stores the bare digest already;
+ * v1 stores the full multihash (varint code, varint len, digest) — parse
+ * and return the digest. Pointers alias cid->hash. */
+int ipfs_cid_digest(const struct Cid* cid, const unsigned char** digest, size_t* digest_len) {
+	if (cid == NULL || digest == NULL || digest_len == NULL || cid->hash == NULL)
+		return 0;
+	if (cid->version == 0) {
+		*digest = cid->hash;
+		*digest_len = cid->hash_length;
+		return 1;
+	}
+	size_t pos = 0;
+	size_t n = 0;
+	varint_decode(&cid->hash[pos], cid->hash_length - pos, &n); /* mh code */
+	if (n == 0 || n >= cid->hash_length)
+		return 0;
+	pos += n;
+	unsigned long long len = varint_decode(&cid->hash[pos], cid->hash_length - pos, &n); /* mh len */
+	if (n == 0 || pos + n + len > cid->hash_length)
+		return 0;
+	pos += n;
+	*digest = &cid->hash[pos];
+	*digest_len = (size_t)len;
+	return 1;
 }
 
 

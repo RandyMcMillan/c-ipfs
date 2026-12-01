@@ -24,6 +24,10 @@ int ipfs_exporter_to_file(const unsigned char* hash, const char* file_name, stru
  * @returns true(1) on success, otherwise false(0)
  */
 int ipfs_exporter_get_node(struct IpfsNode* local_node, const unsigned char* hash, const size_t hash_size, struct HashtableNode** result);
+/* CID-aware fetch: real CID to bitswap (response matching works for v1) and
+ * raw bytes kept for non-dag-pb codecs. */
+struct Cid;
+int ipfs_exporter_get_node_with_cid(struct IpfsNode* local_node, const struct Cid* cid, struct HashtableNode** result);
 
 int ipfs_exporter_object_get(int argc, char** argv);
 

@@ -92,9 +92,21 @@ struct Block* ipfs_bitswap_block_to_ipfs_block(const struct BitswapBlock* bb) {
 			free(cid_bytes);
 			return NULL;
 		}
+	} else if (bb->prefix_size >= 4 && bb->prefix[0] == 0x01 &&
+	           bb->prefix[bb->prefix_size-2] == 0x12 && bb->prefix[bb->prefix_size-1] == 0x20) {
+		// CIDv1: prefix is version + codec + sha2-256 multihash header
+		// (e.g. 01 71 12 20 for dag-cbor); append the digest of the data.
+		cid_size = bb->prefix_size + 32;
+		cid_bytes = (unsigned char*) malloc(cid_size);
+		if (cid_bytes == NULL)
+			return NULL;
+		memcpy(cid_bytes, bb->prefix, bb->prefix_size);
+		if (!libp2p_crypto_hashing_sha256(bb->bytes, bb->bytes_size, cid_bytes + bb->prefix_size)) {
+			free(cid_bytes);
+			return NULL;
+		}
 	} else {
 		fprintf(stderr, "[BITSWAP_BLOCK_TO_IPFS] unsupported prefix, returning NULL\n");
-		// TODO: CIDv1 reconstruction from prefix + hash(data).
 		return NULL;
 	}
 

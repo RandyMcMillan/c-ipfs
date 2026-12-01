@@ -13,7 +13,7 @@
 // https://github.com/multiformats/multicodec/blob/master/table.csv
 #define CID_RAW 0x55
 #define CID_DAG_PROTOBUF 0x70
-#define CID_DAG_CBOR 0x51
+#define CID_DAG_CBOR 0x71 /* dag-cbor (0x51 is plain cbor, NOT dag-cbor) */
 #define CID_GIT_RAW 0x78
 #define CID_ETHEREUM_BLOCK 0x90
 #define CID_ETHEREUM_BLOCKLIST 0x91
@@ -113,6 +113,10 @@ int ipfs_cid_decode_hash_from_base58(const unsigned char* incoming, size_t incom
  * @returns true(1) on success, false(0) otherwise
  */
 int ipfs_cid_decode_hash_from_ipfs_ipns_string(const char* incoming, struct Cid** cid);
+
+/* Digest view of a CID multihash (v0: hash as-is; v1: multihash parsed).
+ * Pointers alias cid->hash. Needed by blockstore/bitswap/hash-verify paths. */
+int ipfs_cid_digest(const struct Cid* cid, const unsigned char** digest, size_t* digest_len);
 
 /**
  * Turn a cid into a base 58 of a multihash of the cid hash
