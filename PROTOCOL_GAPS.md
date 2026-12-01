@@ -109,6 +109,7 @@
 
 ### 10. DAG-CBOR Codec
 - **Status (2026-11-30):** `decode/retrieval verified vs kubo; encode round-trip + dag put/get CLI remaining` — `ipld/dag_cbor.c` (468 lines) is real (value model, tag-42 links, encode+decode), not a stub. `ipfs cat <dag-cbor-cid>` now returns raw block bytes (non-UnixFS leaf fallback added to `ipfs_exporter_cat_node`) and matches `kubo block get` byte-for-byte (`test_kubo_dag.sh` Test 4). Remaining: `ipfs dag put/get` CLI and encode-side parity.
+- **Open bug (2026-11-30):** `cat` of a dag-cbor CID stalls AFTER `/ipfs/bitswap/1.2.0` negotiates (rc=124, block never arrives) while Qm-CID fetches on the same connection succeed — want construction/sending for CIDv1 content is the suspect. Repro in `test_kubo_dag.sh` Test 4.
 - **Was:** `not started`
 - **Root cause:** Only DAG-PB and raw codecs exist.
 - **What Kubo does:** Stores and traverses DAG-CBOR objects natively (used by IPNS, some IPLD apps).
@@ -241,6 +242,24 @@
 - **Files:** `c-libp2p/v2/src/net/ws_dial.c` (text-frame flag), new `nostr/nostr_ws.c` or c-libnostr relay-client transport shim, `core/daemon.c` wiring.
 - **NIP-34 (git events) is the primary payload:** kind 30617 repo announcements + 30618 maintainer lists, patches (1617) / issues (1621) as the collaboration layer. Pieces already in-tree: `nostr/git.c` (event builders), `scripts/nostr_nip34_pr_patch.sh`, and the helia harness's gnostr bridge (`helia/gnostr-publish.js`, `helia/git-remote-gnostr.js` — clones repos announced on the `gnostr` topic, which the headless relay advertises via its `/git/repo` smart-http endpoint). The ws/wss nostr comms above are what let the DAEMON itself publish/subscribe NIP-34 events instead of relying on external tooling; longer term this is the transport for git-over-nostr repo sync between c-ipfs nodes.
 - **Complexity:** Medium (ws plumbing exists; TLS + JSON protocol are the bulk)
+
+### 26. `ipfs get`: online fetch + directory recursion
+- **Priority: P1** (recorded 2026-11-30). `ipfs get` builds an OFFLINE node (`cmd/ipfs/get.c` → `ipfs_node_offline_new`), so it cannot fetch remote content at all — only `cat` (via the daemon API) fetches. It also has no directory recursion (`ipfs_exporter_to_file` handles files+chunks only). Found while writing `test_kubo_dag.sh` (Test 2 fetches dir children by CID as a workaround). Fix: route `get` through the API like `cat` does, and add dir-node walking to the exporter.
+
+### 27. HTTP API surface completion
+- **Priority: P2** (recorded 2026-11-30). Missing endpoints force tests/tooling to shell out to kubo: `ls`, `refs`, `dag` (put/get/resolve), `block` (get/put/stat), `pubsub` (pub/sub/ls/peers), `pin`, `repo stat` completeness. `core/api_kubo_rpc.c` + `core/http_request.c` cover a subset today. Each new endpoint should note its kubo-compat shape.
+
+### 28. CAR import/export (`dag export` / `dag import`)
+- **Priority: P2** (recorded 2026-11-30). Not tracked before. The gh-pages deploy publishes `repo.car` (whole-repo CAR) — c-ipfs cannot ingest it. CAR v1 parsing (varint-framed sections, CID+block) would also give a fast offline content-import path and a testable interchange format vs kubo.
+
+### 29. WebTransport transport
+- **Priority: P3** (recorded 2026-11-30). kubo 0.43 ships `/webtransport` (QUIC+HTTP/3); browsers prefer it over WS. Untracked until now; lsquic does not provide the HTTP/3 layer, so this is a larger lift than WS was. Revisit after WS dial rewrite (#16).
+
+### 30. mDNS / local network discovery
+- **Priority: P3** (recorded 2026-11-30). `_ipfs-discovery._udp` multicast — how kubo nodes find each other on a LAN without bootstrap config. Would make the two-machine nat-test zero-config. Untracked until now.
+
+### 31. UnixFS produce-side DAG parity (multi-chunk + directories)
+- **Priority: P2** (recorded 2026-11-30). `ipfs add` CID parity vs kubo is EXACT for single-block files including the 256KiB boundary (empty-EOF-node bug fixed 2026-11-30). For multi-chunk files and directories the produced DAG shape diverges (layout/tree shape and dir-node link layout differ from kubo's balanced profile) — content is still fetch/reassembly-exact in the consume direction. Gate: `STRICT_PARITY=1 test/scripts/test_cid_parity.sh`. Fix: match kubo's balanced-tree fanout (174) + dir link ordering, then un-gate.
 
 ---
 
