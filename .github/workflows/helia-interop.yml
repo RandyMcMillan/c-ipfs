@@ -124,6 +124,8 @@ jobs:
           ./test/scripts/test_kubo_relay.sh ./main/ipfs "$KUBO_BIN"
           ./test/scripts/test_cipfs_relay_client.sh ./main/ipfs "$KUBO_BIN"
           ./test/scripts/test_cipfs_circuit_dial.sh ./main/ipfs
+          chmod +x test/scripts/test_kubo_ws.sh
+          ./test/scripts/test_kubo_ws.sh ./main/ipfs "$KUBO_BIN"
 
       - name: Upload daemon logs on failure
         if: failure()
