@@ -55,6 +55,8 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 		libp2p_utils_vector_add(retVal, ipfs_bitswap_build_protocol_handler(node));
 		// ping (/ipfs/ping/1.0.0)
 		libp2p_utils_vector_add(retVal, ipfs_ping_build_protocol_handler());
+		// gossipsub (/meshsub/1.1.0)
+		libp2p_utils_vector_add(retVal, ipfs_pubsub_build_protocol_handler());
 		// identify push receiver (/ipfs/id/push/1.0.0)
 		libp2p_utils_vector_add(retVal, ipfs_identify_push_build_protocol_handler());
 		// circuit relay v2 hop/stop

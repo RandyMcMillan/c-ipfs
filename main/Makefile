@@ -62,6 +62,7 @@ OBJS = main.o \
 	../multibase/multibase.o \
 	../namesys/*.o \
 	../pin/pin.o \
+	../pubsub/*.o \
 	../repo/init.o \
 	../repo/fsrepo/*.o \
 	../repo/config/*.o \

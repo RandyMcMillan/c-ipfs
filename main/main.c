@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -99,6 +100,7 @@ void strip_quotes(int argc, char** argv) {
 #define CAT 5
 #define DAEMON 6
 #define PING 7
+#define PUBSUB 30
 #define GET 8
 #define NAME 9
 #define SWARM 10
@@ -188,6 +190,9 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("ping", argv[index]) == 0) {
 		return PING;
 	}
+	if (strcmp("pubsub", argv[index]) == 0) {
+		return PUBSUB;
+	}
 	if (strcmp("get", argv[index]) == 0) {
 		return GET;
 	}
@@ -249,6 +254,46 @@ int main(int argc, char** argv) {
 			case (PING):
 				retVal = ipfs_ping(argc, argv);
 				break;
+			case (PUBSUB): {
+				/* ipfs pubsub pub <peer-multiaddr> <topic> <message>
+				 * ipfs pubsub sub <peer-multiaddr> <topic> [seconds] */
+				int vi = args->verb_index;
+				if (args->argc < vi + 4) {
+					fprintf(stderr, "usage: ipfs pubsub pub <peer> <topic> <msg> | ipfs pubsub sub <peer> <topic> [secs]\n");
+					retVal = 1;
+					break;
+				}
+				struct FSRepo* ps_repo = NULL;
+				char* ps_path = NULL;
+				if (!ipfs_repo_get_directory(args->argc, args->argv, &ps_path) ||
+				    !ipfs_repo_fsrepo_new(ps_path, NULL, &ps_repo) ||
+				    !ipfs_repo_fsrepo_open(ps_repo)) {
+					fprintf(stderr, "pubsub: cannot open repo\n");
+					retVal = 1;
+					break;
+				}
+				struct IpfsNode ps_node;
+				memset(&ps_node, 0, sizeof(ps_node));
+				ps_node.repo = ps_repo;
+				ps_node.identity = ps_repo->config->identity;
+				const char* ps_peer = args->argv[vi + 2];
+				const char* ps_topic = args->argv[vi + 3];
+				if (strcmp(args->argv[vi + 1], "pub") == 0 && args->argc >= vi + 5) {
+					retVal = ipfs_pubsub_pub(&ps_node, ps_peer, ps_topic, args->argv[vi + 4]) ? 0 : 1;
+				} else if (strcmp(args->argv[vi + 1], "sub") == 0) {
+					int secs = args->argc >= vi + 5 ? atoi(args->argv[vi + 4]) : 15;
+					retVal = ipfs_pubsub_sub(&ps_node, ps_peer, ps_topic, secs) ? 0 : 1;
+				} else {
+					fprintf(stderr, "usage: ipfs pubsub pub <peer> <topic> <msg> | ipfs pubsub sub <peer> <topic> [secs]\n");
+					retVal = 1;
+				}
+				/* The yamux session's reader thread races teardown at process
+				 * exit (nondeterministic crash -> bogus exit code); the OS
+				 * reclaims everything, so exit hard after flushing. */
+				fflush(stdout);
+				fflush(stderr);
+				_exit(retVal);
+			}
 			case (NAME):
 				retVal = ipfs_name(args);
 				break;

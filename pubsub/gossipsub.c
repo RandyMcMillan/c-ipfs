@@ -190,3 +190,152 @@ int gossipsub_parse_control(const uint8_t *buf, size_t len, gossip_graft_t *out_
     }
     return 0;
 }
+
+/* ------------------------------------------------------------------ */
+/* RPC layer: pubsub.RPC { subscriptions=1, publish=2, control=3 }     */
+/* SubOpts { subscribe=1, topicid=2 }                                  */
+/* Message { from=1, data=2, seqno=3, topic=4, signature=5, key=6 }    */
+/* ------------------------------------------------------------------ */
+
+int gossipsub_encode_signable(const uint8_t *from, size_t from_len,
+                              const uint8_t *data, size_t data_len,
+                              const uint8_t seqno[8],
+                              const char *topic,
+                              uint8_t *out, size_t cap) {
+    size_t off = 0;
+    size_t tlen = strlen(topic);
+    if (cap < from_len + data_len + tlen + 64) return -1;
+    off += encode_tag(1, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(from_len, out + off);
+    memcpy(out + off, from, from_len); off += from_len;
+    off += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(data_len, out + off);
+    memcpy(out + off, data, data_len); off += data_len;
+    off += encode_tag(3, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(8, out + off);
+    memcpy(out + off, seqno, 8); off += 8;
+    off += encode_tag(4, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(tlen, out + off);
+    memcpy(out + off, topic, tlen); off += tlen;
+    return (int)off;
+}
+
+int gossipsub_encode_message(const uint8_t *from, size_t from_len,
+                             const uint8_t *data, size_t data_len,
+                             const uint8_t seqno[8],
+                             const char *topic,
+                             const uint8_t *sig, size_t sig_len,
+                             const uint8_t *key, size_t key_len,
+                             uint8_t *out, size_t cap) {
+    size_t off = 0;
+    size_t tlen = strlen(topic);
+    if (cap < from_len + data_len + tlen + sig_len + key_len + 96) return -1;
+    off += encode_tag(1, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(from_len, out + off);
+    memcpy(out + off, from, from_len); off += from_len;
+    off += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(data_len, out + off);
+    memcpy(out + off, data, data_len); off += data_len;
+    off += encode_tag(3, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(8, out + off);
+    memcpy(out + off, seqno, 8); off += 8;
+    off += encode_tag(4, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(tlen, out + off);
+    memcpy(out + off, topic, tlen); off += tlen;
+    off += encode_tag(5, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(sig_len, out + off);
+    memcpy(out + off, sig, sig_len); off += sig_len;
+    off += encode_tag(6, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(key_len, out + off);
+    memcpy(out + off, key, key_len); off += key_len;
+    return (int)off;
+}
+
+int gossipsub_encode_rpc_publish(const uint8_t *msg, size_t msg_len,
+                                 uint8_t *out, size_t cap) {
+    size_t off = 0;
+    if (cap < msg_len + 16) return -1;
+    off += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(msg_len, out + off);
+    memcpy(out + off, msg, msg_len); off += msg_len;
+    return (int)off;
+}
+
+int gossipsub_encode_rpc_subscribe(const char *topic, uint8_t *out, size_t cap) {
+    size_t off = 0;
+    size_t tlen = strlen(topic);
+    uint8_t sub[300];
+    size_t so = 0;
+    if (cap < tlen + 32 || tlen > 250) return -1;
+    so += encode_tag(1, WIRE_TYPE_VARINT, sub + so);
+    so += encode_varint(1, sub + so); /* subscribe = true */
+    so += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, sub + so);
+    so += encode_varint(tlen, sub + so);
+    memcpy(sub + so, topic, tlen); so += tlen;
+    off += encode_tag(1, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(so, out + off);
+    memcpy(out + off, sub, so); off += so;
+    return (int)off;
+}
+
+/* Parse an RPC. For every publish entry, fills topic/data/from (pointers
+ * into buf) and returns 1; a subscriptions-only RPC returns 2; anything
+ * else returns 0. Signature verification is the caller's job (kubo signs;
+ * we accept). */
+int gossipsub_parse_rpc(const uint8_t *buf, size_t len,
+                        const uint8_t **topic, size_t *topic_len,
+                        const uint8_t **data, size_t *data_len,
+                        const uint8_t **from, size_t *from_len) {
+    size_t off = 0;
+    int saw_sub = 0;
+    while (off < len) {
+        uint64_t key;
+        size_t n = decode_varint(buf + off, len - off, &key);
+        if (!n) break;
+        off += n;
+        uint32_t field = (uint32_t)(key >> 3);
+        uint8_t wt = (uint8_t)(key & 0x07);
+        if (wt != WIRE_TYPE_LENGTH_DELIMITED) {
+            uint64_t dummy;
+            off += decode_varint(buf + off, len - off, &dummy);
+            continue;
+        }
+        uint64_t flen;
+        n = decode_varint(buf + off, len - off, &flen);
+        if (!n || off + n + flen > len) break;
+        off += n;
+        if (field == 1) {
+            saw_sub = 1;
+            off += flen;
+            continue;
+        }
+        if (field == 2) {
+            /* Message */
+            size_t moff = off, mend = off + (size_t)flen;
+            while (moff < mend) {
+                uint64_t mk;
+                n = decode_varint(buf + moff, mend - moff, &mk);
+                if (!n) break;
+                moff += n;
+                uint32_t mf = (uint32_t)(mk >> 3);
+                uint8_t mwt = (uint8_t)(mk & 0x07);
+                if (mwt != WIRE_TYPE_LENGTH_DELIMITED) {
+                    uint64_t dummy;
+                    moff += decode_varint(buf + moff, mend - moff, &dummy);
+                    continue;
+                }
+                uint64_t mlen;
+                n = decode_varint(buf + moff, mend - moff, &mlen);
+                if (!n || moff + n + mlen > mend) break;
+                moff += n;
+                if (mf == 1 && from) { *from = buf + moff; *from_len = (size_t)mlen; }
+                else if (mf == 2 && data) { *data = buf + moff; *data_len = (size_t)mlen; }
+                else if (mf == 4 && topic) { *topic = buf + moff; *topic_len = (size_t)mlen; }
+                moff += mlen;
+            }
+            return 1;
+        }
+        off += flen;
+    }
+    return saw_sub ? 2 : 0;
+}
