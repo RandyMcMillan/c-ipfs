@@ -105,6 +105,25 @@ failure.
   `PERSIST_MIN_SECS`=25 s — two ping intervals — after RESERVE; hard gate,
   runs in CI).
 
+### JS-initiated ping streams: echo lost to a FIN race
+
+- **Was:** `@libp2p/ping` against the c-ipfs TCP listener returned 0-1 of 3
+  pongs (flaky); kubo-initiated ping was unaffected.
+- **Root cause (found 2026-12-01):** `@libp2p/ping` sends its 32 bytes and
+  immediately closes the stream's write side (FIN) while still expecting the
+  echo — standard yamux half-close. The v2 reader routes the payload, then
+  processes the FIN and sets `ctx->closed`; `yamux_stream_write` treated
+  `closed` as full-close and refused the echo whenever the reader thread won
+  the race against the ping-handler thread. The echo frame never left, JS
+  saw "transport closed with empty read buffer", ping timed out.
+- **Fix:** c-libp2p v2 `yamux_stream_write` now gates on `fin_sent` (we sent
+  FIN, or the peer RST) instead of `closed` (peer FIN = read-side EOF only).
+  Writes after a peer FIN are legal yamux and required by half-close
+  semantics.
+- **Regression gate:** `helia/compat-suite.js` (via
+  `test_helia_interop.sh` Test 6) — ping x3, a 25-stream sequential FIN
+  storm, and 10 concurrent raw ping streams must all pass.
+
 ## Test matrix
 
 | Pair | Script | CI |

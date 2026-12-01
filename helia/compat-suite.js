@@ -40,22 +40,41 @@ function check (name, ok, detail = '') {
   if (!ok) failures++
 }
 
+/* Every network await gets a deadline: a stream that opens but never
+ * answers must fail the check, not hang the suite (observed: an unbounded
+ * ping parked the whole suite for >10 minutes). */
+function withTimeout (promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(label + ' timed out after ' + ms + 'ms')), ms))
+  ])
+}
+
+setTimeout(() => {
+  console.log('FAIL: suite global watchdog (180s) fired')
+  process.exit(1)
+}, 180000).unref()
+
 const node = await createLibp2p({
   transports: [tcp()],
   connectionEncrypters: [noise()],
   streamMuxers: [yamux()],
   peerDiscovery: [],
-  services: { identify: identify(), ping: ping({ interval: 0 }) } // no auto-ping: we drive it
+  services: { identify: identify(), ping: ping({ maxOutboundStreams: 16 }) }
 })
 
 try {
-  const conn = await node.dial(multiaddr(target))
+  const conn = await withTimeout(node.dial(multiaddr(target)), 15000, 'dial')
   check('connect (noise+yamux handshake)', conn != null)
 
-  // 1. identify
-  const peer = await node.peerStore.get(conn.remotePeer)
-  const protos = peer.protocols ?? []
+  // 1. identify — the push is async; wait for the full protocol set to appear
   const want = ['/ipfs/id/1.0.0', '/ipfs/ping/1.0.0', '/ipfs/kad/1.0.0', '/ipfs/bitswap/1.2.0']
+  let peer = await node.peerStore.get(conn.remotePeer)
+  for (let i = 0; i < 20 && want.some(p => !(peer.protocols ?? []).includes(p)); i++) {
+    await new Promise(r => setTimeout(r, 250))
+    peer = await node.peerStore.get(conn.remotePeer)
+  }
+  const protos = peer.protocols ?? []
   const missing = want.filter(p => !protos.includes(p))
   check('identify protocols', missing.length === 0, missing.length ? 'missing: ' + missing.join(',') : `${protos.length} protocols`)
   check('identify public key', peer.publicKey != null)
@@ -64,9 +83,10 @@ try {
   let pongs = 0
   for (let i = 0; i < 3; i++) {
     try {
-      await node.services.ping.ping(conn.remotePeer)
+      await withTimeout(node.services.ping.ping(conn.remotePeer), 8000, 'ping')
       pongs++
     } catch (e) {
+      console.log('  ping', i, 'failed:', e.message)
       break
     }
   }
@@ -76,7 +96,7 @@ try {
   let storm = 0
   for (let i = 0; i < 25; i++) {
     try {
-      await node.services.ping.ping(conn.remotePeer)
+      await withTimeout(node.services.ping.ping(conn.remotePeer), 8000, 'storm ping')
       storm++
     } catch (e) {
       console.log('  storm stopped at', i, '-', e.message)
@@ -85,13 +105,38 @@ try {
   }
   check('fin-storm (25 sequential streams)', storm === 25, `${storm}/25`)
 
-  // 4. concurrent multiplexing
+  // 4. concurrent multiplexing — the ping spec caps outbound ping streams at
+  // 1 per peer, so the node above registers ping with maxOutboundStreams: 16
+  // to allow this deliberate muxer stress: 10 raw streams, each sending a
+  // ping payload and verifying its own echo, all in flight at once.
+  const rawPing = async () => {
+    const stream = await conn.newStream('/ipfs/ping/1.0.0')
+    const payload = crypto.getRandomValues(new Uint8Array(32))
+    const chunks = []
+    let got = 0
+    const done = new Promise((resolve, reject) => {
+      stream.addEventListener('message', (evt) => {
+        chunks.push(evt.data)
+        got += evt.data.byteLength
+        if (got >= 32) resolve()
+      })
+      stream.addEventListener('close', () => { if (got < 32) reject(new Error('stream closed early')) })
+      stream.addEventListener('reset', () => reject(new Error('stream reset')))
+    })
+    stream.send(payload)
+    await stream.close()
+    await done
+    const echo = new Uint8Array(32)
+    let off = 0
+    for (const c of chunks) { echo.set(c.subarray(0, Math.min(c.byteLength, 32 - off)), off); off += c.byteLength }
+    if (off < 32 || !echo.every((b, i) => b === payload[i])) throw new Error('echo mismatch')
+  }
   try {
-    const results = await Promise.allSettled(
-      Array.from({ length: 10 }, () => node.services.ping.ping(conn.remotePeer))
-    )
+    const results = await withTimeout(Promise.allSettled(
+      Array.from({ length: 10 }, () => rawPing())
+    ), 20000, 'mux')
     const ok = results.filter(r => r.status === 'fulfilled').length
-    check('mux (10 concurrent streams)', ok === 10, `${ok}/10`)
+    check('mux (10 concurrent streams)', ok === 10, `${ok}/10` + (ok < 10 ? ' — ' + results.find(r => r.status === 'rejected')?.reason?.message : ''))
   } catch (e) {
     check('mux (10 concurrent streams)', false, e.message)
   }

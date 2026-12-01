@@ -133,6 +133,7 @@
 
 ### 12. Ping Protocol (`/ipfs/ping/1.0.0`)
 - **Status update (2026-11-27, v0.1.12-v0.1.22):** `done`. Both directions green against Kubo v0.43.1: Kubo pings c-ipfs (inbound v2 listener) and c-ipfs pings Kubo (CLI via the pure v2 client stack, and the daemon's cached v2 sessions serve Kubo's reuse of a swarm-connect connection, 3/3 pongs). The v1-reuse gap is closed by the cached-v2-session work: swarm connect dials v2 and keeps the session, so reused connections are v2 end to end.
+- **Status update (2026-12-01):** JS-libp2p-initiated ping fixed — `@libp2p/ping` FINs the stream immediately after sending its 32 bytes and still expects the echo (yamux half-close). `yamux_stream_write` treated a peer FIN (`ctx->closed`) as full-close and dropped the echo whenever the reader thread processed the FIN before the handler thread wrote (a race — flaky 0-1/3 pongs). Write now gates on `fin_sent` (our FIN sent / peer RST) instead of `closed` (peer FIN = read-side EOF only). Helia compat suite (`helia/compat-suite.js`) 7/7: connect, identify, pubkey, ping x3, 25-stream FIN storm, 10 concurrent raw streams, connection survival.
 - **Files:** `core/ping.c`, `core/v2_dispatch.c`, `transport/swarm_dialer_v2_bridge.c` (cached sessions + client accept loop), `c-libp2p/v2/src/conn/{yamux,noise}.c`
 - **Complexity:** Low
 
