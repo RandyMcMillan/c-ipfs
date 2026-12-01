@@ -150,7 +150,9 @@ struct IpfsRouting* ipfs_routing_new_kademlia(struct IpfsNode* local_node, struc
 		routing->Shutdown = ipfs_null_shutdown;
 	}
 	// connect to nodes and listen for connections
-	struct MultiAddress* address = multiaddress_new_from_string(local_node->repo->config->addresses->api);
+	struct MultiAddress* address = NULL;
+	if (local_node->repo->config->addresses->api != NULL)
+		address = multiaddress_new_from_string(local_node->repo->config->addresses->api);
 	if (address != NULL && multiaddress_is_ip(address)) {
 		start_kademlia_multiaddress(address, kademlia_id, 10, local_node->repo->config->bootstrap_peers);
 	}

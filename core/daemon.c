@@ -56,6 +56,10 @@ int ipfs_daemon_start(char* repo_path) {
     	goto exit;
 
     // Set null router param
+    if (local_node->repo->config->addresses->swarm_head == NULL) {
+    		libp2p_logger_error("daemon", "No swarm listen addresses configured\n");
+    		goto exit;
+    }
     ma = multiaddress_new_from_string(local_node->repo->config->addresses->swarm_head->item);
     listen_param.port = multiaddress_get_ip_port(ma);
     listen_param.ipv4 = 0; // ip 0.0.0.0, all interfaces
