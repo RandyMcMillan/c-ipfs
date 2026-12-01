@@ -108,7 +108,8 @@
 - **Complexity:** High
 
 ### 10. DAG-CBOR Codec
-- **Status:** `not started`
+- **Status (2026-11-30):** `decode/retrieval verified vs kubo; encode round-trip + dag put/get CLI remaining` — `ipld/dag_cbor.c` (468 lines) is real (value model, tag-42 links, encode+decode), not a stub. `ipfs cat <dag-cbor-cid>` now returns raw block bytes (non-UnixFS leaf fallback added to `ipfs_exporter_cat_node`) and matches `kubo block get` byte-for-byte (`test_kubo_dag.sh` Test 4). Remaining: `ipfs dag put/get` CLI and encode-side parity.
+- **Was:** `not started`
 - **Root cause:** Only DAG-PB and raw codecs exist.
 - **What Kubo does:** Stores and traverses DAG-CBOR objects natively (used by IPNS, some IPLD apps).
 - **What we need:** Add a CBOR encoder/decoder in `ipld/dag_cbor.c`. Validate against Kubo's `dag put` / `dag get`.
@@ -349,9 +350,9 @@ are marked with their submodule SHA for archaeology.
 | Feature | Status | Evidence |
 |---------|--------|----------|
 | C FFI library interface | Done | 6 FFI tests pass; API mirrors Kubo FFI |
-| CIDv0/v1, multihash, multibase | Partial | Unit tests pass |
-| DAG-PB blocks | Partial | Unit tests pass |
-| UnixFS import/export | Partial | Unit tests pass |
+| CIDv0/v1, multihash, multibase | Verified | CIDv0 + CIDv1/base32 exercised against kubo in `test_kubo_dag.sh` (dag-cbor CIDv1 fetch+parse) |
+| DAG-PB blocks | Verified (consume) | Fetches kubo DAGs byte-exact: file, dir children, 1MiB chunked, dag-cbor leaf (`test_kubo_dag.sh`) |
+| UnixFS import/export | Produce: single-block exact | `add` CID parity vs kubo exact for single-block; multi-chunk/dir DAG shape diverges (layout; `test_cid_parity.sh`, STRICT_PARITY=1 to gate) |
 | FlatFS / LMDB repo | Partial | Unit tests pass |
 | TCP transport + multistream | Partial | v2 stack live in daemon (IPv4 listen, v4/v6 dial) |
 | SECIO | Dead weight | Still registered (`core/ipfs_node.c:46`) but never negotiated; delete |

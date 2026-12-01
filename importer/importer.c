@@ -326,6 +326,15 @@ size_t ipfs_import_chunk(FILE* file, struct HashtableNode* parent_node, struct F
 	unsigned char buffer[MAX_DATA_SIZE];
 	size_t bytes_read = fread(buffer, 1, MAX_DATA_SIZE, file);
 
+	/* EOF with nothing read: do NOT create an empty trailing node — kubo's
+	 * chunker ends at the last real chunk, and an empty node changes the DAG
+	 * (and CID) of every file whose size is an exact multiple of the chunk
+	 * size, and appends a spurious link to every multi-chunk file. */
+	if (bytes_read == 0) {
+		*bytes_written = 0;
+		return 0;
+	}
+
 	// structs used by this method
 	struct UnixFS* new_unixfs = NULL;
 	struct HashtableNode* new_node = NULL;

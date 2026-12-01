@@ -260,10 +260,14 @@ int ipfs_exporter_object_get(int argc, char** argv) {
 int ipfs_exporter_cat_node(struct HashtableNode* node, struct IpfsNode* local_node, FILE *file) {
 	// process this node, then move on to the links
 
-	// build the unixfs
+	// build the unixfs; for non-UnixFS blocks (e.g. dag-cbor leaves) emit the
+	// raw block bytes instead of failing — kubo's cat is codec-agnostic for
+	// leaf blocks.
 	struct UnixFS* unix_fs;
 	if (!ipfs_unixfs_protobuf_decode(node->data, node->data_size, &unix_fs)) {
-		return 0;
+		if (node->data_size > 0)
+			fwrite(node->data, 1, node->data_size, file);
+		return 1;
 	}
 	for(size_t i = 0LU; i < unix_fs->bytes_size; i++) {
 		fprintf(file, "%c", unix_fs->bytes[i]);
