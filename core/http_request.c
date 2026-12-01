@@ -9,6 +9,8 @@
 #include "libp2p/utils/logger.h"
 #include "ipfs/blocks/block.h"
 #include "ipfs/core/relay.h"
+#include "libp2p/net/ws.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/blocks/blockstore.h"
 #include "ipfs/cid/cid.h"
 #include "ipfs/core/http_request.h"
@@ -500,6 +502,43 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 			libp2p_logger_error("http_request", "swarm_connect: circuit dial failed for %s.\n", address);
 			multiaddress_free(ma);
 			return 0;
+		}
+	}
+
+	{ /* v2 WebSocket dial: /ws addresses go through libp2p_net_ws_dial and
+	   * the shared v2 session pipeline. */
+		const char* p2p = strstr(address, "/p2p/");
+		if (p2p != NULL && strstr(address, "/ws") != NULL && strstr(address, "/wss") == NULL) {
+			char wip[64];
+			unsigned int wport = 0;
+			char* peer_id_str = multiaddress_get_peer_id(ma);
+			if (sscanf(address, "/ip4/%63[^/]/tcp/%u/ws", wip, &wport) == 2) {
+				struct Libp2pV2Stream* ws = libp2p_net_ws_dial(wip, (uint16_t)wport);
+				if (ws != NULL && ipfs_v2_session_over_stream(ws, peer_id_str,
+				        &local_node->identity->private_key, local_node, NULL) == 0) {
+					if (peer_id_str != NULL)
+						free(peer_id_str);
+					struct Libp2pPeer* ws_peer = libp2p_peer_new_from_multiaddress(ma);
+					if (ws_peer != NULL)
+						libp2p_peerstore_add_peer(local_node->peerstore, ws_peer);
+					*resp = ipfs_core_http_response_new();
+					struct HttpResponse* response = *resp;
+					if (response != NULL) {
+						response->content_type = "application/json";
+						int json_len = 64 + strlen(address);
+						response->bytes = (uint8_t*)malloc(json_len);
+						if (response->bytes) {
+							snprintf((char*)response->bytes, json_len, "{ \"Strings\": [ \"connect over ws success\"] }");
+							response->bytes_size = strlen((char*)response->bytes);
+						}
+					}
+					multiaddress_free(ma);
+					return 1;
+				}
+				libp2p_logger_error("http_request", "swarm_connect: ws dial to %s failed.\n", address);
+			}
+			if (peer_id_str != NULL)
+				free(peer_id_str);
 		}
 	}
 

@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 
 #include "libp2p/conn/session.h"
+#include "libp2p/net/ws.h"
 #include "libp2p/net/connectionstream.h"
 #include "libp2p/net/multistream.h"
 #include "libp2p/net/p2pnet.h"
@@ -229,6 +230,61 @@ static int ipfs_null_listen_quic_start(const char *multiaddr, struct IpfsNode *l
  * @param ptr a pointer to an IpfsNodeListenParams struct
  * @returns nothing useful.
  */
+/* WebSocket swarm listener: for each /ws swarm address in the config, run an
+ * lws listener whose accepted connections (Libp2pV2Stream, same shape as an
+ * accepted TCP fd) feed the standard v2 inbound pipeline. This is what lets
+ * browser nodes (which can only speak WebSocket) reach c-ipfs. The v2 API is
+ * a graceful no-op when libwebsockets is not compiled in. */
+struct ws_listen_thread_arg {
+    char addr[256];
+    struct IpfsNode *node;
+};
+
+static void *ipfs_null_listen_ws_thread(void *argp)
+{
+    struct ws_listen_thread_arg *a = (struct ws_listen_thread_arg *)argp;
+    char ip[64];
+    unsigned int port = 0;
+    if (sscanf(a->addr, "/ip4/%63[^/]/tcp/%u/ws", ip, &port) != 2) {
+        libp2p_logger_error("null", "bad /ws swarm addr: %s\n", a->addr);
+        free(a);
+        return NULL;
+    }
+    struct IpfsNode *node = a->node;
+    struct WsListener *l = libp2p_net_ws_listener_new(ip, (uint16_t)port);
+    if (l == NULL) {
+        libp2p_logger_error("null", "WS listener failed on %s:%u\n", ip, port);
+        free(a);
+        return NULL;
+    }
+    free(a);
+    libp2p_logger_info("null", "WebSocket swarm listener ready on port %u\n", port);
+    for (;;) {
+        struct Libp2pV2Stream *s = libp2p_net_ws_listener_accept(l);
+        if (s == NULL)
+            break;
+        ipfs_v2_handle_inbound_stream(s, node, NULL, 0);
+    }
+    libp2p_net_ws_listener_free(l);
+    return NULL;
+}
+
+static int ipfs_null_listen_ws_start(const char *addr, struct IpfsNode *node)
+{
+    struct ws_listen_thread_arg *a = (struct ws_listen_thread_arg *)calloc(1, sizeof(*a));
+    if (a == NULL)
+        return 0;
+    snprintf(a->addr, sizeof(a->addr), "%s", addr);
+    a->node = node;
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, ipfs_null_listen_ws_thread, a) != 0) {
+        free(a);
+        return 0;
+    }
+    pthread_detach(tid);
+    return 1;
+}
+
 void* ipfs_null_listen (void *ptr)
 {
 	null_shutting_down = 0;
@@ -263,6 +319,25 @@ void* ipfs_null_listen (void *ptr)
         }
     }
 #endif
+
+    /* Start a WebSocket listener thread for each /ws swarm address in config
+     * (browser peers can only dial /ws). */
+    if (listen_param->local_node->repo && listen_param->local_node->repo->config &&
+        listen_param->local_node->repo->config->addresses &&
+        listen_param->local_node->repo->config->addresses->swarm_head) {
+        struct Libp2pLinkedList *cur = listen_param->local_node->repo->config->addresses->swarm_head;
+        while (cur) {
+            const char *item = cur->item ? (char *)cur->item : NULL;
+            if (item && strstr(item, "/ws") != NULL && strstr(item, "/wss") == NULL) {
+                if (ipfs_null_listen_ws_start(item, listen_param->local_node)) {
+                    libp2p_logger_info("null", "Started WebSocket listener for %s\n", item);
+                } else {
+                    libp2p_logger_error("null", "Failed to start WebSocket listener for %s\n", item);
+                }
+            }
+            cur = cur->next;
+        }
+    }
 
     // when we have nothing to do, check on the connections to see if we're still connected
     struct Libp2pLinkedList* current_peer_entry = NULL;

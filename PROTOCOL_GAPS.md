@@ -158,6 +158,7 @@
 - **Complexity:** (interop done) / Medium (cached QUIC sessions, CI wiring)
 
 ### 16. WebSocket Transport (Listener + Interop)
+- **Status (2026-11-30):** `listener + dial wired; interop ~90% — one write-path wedge left` — NEW `c-libp2p/v2/src/net/ws_listen.c`: a proper v2 WS listener (one lws context + service thread; condvar-blocking reads; per-conn `tx_m` write serialization; cross-thread writes via `lws_cancel_service` + direct drain in the wait-cancelled scan). The daemon starts a listener for every `/ws` swarm addr (`core/null.c`), feeding the standard inbound pipeline; `swarm connect` to `/ws` addrs rides `libp2p_net_ws_dial` + `ipfs_v2_session_over_stream`. Verified vs kubo over WS: connect, noise, yamux, identify push, stream dispatch, ping proposal+echo — all flow. **Remaining:** the pong's 32-byte payload write intermittently wedges behind an unreturned noise/yamux header write under concurrent streams (kubo: `Remote:true TransportError`); next step is an lldb stack dump of the daemon at the hang (thread holding noise `rw_mutex` / ws `tx_m`). e2e: `test/scripts/test_kubo_ws.sh` (not yet wired into CI).
 - **Status update (2026-11-27):** `partial` — dial side implemented: `ws_dial` (`c-libp2p/v2/src/net/ws_dial.c`), a ws transport (`transport/ws_transport.c`), and a registry fallback used by swarm-connect (`core/http_request.c:498`). The daemon never starts the listener (`ws_listen` at `transport/ws_transport.c:127` has no caller in the daemon path), and plain `/dns4/…/ws` resolution is unverified.
 - **What we need:** start WS listeners from configured swarm addrs; verify against Kubo's `/ws` listener.
 - **Files:** `transport/ws_transport.c`, `core/null.c`, `core/http_request.c`
@@ -228,6 +229,16 @@
   - Use the peer's real NAT-observed addr (from Identify `observedAddr` #14) rather than the configured listen addrs when behind NAT.
 - **Files:** codec `c-libp2p/relay/dcutr.c`; state machine `core/dcutr.c` + handler registration in `core/ipfs_node.c`; trigger in `core/relay.c`/swarm; upgrade in the swarm; observedAddr already in `c-libp2p/v2/src/identify/identify_v2_ipfs.c` (#14).
 - **Complexity:** codec+handshake DONE; auto-trigger + connection upgrade High
+
+### 25. Nostr over WebSocket (ws/wss) — nostr relay comms
+- **Priority: P2** (recorded 2026-11-30, reminder for later). Nostr relays speak JSON messages (`["EVENT",...]`, `["REQ",...]`, `["EOSE",...]`) over WebSocket — so the v2 WS transport that now serves libp2p (`libp2p_net_ws_dial` + the daemon's `/ws` listener) is the natural carrier for wiring c-libnostr's relay client (`c-libnostr/examples/relay_client.c`, `nostr/nostr_client.c`) into the daemon: publish/subscribe gnostr events (NIP-34 git announcements, the helia harness's `gnostr` pubsub bridge) without an external nostr client.
+- **To build:**
+  - A small nostr-WS client on `libp2p_net_ws_dial`: connect to a relay URL (`ws://host:port`), send/recv JSON text messages. NOTE: nostr uses WS **text** frames; the current v2 WS streams read/write binary frames — lws accepts both on receive, but the write path should use `LWS_WRITE_TEXT` for nostr (add a text-mode flag to the ws stream or a dedicated nostr-ws wrapper).
+  - `wss://` (TLS): libwebsockets supports it (`ccinfo.ssl_connection = LCCSCF_USE_SSL` + trust config); needed for all public nostr relays (relay.damus.io etc. are wss-only). No libp2p use for wss, so this is nostr-driven work.
+  - Daemon integration: config for nostr relay URLs (the CI already uses `NOSTR_RELAYS`), background subscribe/publish via the existing `nostr/` module.
+- **Files:** `c-libp2p/v2/src/net/ws_dial.c` (text-frame flag), new `nostr/nostr_ws.c` or c-libnostr relay-client transport shim, `core/daemon.c` wiring.
+- **NIP-34 (git events) is the primary payload:** kind 30617 repo announcements + 30618 maintainer lists, patches (1617) / issues (1621) as the collaboration layer. Pieces already in-tree: `nostr/git.c` (event builders), `scripts/nostr_nip34_pr_patch.sh`, and the helia harness's gnostr bridge (`helia/gnostr-publish.js`, `helia/git-remote-gnostr.js` — clones repos announced on the `gnostr` topic, which the headless relay advertises via its `/git/repo` smart-http endpoint). The ws/wss nostr comms above are what let the DAEMON itself publish/subscribe NIP-34 events instead of relying on external tooling; longer term this is the transport for git-over-nostr repo sync between c-ipfs nodes.
+- **Complexity:** Medium (ws plumbing exists; TLS + JSON protocol are the bulk)
 
 ---
 
