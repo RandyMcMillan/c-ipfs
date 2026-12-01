@@ -120,9 +120,10 @@ jobs:
         env:
           KUBO_BIN: ${{ steps.kubo.outputs.kubo-bin }}
         run: |
-          chmod +x test/scripts/test_kubo_relay.sh test/scripts/test_cipfs_relay_client.sh
+          chmod +x test/scripts/test_kubo_relay.sh test/scripts/test_cipfs_relay_client.sh test/scripts/test_cipfs_circuit_dial.sh
           ./test/scripts/test_kubo_relay.sh ./main/ipfs "$KUBO_BIN"
           ./test/scripts/test_cipfs_relay_client.sh ./main/ipfs "$KUBO_BIN"
+          ./test/scripts/test_cipfs_circuit_dial.sh ./main/ipfs
 
       - name: Upload daemon logs on failure
         if: failure()

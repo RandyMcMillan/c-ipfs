@@ -254,6 +254,28 @@ static void *ipfs_v2_dcutr_autotrigger_thread(void *arg)
     return NULL;
 }
 
+/* Spawn the DCUtR auto-trigger for a relayed session (inbound via the
+ * /p2p-circuit listener, or outbound via a circuit relay dial). Best-effort;
+ * runs in its own detached thread. */
+void ipfs_v2_dcutr_autotrigger_start(struct YamuxSession *session, struct IpfsNode *node,
+                                     const char *peer_id)
+{
+    if (session == NULL || node == NULL)
+        return;
+    struct dcutr_autotrigger_arg *da = (struct dcutr_autotrigger_arg *)calloc(1, sizeof(*da));
+    if (da == NULL)
+        return;
+    da->session = session;
+    da->node = node;
+    if (peer_id != NULL)
+        snprintf(da->peer_id, sizeof(da->peer_id), "%s", peer_id);
+    pthread_t dtid;
+    if (pthread_create(&dtid, NULL, ipfs_v2_dcutr_autotrigger_thread, da) == 0)
+        pthread_detach(dtid);
+    else
+        free(da);
+}
+
 static void *ipfs_v2_listen_session_thread(void *arg)
 {
     struct v2_listen_thread_ctx *ctx = (struct v2_listen_thread_ctx *)arg;
@@ -306,22 +328,13 @@ static void *ipfs_v2_listen_session_thread(void *arg)
     /* DCUtR auto-trigger: this connection arrived over a circuit relay, so try
      * to upgrade it to a direct connection by punching to the peer. */
     if (relayed && session != NULL) {
-        struct dcutr_autotrigger_arg *da = (struct dcutr_autotrigger_arg *)calloc(1, sizeof(*da));
-        if (da != NULL) {
-            da->session = session;
-            da->node = local_node;
-            if (remote_peer.id != NULL) {
-                size_t n = remote_peer.id_size > 0 ? remote_peer.id_size : strlen(remote_peer.id);
-                if (n >= sizeof(da->peer_id)) n = sizeof(da->peer_id) - 1;
-                memcpy(da->peer_id, remote_peer.id, n);
-                da->peer_id[n] = 0;
-            }
-            pthread_t dtid;
-            if (pthread_create(&dtid, NULL, ipfs_v2_dcutr_autotrigger_thread, da) == 0)
-                pthread_detach(dtid);
-            else
-                free(da);
+        char trig_peer[128] = {0};
+        if (remote_peer.id != NULL) {
+            size_t n = remote_peer.id_size > 0 ? remote_peer.id_size : strlen(remote_peer.id);
+            if (n >= sizeof(trig_peer)) n = sizeof(trig_peer) - 1;
+            memcpy(trig_peer, remote_peer.id, n);
         }
+        ipfs_v2_dcutr_autotrigger_start(session, local_node, trig_peer);
     }
 
     /* Register this session under the remote peer ID so protocol handlers

@@ -56,6 +56,17 @@ struct YamuxSession* ipfs_v2_stream_session(ipfs_v2_stream_bridge_t *bridge);
 int ipfs_v2_dial_cached(const char *multiaddr_str, const char *peer_id, void *private_key,
                         struct IpfsNode *node, struct YamuxSession **out_session);
 
+/* Run the v2 client pipeline (multistream/noise/yamux/accept-loop/Identify)
+ * over an already-established transport stream and cache the session under
+ * peer_id. Used by ipfs_v2_dial_cached (TCP) and the circuit relay dial (the
+ * hop stream after a successful CONNECT). Takes ownership of the stream. */
+struct Libp2pV2Stream;
+struct YamuxSession;
+struct IpfsNode;
+int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const char* peer_id,
+                                void* private_key, struct IpfsNode* node,
+                                struct YamuxSession** out_session);
+
 #ifdef __cplusplus
 }
 #endif

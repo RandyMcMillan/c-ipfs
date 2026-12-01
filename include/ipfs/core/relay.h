@@ -25,4 +25,13 @@ int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr
  * separated relay multiaddrs). No-op if unset. Runs in the background. */
 int ipfs_relay_autorelay_start(struct IpfsNode *node);
 
+
+struct YamuxSession;
+struct IpfsNode;
+/* Circuit-dial through a relay: CONNECT over the relay's hop protocol, then a
+ * full v2 handshake over the resulting relayed stream. Address form:
+ * /ip4/.../p2p/<relay-id>/p2p-circuit/p2p/<dest-id>. Returns 1 on success;
+ * the session is cached under the destination peer id. */
+int ipfs_relay_circuit_dial(struct IpfsNode *node, const char *circuit_multiaddr,
+                            struct YamuxSession **out_session);
 #endif /* IPFS_CORE_RELAY_H */

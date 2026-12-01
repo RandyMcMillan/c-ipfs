@@ -11,14 +11,13 @@
 #       daemon that autorelays on the relay, then stays in the foreground.
 #       Watch for the RESERVED banner.
 #
-#   KUBO=/path/to/kubo/ipfs ./scripts/nat-test.sh dial <RELAY_HOST>
+#   ./scripts/nat-test.sh dial <RELAY_HOST>
 #       Machine 1 (second terminal) or any third node: pass the relay IP
-#       again — the reserved client is discovered over the relay API. Starts
-#       a kubo dialer, connects through the circuit, watches for the DCUtR
-#       upgrade to direct, falls back to verifying the relayed path with
-#       ping. The dialer must be kubo for now — c-ipfs has no circuit-dial
-#       (hop CONNECT) client yet (PROTOCOL_GAPS #13); kubo only hole-punches
-#       with a public address (docs/INTEROP.md).
+#       again — the reserved client is discovered over the relay API. The
+#       default dialer is c-ipfs (native circuit-dial client), and the DCUtR
+#       upgrade to a direct connection completes even on a plain IPv4 LAN.
+#       Set KUBO=/path/to/kubo/ipfs for a kubo dialer instead (its holepunch
+#       needs a public addr — add PUBLIC=1 on an IPv6 LAN; docs/INTEROP.md).
 #
 # Full multiaddrs are still accepted everywhere; stale nat-test processes
 # holding our ports are killed automatically at startup.
@@ -214,13 +213,39 @@ else:
             echo "discovered: $CIRCUIT_ADDR";;
     esac
     TARGET_ID="${CIRCUIT_ADDR##*/p2p/}"
-    # c-ipfs cannot yet DIAL through a circuit (no hop CONNECT client — see
-    # PROTOCOL_GAPS #13); the dialer must be kubo. Note: on a LAN kubo will
-    # not run DCUtR (it registers /libp2p/dcutr only with a public addr —
-    # docs/INTEROP.md), so expect a working RELAYED connection + ping; the
-    # direct upgrade needs kubo on a public addr (Topology 2).
+    # Default dialer is c-ipfs (native circuit-dial client): no public-addr
+    # gate, so the DCUtR upgrade completes even on a plain IPv4 LAN.
+    # Set KUBO=/path/to/kubo/ipfs to use kubo as the dialer instead (its
+    # holepunch needs a public addr — PUBLIC=1 on an IPv6 LAN).
     KUBO_BIN="${KUBO:-}"
-    [ -n "$KUBO_BIN" ] && [ -x "$KUBO_BIN" ] || die "set KUBO=/path/to/kubo/ipfs (c-ipfs circuit-dial client not implemented yet)"
+    if [ -z "$KUBO_BIN" ]; then
+        need_built
+        REPO=/tmp/nat-test-dialer
+        rm -rf "$REPO"
+        IPFS_PATH=$REPO $CIPFS init >/dev/null 2>&1 || die "init failed"
+        set_ports "$REPO" $((DIALER_PORT+1)) $DIALER_PORT $((DIALER_PORT+2))
+        LOG=$REPO/daemon.log
+        IPFS_PATH=$REPO DEBUG_relay=true DEBUG_dcutr=true $CIPFS daemon >"$LOG" 2>&1 &
+        DPID=$!
+        trap 'kill -9 $DPID 2>/dev/null || true' EXIT
+        for i in $(seq 1 60); do grep -q "is ready on port" "$LOG" 2>/dev/null && break; sleep 0.5; done
+        echo "== c-ipfs circuit-dial: $CIRCUIT_ADDR =="
+        IPFS_PATH=$REPO $CIPFS swarm connect "$CIRCUIT_ADDR" || die "swarm connect failed"
+        echo "connected through the relay. watching for the DCUtR upgrade..."
+        for i in $(seq 1 30); do
+            if grep -aq "hole punch: direct connection" "$LOG" 2>/dev/null; then
+                echo
+                banner "UPGRADED TO DIRECT (c-ipfs <-> c-ipfs DCUtR)"
+                grep -a "hole punch: direct connection" "$LOG" | head -1
+                exit 0
+            fi
+            sleep 1
+        done
+        echo "still relayed after 30s (peer may not speak DCUtR)."
+        grep -a "dcutr" "$LOG" | tail -5 || true
+        exit 0
+    fi
+    [ -x "$KUBO_BIN" ] || die "KUBO=$KUBO_BIN is not executable"
     free_port $DIALER_PORT dialer-swarm
     free_port $((DIALER_PORT+1)) dialer-api
     free_port $((DIALER_PORT+2)) dialer-gateway

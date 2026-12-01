@@ -786,6 +786,21 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
     if (transport_stream == NULL)
         return -ECONNREFUSED;
 
+    return ipfs_v2_session_over_stream(transport_stream, peer_id, private_key, node, out_session);
+}
+
+/* Run the v2 client pipeline (multistream -> noise -> yamux -> cached accept
+ * loop -> Identify push) over an already-established transport stream and
+ * register the session under peer_id. ipfs_v2_dial_cached uses this for TCP;
+ * the circuit relay dial uses it with the hop stream that a successful hop
+ * CONNECT turned into a raw relayed transport. Takes ownership of
+ * transport_stream in all cases. */
+int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const char* peer_id,
+                                void* private_key, struct IpfsNode* node,
+                                struct YamuxSession** out_session) {
+    if (out_session != NULL)
+        *out_session = NULL;
+
     if (!libp2p_v2_net_multistream_connect(transport_stream) ||
         !libp2p_net_multistream_negotiate_protocol(transport_stream, "/noise")) {
         transport_stream->close(transport_stream);

@@ -50,6 +50,13 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct Ipf
  */
 void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct IpfsNode* local_node);
 
+
+/* Spawn the DCUtR auto-trigger for a relayed session (inbound /p2p-circuit
+ * listener or outbound circuit dial). Best-effort, detached thread. */
+struct YamuxSession;
+struct IpfsNode;
+void ipfs_v2_dcutr_autotrigger_start(struct YamuxSession *session, struct IpfsNode *node,
+                                     const char *peer_id);
 #endif
 
 /** Multistream negotiation on an already-secured v2 stream (header echo +

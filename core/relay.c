@@ -22,6 +22,8 @@
 #include "ipfs/core/v2_dispatch.h"
 #include "ipfs/core/v2_listen.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
+#include "ipfs/core/v2_listen.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
 
 /* v2 logger lives in c-libp2p/v2 under the same relative header name; the
  * include path collides with v1, so declare it directly. */
@@ -752,6 +754,158 @@ static int ipfs_relay_client_read_hop(struct Libp2pV2Stream *stream, struct rela
     return 0;
 }
 
+/* Open a stream on the relay session and negotiate the hop protocol.
+ * Retries a few times: the first stream on a fresh session can race the
+ * relay's Identify exchange on its accept loop and come back with an empty
+ * negotiation (the same transient the autorelay reserve retries around).
+ * Returns the negotiated stream, or NULL (streams closed) on failure. */
+static struct Libp2pV2Stream *relay_open_hop_stream(struct YamuxSession *session) {
+    for (int attempt = 0; attempt < 4; attempt++) {
+        if (attempt > 0)
+            usleep(300000);
+        struct Libp2pV2Stream *hop = libp2p_yamux_stream_open(session);
+        if (hop == NULL)
+            continue;
+        char proto[128];
+        proto[0] = 0;
+        int ok = libp2p_net_multistream_write_protocol(hop, "/multistream/1.0.0\n") &&
+                 libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
+                 strcmp(proto, "/multistream/1.0.0\n") == 0 &&
+                 libp2p_net_multistream_write_protocol(hop, "/libp2p/circuit/relay/0.2.0/hop\n") &&
+                 libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
+                 strcmp(proto, "/libp2p/circuit/relay/0.2.0/hop\n") == 0;
+        if (ok)
+            return hop;
+        DBG_SCOPE("relay", "hop negotiation attempt %d failed (got '%s')\n", attempt + 1, proto);
+        hop->close(hop);
+    }
+    libp2p_v2_logger_error("relay", "hop protocol negotiation failed after retries\n");
+    return NULL;
+}
+
+/* Circuit-dial a peer through a relay:
+ *   /ip4/.../p2p/<relay-id>/p2p-circuit/p2p/<dest-id>
+ * Dials (or reuses) the relay session, sends hop CONNECT for the destination,
+ * and on STATUS_OK runs the v2 client pipeline over the hop stream — which
+ * from that point is the raw relayed transport — so the destination gets a
+ * full noise+yamux session exactly as if it had been dialed directly. The
+ * session is cached under the destination peer id and the DCUtR auto-trigger
+ * fires (this is a relayed connection). Returns 1 on success. */
+int ipfs_relay_circuit_dial(struct IpfsNode *node, const char *circuit_multiaddr,
+                            struct YamuxSession **out_session) {
+    if (out_session != NULL)
+        *out_session = NULL;
+    if (node == NULL || circuit_multiaddr == NULL)
+        return 0;
+
+    const char *marker = strstr(circuit_multiaddr, "/p2p-circuit/p2p/");
+    if (marker == NULL) {
+        libp2p_v2_logger_error("relay", "circuit dial: %s has no /p2p-circuit/p2p/<peer>\n", circuit_multiaddr);
+        return 0;
+    }
+    const char *dest_id = marker + strlen("/p2p-circuit/p2p/");
+    if (dest_id[0] == '\0' || strchr(dest_id, '/') != NULL) {
+        libp2p_v2_logger_error("relay", "circuit dial: bad destination in %s\n", circuit_multiaddr);
+        return 0;
+    }
+    size_t relay_len = (size_t)(marker - circuit_multiaddr);
+    char *relay_addr = (char *)malloc(relay_len + 1);
+    if (relay_addr == NULL)
+        return 0;
+    memcpy(relay_addr, circuit_multiaddr, relay_len);
+    relay_addr[relay_len] = 0;
+
+    char *relay_peer_id = NULL;
+    struct MultiAddress *ma = multiaddress_new_from_string(relay_addr);
+    if (ma != NULL) {
+        relay_peer_id = multiaddress_get_peer_id(ma);
+        multiaddress_free(ma);
+    }
+    if (relay_peer_id == NULL || relay_peer_id[0] == '\0') {
+        libp2p_v2_logger_error("relay", "circuit dial: relay addr %s has no /p2p/<peer-id>\n", relay_addr);
+        free(relay_addr);
+        free(relay_peer_id);
+        return 0;
+    }
+
+    struct YamuxSession *relay_session = NULL;
+    if (ipfs_v2_dial_cached(relay_addr, relay_peer_id,
+                            &node->identity->private_key, node, &relay_session) != 0 ||
+        relay_session == NULL) {
+        libp2p_v2_logger_error("relay", "circuit dial: dial to relay %s failed\n", relay_addr);
+        free(relay_addr);
+        free(relay_peer_id);
+        return 0;
+    }
+
+    struct Libp2pV2Stream *hop = relay_open_hop_stream(relay_session);
+    if (hop == NULL) {
+        libp2p_v2_logger_error("relay", "circuit dial: hop stream open/negotiation failed\n");
+        free(relay_addr);
+        free(relay_peer_id);
+        return 0;
+    }
+
+    /* CONNECT carries the destination as a raw multihash. The c-multiaddr
+     * base58 decoder requires a caller-allocated buffer. */
+    size_t dst_cap = multiaddr_encoding_base58_decode_max_size((const unsigned char *)dest_id);
+    unsigned char *dst_bin = (unsigned char *)malloc(dst_cap > 0 ? dst_cap : 1);
+    size_t dst_len = dst_cap;
+    if (dst_bin == NULL ||
+        multiaddr_encoding_base58_decode(dest_id, strlen(dest_id), &dst_bin, &dst_len) == 0 ||
+        dst_len == 0) {
+        libp2p_v2_logger_error("relay", "circuit dial: cannot decode destination peer id %s\n", dest_id);
+        free(relay_addr);
+        free(relay_peer_id);
+        hop->close(hop);
+        return 0;
+    }
+    uint8_t req[512];
+    size_t req_len = relay_encode_hop_connect_frame(dst_bin, dst_len, req, sizeof(req));
+    free(dst_bin);
+    if (req_len == 0 || hop->write(hop, req, req_len) != (ssize_t)req_len) {
+        libp2p_v2_logger_error("relay", "circuit dial: CONNECT write failed\n");
+        free(relay_addr);
+        free(relay_peer_id);
+        hop->close(hop);
+        return 0;
+    }
+
+    struct relay_hop_message resp;
+    if (!ipfs_relay_client_read_hop(hop, &resp) ||
+        !resp.has_type || resp.type != RELAY_HOP_STATUS ||
+        !resp.has_status || resp.status != RELAY_STATUS_OK) {
+        libp2p_v2_logger_error("relay", "circuit dial: CONNECT to %s refused (status=%d)\n",
+                               dest_id, resp.has_status ? (int)resp.status : -1);
+        free(relay_addr);
+        free(relay_peer_id);
+        hop->close(hop);
+        return 0;
+    }
+    libp2p_v2_logger_info("relay", "circuit dial: relay accepted CONNECT to %s; handshaking over the circuit\n",
+                          dest_id);
+
+    /* The hop stream is now the raw relayed transport: run the full v2 client
+     * pipeline over it (noise verifies we reach the real destination). */
+    struct YamuxSession *session = NULL;
+    int rc = ipfs_v2_session_over_stream(hop, dest_id, &node->identity->private_key,
+                                         node, &session);
+    free(relay_addr);
+    free(relay_peer_id);
+    if (rc != 0 || session == NULL) {
+        libp2p_v2_logger_error("relay", "circuit dial: handshake over the circuit to %s failed\n", dest_id);
+        return 0;
+    }
+    libp2p_v2_logger_info("relay", "circuit dial: connected to %s through the relay\n", dest_id);
+
+    /* A relayed connection: try to upgrade it via DCUtR (best effort). */
+    ipfs_v2_dcutr_autotrigger_start(session, node, dest_id);
+
+    if (out_session != NULL)
+        *out_session = session;
+    return 1;
+}
+
 /* Reserve on a relay: dial (or reuse) a persistent session, negotiate hop on a
  * new stream, send RESERVE, and read the STATUS response. Logs the relay's
  * circuit addresses on success. Returns 1 on a confirmed reservation. */
@@ -781,25 +935,9 @@ int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr
     }
     DBG_SCOPE("relay", "reserve: dial_cached returned session=%p; opening hop stream\n", (void*)session);
 
-    struct Libp2pV2Stream *hop = libp2p_yamux_stream_open(session);
+    struct Libp2pV2Stream *hop = relay_open_hop_stream(session);
     if (hop == NULL) {
-        libp2p_v2_logger_error("relay", "autorelay: stream_open on relay session failed\n");
-        free(relay_peer_id);
-        return 0;
-    }
-    DBG_SCOPE("relay", "reserve: hop stream %p opened; negotiating\n", (void*)hop);
-
-    char proto[128];
-    proto[0] = 0;
-    int ok = libp2p_net_multistream_write_protocol(hop, "/multistream/1.0.0\n") &&
-             libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
-             strcmp(proto, "/multistream/1.0.0\n") == 0 &&
-             libp2p_net_multistream_write_protocol(hop, "/libp2p/circuit/relay/0.2.0/hop\n") &&
-             libp2p_net_multistream_read_protocol(hop, proto, sizeof(proto)) &&
-             strcmp(proto, "/libp2p/circuit/relay/0.2.0/hop\n") == 0;
-    if (!ok) {
-        libp2p_v2_logger_error("relay", "autorelay: hop protocol negotiation failed (got '%s')\n", proto);
-        hop->close(hop);
+        libp2p_v2_logger_error("relay", "autorelay: hop stream open/negotiation failed\n");
         free(relay_peer_id);
         return 0;
     }

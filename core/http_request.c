@@ -8,6 +8,7 @@
 #include "libp2p/utils/vector.h"
 #include "libp2p/utils/logger.h"
 #include "ipfs/blocks/block.h"
+#include "ipfs/core/relay.h"
 #include "ipfs/blocks/blockstore.h"
 #include "ipfs/cid/cid.h"
 #include "ipfs/core/http_request.h"
@@ -474,6 +475,33 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 	if (peer_id != NULL)
 		free(peer_id);
 	peer_id = NULL;
+
+	{ /* circuit relay dial: /p2p-circuit/ addresses go through the relay's
+	   * hop CONNECT, then a full v2 handshake over the relayed stream. */
+		if (strstr(address, "/p2p-circuit/") != NULL) {
+			if (ipfs_relay_circuit_dial(local_node, address, NULL)) {
+				struct Libp2pPeer* circ_peer = libp2p_peer_new_from_multiaddress(ma);
+				if (circ_peer != NULL)
+					libp2p_peerstore_add_peer(local_node->peerstore, circ_peer);
+				*resp = ipfs_core_http_response_new();
+				struct HttpResponse* response = *resp;
+				if (response != NULL) {
+					response->content_type = "application/json";
+					int json_len = 64 + strlen(address);
+					response->bytes = (uint8_t*)malloc(json_len);
+					if (response->bytes) {
+						snprintf((char*)response->bytes, json_len, "{ \"Strings\": [ \"connect %s success\"] }", multiaddress_get_peer_id(ma) ? multiaddress_get_peer_id(ma) : address);
+						response->bytes_size = strlen((char*)response->bytes);
+					}
+				}
+				multiaddress_free(ma);
+				return 1;
+			}
+			libp2p_logger_error("http_request", "swarm_connect: circuit dial failed for %s.\n", address);
+			multiaddress_free(ma);
+			return 0;
+		}
+	}
 
 	{ /* v2 first: dial TCP targets through the v2 stack and cache the
 	   * session so reused connections are served v2 end to end. */
