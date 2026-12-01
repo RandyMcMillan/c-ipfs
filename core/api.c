@@ -833,6 +833,7 @@ int api_send_resp_chunks(int fd, void *buf, size_t size)
 	char head[20];
 	size_t s;
 	int l;
+	int sent_any = 0;
 	struct iovec iov[3];
 
 	// will be reused in each write, so defined only once.
@@ -840,6 +841,7 @@ int api_send_resp_chunks(int fd, void *buf, size_t size)
 	iov[2].iov_len = 2;
 
 	while (size > 0) {
+		sent_any = 1;
 		s = size > MAX_CHUNK ? MAX_CHUNK : size; // write only MAX_CHUNK at once
 		l = snprintf(head, sizeof head, "%x\r\n", (unsigned int)s);
 		if (l <= 0)
@@ -861,6 +863,13 @@ int api_send_resp_chunks(int fd, void *buf, size_t size)
 		if (writev(fd, iov, 3) == -1)
 			return 0; // fail writing.
 	}
+	/* Chunked framing REQUIRES the terminal zero-length chunk. Non-empty
+	 * bodies get it appended to the last chunk above; an EMPTY body skips
+	 * the loop entirely and previously sent nothing — clients saw the
+	 * connection close mid-message (CURLE_PARTIAL_FILE) and discarded the
+	 * response. */
+	if (!sent_any && write(fd, "0\r\n\r\n", 5) != 5)
+		return 0;
 	return 1;
 }
 

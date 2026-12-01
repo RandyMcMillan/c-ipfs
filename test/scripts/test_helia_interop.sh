@@ -174,6 +174,15 @@ else
     echo "WARN: no DCUtR upgrade observed via Helia relay (relayed path still verified)"
 fi
 
+echo "== Test 6: libp2p-js subsystem compat suite vs c-libp2p =="
+# JS-driven explicit checks: identify fields, ping x3, a 25-stream
+# FIN-storm (regression gate for the yamux FIN-on-WINDOW_UPDATE fix),
+# 10-way concurrent mux, connection survival.
+COMPAT=$(cd "$HELIA_DIR" && node compat-suite.js "/ip4/127.0.0.1/tcp/4615/p2p/$A_ID" 2>&1) || { echo "$COMPAT"; fail "compat suite failed"; }
+echo "$COMPAT" | grep -c "^PASS" | xargs echo "  compat checks passed:"
+echo "$COMPAT" | grep -q "^FAIL" && { echo "$COMPAT"; fail "compat suite reported FAIL"; }
+echo "PASS: libp2p-js subsystem compat suite"
+
 cleanup
 trap - EXIT
 echo "ALL HELIA INTEROP TESTS PASS"

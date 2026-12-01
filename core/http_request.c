@@ -321,7 +321,21 @@ int ipfs_core_http_process_object(struct IpfsNode* local_node, struct HttpReques
 			struct HttpResponse* res = *response;
 			res->content_type = "application/json";
 			FILE* response_file = open_memstream((char**)&res->bytes, &res->bytes_size);
-			retVal = ipfs_exporter_object_cat_to_file(local_node, cid->hash, cid->hash_length, response_file);
+			if (cid->codec != CID_DAG_PROTOBUF) {
+				/* Non-UnixFS codecs (dag-cbor, raw, ...): cat emits the raw
+				 * block bytes (kubo semantics). Running them through the
+				 * UnixFS decoder "succeeds" spuriously and yields an empty
+				 * body. */
+				struct HashtableNode* raw_node = NULL;
+				if (ipfs_exporter_get_node(local_node, cid->hash, cid->hash_length, &raw_node)) {
+					if (raw_node->data_size > 0)
+						fwrite(raw_node->data, 1, raw_node->data_size, response_file);
+					ipfs_hashtable_node_free(raw_node);
+					retVal = 1;
+				}
+			} else {
+				retVal = ipfs_exporter_object_cat_to_file(local_node, cid->hash, cid->hash_length, response_file);
+			}
 			ipfs_cid_free(cid);
 			fclose(response_file);
 		}

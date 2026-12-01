@@ -109,7 +109,7 @@
 
 ### 10. DAG-CBOR Codec
 - **Status (2026-11-30):** `decode/retrieval verified vs kubo; encode round-trip + dag put/get CLI remaining` — `ipld/dag_cbor.c` (468 lines) is real (value model, tag-42 links, encode+decode), not a stub. `ipfs cat <dag-cbor-cid>` now returns raw block bytes (non-UnixFS leaf fallback added to `ipfs_exporter_cat_node`) and matches `kubo block get` byte-for-byte (`test_kubo_dag.sh` Test 4). Remaining: `ipfs dag put/get` CLI and encode-side parity.
-- **Open bug (2026-11-30):** `cat` of a dag-cbor CID stalls AFTER `/ipfs/bitswap/1.2.0` negotiates (rc=124, block never arrives) while Qm-CID fetches on the same connection succeed — want construction/sending for CIDv1 content is the suspect. Repro in `test_kubo_dag.sh` Test 4.
+- **Progress (2026-11-30):** two root causes fixed — `CID_DAG_CBOR` was 0x71 (dag-cbor is 0x51; decode rejected every dag-cbor CID) and CIDv1 parsing kept the multihash prefix in `cid->hash` (bitswap wants were unanswerable). Block retrieval now verified at the API level (HTTP 200 serving the raw block). ALSO fixed en route: chunked-HTTP responses for EMPTY bodies never sent the terminal 0-chunk (clients saw CURLE_PARTIAL_FILE). **Still open:** the `cat` CLI path fails fast against the daemon for the cbor CID (API object/get plumbing, not retrieval) — repro `test_kubo_dag.sh` Test 4; next step: trace `ipfs_core_http_request_post` for that route.
 - **Was:** `not started`
 - **Root cause:** Only DAG-PB and raw codecs exist.
 - **What Kubo does:** Stores and traverses DAG-CBOR objects natively (used by IPNS, some IPLD apps).

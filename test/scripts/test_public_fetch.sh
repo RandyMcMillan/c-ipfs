@@ -58,8 +58,30 @@ echo "root: $ROOT_CID"
 echo "file: $F_PATH ($F_CID, $F_SIZE bytes)"
 [ -n "$ROOT_CID" ] && [ -n "$F_CID" ] || fail "manifest parse"
 
-curl -fsSL --connect-timeout 15 "$SITE_BASE/$F_PATH" -o "$WORK/expected.bin" || fail "expected-bytes fetch"
-[ "$(wc -c < "$WORK/expected.bin" | tr -d ' ')" = "$F_SIZE" ] || fail "expected size mismatch"
+# Expected digest comes from the CID itself (self-verifying): decode the
+# base32 CIDv1 -> multihash sha2-256 digest. (gh-pages does not serve every
+# manifest path, so byte-comparison against the site is unreliable.)
+python3 - "$F_CID" > "$WORK/expected.sha" <<'CIDPY'
+import sys, base64
+cid = sys.argv[1]
+assert cid.startswith("b"), "expected base32 CIDv1"
+raw = base64.b32decode(cid[1:].upper())
+def varint(b, i):
+    v = sh = 0
+    while True:
+        v |= (b[i] & 0x7f) << sh
+        i += 1
+        if not (b[i-1] & 0x80):
+            return v, i
+        sh += 7
+ver, i = varint(raw, 0)
+codec, i = varint(raw, i)
+mh_code, i = varint(raw, i)
+mh_len, i = varint(raw, i)
+assert mh_code == 0x12 and mh_len == 32, "expected sha2-256"
+print(raw[i:i+32].hex())
+CIDPY
+[ -s "$WORK/expected.sha" ] || fail "CID digest decode"
 
 echo "== starting c-ipfs on the public bootstrap =="
 IPFS_PATH="$ROOT_C" "$CIPFS" init >/dev/null 2>&1 || fail "init"
@@ -86,8 +108,11 @@ while [ $(( $(date +%s) - START )) -lt "$TIMEOUT_SECS" ]; do
 done
 [ -n "$GOT" ] || fail "public fetch of $F_CID did not complete within ${TIMEOUT_SECS}s"
 ELAPSED=$(( $(date +%s) - START ))
-cmp -s "$WORK/expected.bin" "$WORK/got.bin" || fail "fetched bytes differ from gh-pages bytes"
-echo "PASS: fetched $F_PATH ($F_SIZE bytes) from the public network in ${ELAPSED}s; bytes match gh-pages"
+[ "$(wc -c < "$WORK/got.bin" | tr -d ' ')" = "$F_SIZE" ] || fail "fetched size differs from manifest"
+GOT_SHA=$(shasum -a 256 "$WORK/got.bin" 2>/dev/null | awk '{print $1}')
+[ -n "$GOT_SHA" ] || GOT_SHA=$(sha256sum "$WORK/got.bin" | awk '{print $1}')
+[ "$GOT_SHA" = "$(cat "$WORK/expected.sha")" ] || fail "sha256 mismatch: got $GOT_SHA want $(cat "$WORK/expected.sha")"
+echo "PASS: fetched $F_PATH ($F_SIZE bytes) from the public network in ${ELAPSED}s; sha256 matches the CID"
 
 echo "== fetching the root dir node $ROOT_CID =="
 if IPFS_PATH="$ROOT_C" timeout 90 "$CIPFS" cat "$ROOT_CID" > "$WORK/root.node" 2>/dev/null && [ -s "$WORK/root.node" ]; then

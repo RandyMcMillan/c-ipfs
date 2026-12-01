@@ -13,7 +13,7 @@
 // https://github.com/multiformats/multicodec/blob/master/table.csv
 #define CID_RAW 0x55
 #define CID_DAG_PROTOBUF 0x70
-#define CID_DAG_CBOR 0x71
+#define CID_DAG_CBOR 0x51
 #define CID_GIT_RAW 0x78
 #define CID_ETHEREUM_BLOCK 0x90
 #define CID_ETHEREUM_BLOCKLIST 0x91
