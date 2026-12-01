@@ -76,7 +76,7 @@
 ## P1 — Production-Grade Node Requirements
 
 ### 6. Yamux Window Updates & Ping/GoAway
-- **Status update (2026-11-27):** `partial` — WINDOW_UPDATE is now implemented: new streams open with WINDOW_UPDATE+SYN (required for go-libp2p interop, `c-libp2p/yamux/yamux.c:437-446`), FIN closes channels (`c-libp2p/yamux/yamux.c:717`), and a separate v2 yamux session exists (`c-libp2p/v2/src/conn/yamux.c`). PING and GO_AWAY frames remain unhandled in both implementations.
+- **Status update (2026-11-30):** `done (v2)` — the v2 yamux (`c-libp2p/v2/src/conn/yamux.c`) is the live implementation and kubo+Helia-verified: WINDOW_UPDATE flow control, SYN-ACK (with the 1s deadline shim for JS-yamux), FIN on DATA and on WINDOW_UPDATE frames (js-yamux), RST handling, PING answered (`yamux_handle_control_frame`), GO_AWAY terminates the session cleanly. Remaining polish: we never INITIATE keepalive pings (idle-session liveness relies on the peer) and never send GO_AWAY on shutdown. The legacy v1 yamux (`c-libp2p/yamux/`) is only used by the legacy dialer.
 
 ### 7. DNSADDR Bootstrap Resolution
 - **Status update (2026-09-04):** c-ipfs now recursively resolves dnsaddr TXT records and materializes /dns4 records into IP4 peers with peer IDs (`transport/dnsaddr_resolver.c`, `repo/config/bootstrap_peers.c`). Remaining: wire the resolver robustly into bootstrap peer construction and tests.
@@ -260,6 +260,12 @@
 
 ### 31. UnixFS produce-side DAG parity (multi-chunk + directories)
 - **Priority: P2** (recorded 2026-11-30). `ipfs add` CID parity vs kubo is EXACT for single-block files including the 256KiB boundary (empty-EOF-node bug fixed 2026-11-30). For multi-chunk files and directories the produced DAG shape diverges (layout/tree shape and dir-node link layout differ from kubo's balanced profile) — content is still fetch/reassembly-exact in the consume direction. Gate: `STRICT_PARITY=1 test/scripts/test_cid_parity.sh`. Fix: match kubo's balanced-tree fanout (174) + dir link ordering, then un-gate.
+
+### 32. Identify: signed peer record (c-libp2p)
+- **Priority: P2** (recorded 2026-11-30). Our identify pushes carry no signed peer record — Helia logs `did not send a signed peer record` on every connect. go/js libp2p use the signed envelope to authenticate announced addrs; without it our addrs are treated as unverified (affects DCUtR addr selection and AutoNAT trust on stricter peers). Fix in `c-libp2p/v2/src/identify/`: build the libp2p envelope (payload type `libp2p-peer-record`, protobuf PeerRecord with seq + addrs) signed with the identity key, attach to identify/id-push.
+
+### 33. TLS 1.3 security transport `/tls/1.0.0` (c-libp2p, optional)
+- **Priority: P3** (recorded 2026-11-30). go/js libp2p propose TLS before noise; we answer `na` and peers fall back to noise (works everywhere today — observed in the WS interop trace). Implementing TLS (BoringSSL is already in-tree for QUIC) would match modern peer preference and unlock TLS-only peers. Not blocking any known interop.
 
 ---
 
