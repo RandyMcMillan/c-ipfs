@@ -101,6 +101,9 @@
 - **Files:** `routing/k_routing.c`, `c-libp2p/routing/dht.c`, `c-libp2p/routing/dht_protocol.c`
 - **Complexity:** High
 
+### 8a. Public-network retrieval (empirical status)
+- **Tested 2026-12-01** via `test/scripts/test_public_fetch.sh`: manifest discovery + CID self-verification work; the fetch itself times out (420s) — the daemon's bootstrap dials go through the LEGACY stack and fail (`multistream read: read_raw returned -1` against public peers), so no DHT overlay, no provider discovery, no bitswap from strangers. The chain to green: bootstrap over the v2 stack (or fix legacy negotiation) -> #8 iterative FIND_PROVIDERS -> bitswap to strangers. CI: `public-fetch` job in helia-interop.yml (dispatch-only) tracks this; it goes green when this entry closes.
+
 ### 9. Bitswap 1.2.0 Session & Presence
 - **Status update (2026-11-27):** `partial` — the session layer this gap originally called for now exists: want manager, wantlist queues, futures, peer request queue, and a decision engine (`exchange/bitswap/want_manager.c`, `wantlist_queue.c`, `future.c`, `peer_request_queue.c`, `engine.c`). Wire format covers want-have/want-block/cancel/priority/wantType/sendDontHave, the `full` flag, payload blocks with CID prefix, and blockPresence (`exchange/bitswap/message.c`). Outbound fetch dials `/ipfs/bitswap/1.2.0` (`exchange/bitswap/network.c:39`).
 - **Remaining gap:** the inbound handler is built into the orphaned v1 vector (see P0 #5), so the engine only runs for locally-originated fetches; serving blocks to peers is dead at runtime. Session dedup, retry policy, and provider/DHT fallback remain unverified.

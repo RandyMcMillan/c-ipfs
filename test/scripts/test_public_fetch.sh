@@ -65,7 +65,9 @@ python3 - "$F_CID" > "$WORK/expected.sha" <<'CIDPY'
 import sys, base64
 cid = sys.argv[1]
 assert cid.startswith("b"), "expected base32 CIDv1"
-raw = base64.b32decode(cid[1:].upper())
+b32 = cid[1:].upper()
+b32 += "=" * ((8 - len(b32) % 8) % 8)
+raw = base64.b32decode(b32)
 def varint(b, i):
     v = sh = 0
     while True:
