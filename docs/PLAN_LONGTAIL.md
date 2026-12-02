@@ -46,7 +46,12 @@ in main/Makefile and test/Makefile — the usual trap).
 
 ---
 
-## 2. mDNS LAN discovery — #30 (P3, ~1 session)
+## 2. mDNS LAN discovery — #30 — DONE 2026-12-02
+
+Shipped in c-libp2p v2 (src/net/mdns.c) + core/mdns_discovery.c; speaks the
+modern `_p2p._udp.local` dnsaddr format and the legacy `_ipfs-discovery._udp`
+form. Gate: test/scripts/test_mdns.sh (c-ipfs<->c-ipfs + kubo). Kept for the
+record.
 
 **Why:** zero-config LAN: the nat-test triangle and two-machine demos stop
 needing explicit multiaddrs; kubo nodes on the LAN appear automatically.

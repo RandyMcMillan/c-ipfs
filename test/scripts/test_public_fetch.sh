@@ -87,6 +87,14 @@ CIDPY
 
 echo "== starting c-ipfs on the public bootstrap =="
 IPFS_PATH="$ROOT_C" "$CIPFS" init >/dev/null 2>&1 || fail "init"
+# LAN peers must not satisfy the fetch — the PUBLIC network is under test
+python3 - "$ROOT_C" <<'PYEOF'
+import json, sys
+p = sys.argv[1] + '/config'
+c = json.load(open(p))
+c.setdefault('Discovery', {}).setdefault('MDNS', {})['Enabled'] = False
+json.dump(c, open(p, 'w'), indent=2)
+PYEOF
 python3 - "$ROOT_C/config" <<'EOF' || fail "config"
 import json,sys
 c=json.load(open(sys.argv[1]))

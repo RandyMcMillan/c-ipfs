@@ -136,6 +136,8 @@ jobs:
           ./test/scripts/test_kubo_pubsub.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_kubo_car.sh
           ./test/scripts/test_kubo_car.sh ./main/ipfs "$KUBO_BIN"
+          chmod +x test/scripts/test_mdns.sh
+          ./test/scripts/test_mdns.sh ./main/ipfs "$KUBO_BIN"
 
       - name: Upload daemon logs on failure
         if: failure()

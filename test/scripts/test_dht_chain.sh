@@ -46,6 +46,8 @@ c['Bootstrap'] = []
 c['Addresses']['API'] = '/ip4/127.0.0.1/tcp/' + api
 c['Addresses']['Swarm'] = ['/ip4/127.0.0.1/tcp/' + sport]
 c.setdefault('Reprovider', {})['Interval'] = '5'
+# mDNS auto-connect would collapse the A->B->C isolation this test asserts
+c.setdefault('Discovery', {}).setdefault('MDNS', {})['Enabled'] = False
 json.dump(c, open(p, 'w'), indent=2)
 PYEOF
 }

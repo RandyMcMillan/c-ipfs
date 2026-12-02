@@ -741,6 +741,14 @@ int fs_repo_open_config(struct FSRepo* repo) {
 		}
 	}
 
+	// Discovery.MDNS.Enabled (LAN discovery; "MDNS" is unique in the config)
+	int mdns_pos = _find_token(data, tokens, num_tokens, 0, "MDNS");
+	if (mdns_pos >= 0) {
+		int mdns_enabled = 0;
+		if (_get_json_int_value(data, tokens, num_tokens, mdns_pos, "Enabled", &mdns_enabled))
+			repo->config->discovery.mdns.enabled = mdns_enabled;
+	}
+
 	// Swarm.RelayClient.StaticRelays (relay client autorelay targets).
 	// "StaticRelays" is unique in the config, so search from the top.
 	int sr_pos = _find_token(data, tokens, num_tokens, 0, "StaticRelays");
