@@ -123,28 +123,21 @@ int ipfs_dns (int argc, char **argv)
         strcpy (param, argv[2]);
 
         for (i = 0 ; i < DefaultDepthLimit ; i++) {
-            if (memcmp(param, "/ipns/", 6) == 0) {
-                err = ipfs_dnslink_resolv_lookupTXT (&txt, param+6);
-            } else {
-                err = ipfs_dnslink_resolv_lookupTXT (&txt, param);
-            }
+            char* lookup = param;
+            if (memcmp(param, "/ipns/", 6) == 0)
+                lookup = param + 6;
+            /* shared resolver: _dnslink.<domain> first, bare domain as
+             * legacy fallback, first parseable record wins (Kubo order) */
+            err = ipfs_dnslink_resolve_once (&txt, lookup);
             free (param);
 
             if (err) {
                 fprintf (stderr, "dns lookupTXT: %s\n", Err[err]);
-                return err;
+                return 0;
             }
 
-            err = ipfs_dnslink_parse_txt(&path, *txt);
-            if (err) {
-                free (*txt);
-                free (txt);
-                fprintf (stderr, "dns parse_txt: %s\n", Err[err]);
-                return err;
-            }
-
-            free (*txt);
-            free (txt);
+            path = *txt;
+            free (txt); /* wrapper; *txt ownership moves to path */
             param = path;
 
             if (! r) {
@@ -159,7 +152,7 @@ int ipfs_dns (int argc, char **argv)
         fprintf (stdout, "%s\n", param);
         free (param);
 
-        return 0;
+        return 1;
     }
 #endif // MINGW
 
@@ -266,6 +259,8 @@ int ipfs_dnslink_resolve_n (char **p, char *d, int depth)
             for (i=0 ; i < ns_msg_count(query_parse_msg,ns_s_an) ; i++) {
                 if (ns_parserr(&query_parse_msg,ns_s_an,i,&query_parse_rr)) {
                     return ErrResolveFailed;
+                } else if (ns_rr_type(query_parse_rr) != ns_t_txt) {
+                    continue; /* CNAME etc. in the answer section */
                 } else {
                     const unsigned char *rdata = ns_rr_rdata(query_parse_rr);
                     memcpy(p, rdata+1, *rdata); // first byte is record length
@@ -317,40 +312,46 @@ int ipfs_dnslink_resolve_once (char ***p, char *domain)
         ipfs_dnslink_lookup_txt = ipfs_dnslink_resolv_lookupTXT; // use default libresolv
     }
 
-    err = ipfs_dnslink_lookup_txt (&txt, domain);
-    if (err) {
-        /* Fallback to _dnslink.<domain> as Kubo does. */
-        size_t dl_len = strlen(domain) + sizeof("_dnslink.");
-        char* dl_domain = malloc(dl_len);
-        if (dl_domain) {
-            snprintf(dl_domain, dl_len, "_dnslink.%s", domain);
-            err = ipfs_dnslink_lookup_txt (&txt, dl_domain);
-            free(dl_domain);
-        }
-    }
-#endif
-    if (err) {
-        return err;
-    }
+    /* Kubo order: _dnslink.<domain> first, bare domain as the legacy
+     * fallback — and a bare-domain TXT set that merely EXISTS (SPF,
+     * site-verification, ...) must not mask the _dnslink answer, so each
+     * candidate is tried until one yields a parseable dnslink record. */
+    const char* candidates[2];
+    char* dl_domain = NULL;
+    size_t dl_len = strlen(domain) + sizeof("_dnslink.");
+    dl_domain = malloc(dl_len);
+    if (dl_domain == NULL)
+        return ErrAllocFailed;
+    snprintf(dl_domain, dl_len, "_dnslink.%s", domain);
+    candidates[0] = dl_domain;
+    candidates[1] = domain;
 
     err = ErrResolveFailed;
-    for (i=0 ; txt[i] ; i++) {
-        char* parsed = NULL;
-        err = ipfs_dnslink_parse_txt(&parsed, txt[i]);
-        if (!err) {
-            *p = (char**)malloc(sizeof(char*));
-            if (*p) {
-                **p = parsed;
-            } else {
-                free(parsed);
-                err = ErrAllocFailed;
+    for (int c = 0; c < 2 && err != 0; c++) {
+        txt = NULL;
+        if (ipfs_dnslink_lookup_txt (&txt, (char*)candidates[c]) != 0 || txt == NULL)
+            continue;
+        for (i=0 ; txt[i] ; i++) {
+            char* parsed = NULL;
+            err = ipfs_dnslink_parse_txt(&parsed, txt[i]);
+            if (!err) {
+                *p = (char**)malloc(sizeof(char*));
+                if (*p) {
+                    **p = parsed;
+                } else {
+                    free(parsed);
+                    err = ErrAllocFailed;
+                }
+                break;
             }
-            break;
         }
+        free(*txt);
+        free(txt);
     }
-    free(*txt);
-    free(txt);
+    free(dl_domain);
     return err;
+#endif
+    return ErrResolveFailed;
 }
 
 // ipfs_dnslink_parse_txt parses a TXT record value for a dnslink value.

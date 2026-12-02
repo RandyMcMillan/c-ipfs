@@ -114,7 +114,16 @@ int ipfs_isdomain_is_domain (char *s)
     tld++; // ignore last dot
 
     if (!ipfs_isdomain_is_tld (tld)) {
-        return 0;
+        /* The baked-in ICANN snapshot misses newer gTLDs (.tech and
+         * friends). Accept well-formed alphabetic TLDs anyway — DNS
+         * resolution is the real arbiter of existence. */
+        size_t tl = strlen(tld);
+        if (tl < 2 || tl > 63)
+            return 0;
+        for (const char* c = tld; *c; c++) {
+            if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z')))
+                return 0;
+        }
     }
 
     err = ipfs_isdomain_match_string(s);

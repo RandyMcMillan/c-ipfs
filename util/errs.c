@@ -10,7 +10,7 @@ char *Err[] = {
     "ErrUnknow",
     "ErrPipe",
     "ErrPoll",
-    "Could not publish name."
+    "Could not publish name.",
     "Could not resolve name.",
     "Could not resolve name (recursion limit exceeded).",
     "expired record",

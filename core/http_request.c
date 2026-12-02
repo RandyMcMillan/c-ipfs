@@ -21,6 +21,12 @@
 #include "ipfs/namesys/publisher.h"
 #include "ipfs/merkledag/merkledag.h"
 #include "ipfs/merkledag/node.h"
+#include "ipfs/dnslink/dnslink.h"
+#include "libp2p/conn/multistream.h"
+#include "libp2p/conn/yamux.h"
+#include "mh/multihash.h"
+#include "mh/hashes.h"
+#include <sys/time.h>
 #include "ipfs/pin/pin.h"
 #include "ipfs/thirdparty/ipfsaddr/ipfs_addr.h"
 #include "ipfs/routing/routing.h"
@@ -1196,6 +1202,228 @@ static int ipfs_core_http_process_pin_ls(struct IpfsNode* local_node, struct Htt
 	return 1;
 }
 
+
+/* ---- #27: refs / ping / dns handlers ---------------------------------- */
+
+static const char* http_param_value(struct HttpRequest* request, const char* name) {
+	if (request->params == NULL)
+		return NULL;
+	for (size_t i = 0; i < request->params->total; i++) {
+		struct HttpParam* p = (struct HttpParam*)libp2p_utils_vector_get(request->params, i);
+		if (p != NULL && p->name != NULL && strcmp(p->name, name) == 0)
+			return p->value;
+	}
+	return NULL;
+}
+
+/* render a NodeLink's target CID string (v0 Qm... or v1 bafy...) */
+static int refs_link_to_string(const struct NodeLink* link, char** out) {
+	struct Cid* cid = NULL;
+	if (link->version == 1) {
+		/* link->hash is the bare digest; v1 text form needs the full multihash */
+		unsigned char mh[64];
+		size_t mh_len = 0;
+		if (link->hash_size != 32)
+			return 0;
+		if (mh_new(mh, MH_H_SHA2_256, link->hash, link->hash_size) < 0)
+			return 0;
+		mh_len = 34;
+		cid = ipfs_cid_new(1, mh, mh_len, link->codec);
+	} else {
+		cid = ipfs_cid_new(0, link->hash, link->hash_size, CID_DAG_PROTOBUF);
+	}
+	if (cid == NULL)
+		return 0;
+	char* str = NULL;
+	int ok = ipfs_cid_to_string(cid, &str) != NULL && str != NULL;
+	ipfs_cid_free(cid);
+	if (!ok)
+		return 0;
+	*out = str;
+	return 1;
+}
+
+static int refs_walk(struct IpfsNode* node, const unsigned char* hash, size_t hash_size,
+		int recursive, struct CidSet* seen, FILE* out) {
+	struct HashtableNode* hnode = NULL;
+	if (!ipfs_exporter_get_node(node, hash, hash_size, &hnode) || hnode == NULL)
+		return 0;
+	struct NodeLink* link = hnode->head_link;
+	while (link != NULL) {
+		char* cid_str = NULL;
+		struct Cid key;
+		key.version = 0;
+		key.codec = CID_DAG_PROTOBUF;
+		key.hash = link->hash;
+		key.hash_length = link->hash_size;
+		int already = seen != NULL && ipfs_cid_set_has(seen, &key);
+		if (!already) {
+			if (seen != NULL)
+				ipfs_cid_set_add(seen, &key, 0);
+			if (refs_link_to_string(link, &cid_str)) {
+				fprintf(out, "{\"Ref\":\"%s\"}\n", cid_str);
+				free(cid_str);
+			}
+		}
+		if (recursive)
+			refs_walk(node, link->hash, link->hash_size, 1, seen, out);
+		link = link->next;
+	}
+	ipfs_hashtable_node_free(hnode);
+	return 1;
+}
+
+static int ipfs_core_http_process_refs(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
+	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
+	struct Cid* cid = NULL;
+	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid))
+		return 0;
+	int recursive = 0;
+	const char* r = http_param_value(request, "r");
+	if (r == NULL)
+		r = http_param_value(request, "recursive");
+	if (r != NULL && (strcmp(r, "true") == 0 || strcmp(r, "1") == 0))
+		recursive = 1;
+
+	*response = ipfs_core_http_response_new();
+	if (!*response) {
+		ipfs_cid_free(cid);
+		return 0;
+	}
+	struct HttpResponse* res = *response;
+	res->content_type = "application/json";
+	FILE* out = open_memstream((char**)&res->bytes, &res->bytes_size);
+	struct CidSet* seen = recursive ? ipfs_cid_set_new() : NULL;
+	const unsigned char* dg = NULL;
+	size_t dg_len = 0;
+	int ok = ipfs_cid_digest(cid, &dg, &dg_len) &&
+		refs_walk(local_node, dg, dg_len, recursive, seen, out);
+	fclose(out);
+	if (seen != NULL)
+		ipfs_cid_set_destroy(&seen);
+	ipfs_cid_free(cid);
+	if (!ok) {
+		ipfs_core_http_response_free(*response);
+		*response = NULL;
+		return 0;
+	}
+	return 1;
+}
+
+static int ipfs_core_http_process_ping(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
+	const char* target = (char*)libp2p_utils_vector_get(request->arguments, 0);
+	int count = 10;
+	const char* c = http_param_value(request, "count");
+	if (c != NULL && atoi(c) > 0)
+		count = atoi(c);
+
+	/* target: /ip4/<ip>/tcp/<port>[/p2p/<id>] or a bare connected peer id */
+	char base[160] = {0};
+	char peer_id[128] = {0};
+	if (target[0] == '/') {
+		const char* p2p = strstr(target, "/p2p/");
+		size_t base_len = p2p != NULL ? (size_t)(p2p - target) : strlen(target);
+		if (base_len >= sizeof(base))
+			return 0;
+		memcpy(base, target, base_len);
+		if (p2p != NULL)
+			snprintf(peer_id, sizeof(peer_id), "%s", p2p + 5);
+	} else {
+		snprintf(peer_id, sizeof(peer_id), "%s", target);
+		/* peer-id-only ping needs an address; the daemon's mDNS/identify
+		 * paths do not currently index peer->addr, so require a multiaddr */
+		return 0;
+	}
+
+	*response = ipfs_core_http_response_new();
+	if (!*response)
+		return 0;
+	struct HttpResponse* res = *response;
+	res->content_type = "application/json";
+	FILE* out = open_memstream((char**)&res->bytes, &res->bytes_size);
+
+	struct YamuxSession* session = NULL;
+	if (ipfs_v2_dial_cached(base, peer_id[0] != 0 ? peer_id : NULL,
+				&local_node->identity->private_key, local_node, &session) != 0 || session == NULL) {
+		fprintf(out, "{\"Success\":false,\"Time\":0,\"Text\":\"connect failed\"}\n");
+		fclose(out);
+		return 1;
+	}
+	struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
+	if (s == NULL) {
+		fprintf(out, "{\"Success\":false,\"Time\":0,\"Text\":\"stream open failed\"}\n");
+		fclose(out);
+		return 1;
+	}
+	char proto[128];
+	if (!libp2p_net_multistream_write_protocol(s, "/multistream/1.0.0\n") ||
+	    !libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) ||
+	    !libp2p_net_multistream_write_protocol(s, "/ipfs/ping/1.0.0\n") ||
+	    !libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) ||
+	    strcmp(proto, "/ipfs/ping/1.0.0\n") != 0) {
+		fprintf(out, "{\"Success\":false,\"Time\":0,\"Text\":\"ping negotiation failed\"}\n");
+		fclose(out);
+		s->close(s);
+		return 1;
+	}
+	for (int i = 0; i < count; i++) {
+		unsigned char payload[32], echo[32];
+		for (size_t j = 0; j < sizeof(payload); j++)
+			payload[j] = (unsigned char)(rand() & 0xff);
+		struct timeval t1, t2;
+		gettimeofday(&t1, NULL);
+		if (s->write(s, payload, sizeof(payload)) != (ssize_t)sizeof(payload))
+			break;
+		size_t got = 0;
+		while (got < sizeof(echo)) {
+			ssize_t r = s->read(s, echo + got, sizeof(echo) - got);
+			if (r <= 0)
+				break;
+			got += (size_t)r;
+		}
+		gettimeofday(&t2, NULL);
+		if (got != sizeof(echo) || memcmp(payload, echo, sizeof(payload)) != 0)
+			break;
+		long us = (t2.tv_sec - t1.tv_sec) * 1000000L + (t2.tv_usec - t1.tv_usec);
+		fprintf(out, "{\"Success\":true,\"Time\":%ld,\"Text\":\"\"}\n", us);
+	}
+	fclose(out);
+	s->close(s);
+	return 1;
+}
+
+static int ipfs_core_http_process_dns(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
+	(void)local_node;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
+	char* domain = (char*)libp2p_utils_vector_get(request->arguments, 0);
+	char* path = NULL;
+	int dns_err = ipfs_dnslink_resolve(&path, domain);
+	if (dns_err != 0 || path == NULL) {
+		libp2p_logger_error("http_request", "dns resolve of %s failed: %d (%s)\n", domain, dns_err,
+			dns_err > 0 && dns_err < 27 ? Err[dns_err] : "?");
+		return 0;
+	}
+	*response = ipfs_core_http_response_new();
+	if (!*response) {
+		free(path);
+		return 0;
+	}
+	struct HttpResponse* res = *response;
+	res->content_type = "application/json";
+	res->bytes = NULL;
+	res->bytes_size = 0;
+	FILE* out = open_memstream((char**)&res->bytes, &res->bytes_size);
+	fprintf(out, "{\"Path\":\"%s\"}\n", path);
+	fclose(out);
+	free(path);
+	return 1;
+}
+
 static int ipfs_core_http_process_shutdown(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)local_node;
 	(void)request;
@@ -1454,7 +1682,7 @@ static int ipfs_core_http_process_config_show(struct IpfsNode* local_node, struc
 		return 0;
 	}
 	size_t read = fread(res->bytes, 1, (size_t)sz, f);
-	res->bytes[read] = '\\0';
+	res->bytes[read] = 0;
 	res->bytes_size = read;
 	fclose(f);
 	return 1;
@@ -1664,6 +1892,14 @@ int ipfs_core_http_request_process(struct IpfsNode* local_node, struct HttpReque
 		retVal = ipfs_core_http_process_object_new(local_node, request, response);
 	} else if (strcmp(request->command, "object") == 0) {
 		retVal = ipfs_core_http_process_object(local_node, request, response);
+	} else if (strcmp(request->command, "routing") == 0 && request->sub_command && strcmp(request->sub_command, "findprovs") == 0) {
+		retVal = ipfs_core_http_process_dht_findprovs(local_node, request, response);
+	} else if (strcmp(request->command, "routing") == 0 && request->sub_command && strcmp(request->sub_command, "get") == 0) {
+		retVal = ipfs_core_http_process_dht_get(local_node, request, response);
+	} else if (strcmp(request->command, "routing") == 0 && request->sub_command && strcmp(request->sub_command, "put") == 0) {
+		retVal = ipfs_core_http_process_dht_put(local_node, request, response);
+	} else if (strcmp(request->command, "routing") == 0 && request->sub_command && strcmp(request->sub_command, "findpeer") == 0) {
+		retVal = ipfs_core_http_process_dht_findpeer(local_node, request, response);
 	} else if (strcmp(request->command, "dht") == 0 && request->sub_command && strcmp(request->sub_command, "findprovs") == 0) {
 		retVal = ipfs_core_http_process_dht_findprovs(local_node, request, response);
 	} else if (strcmp(request->command, "dht") == 0 && request->sub_command && strcmp(request->sub_command, "get") == 0) {
@@ -1732,6 +1968,12 @@ int ipfs_core_http_request_process(struct IpfsNode* local_node, struct HttpReque
 		retVal = ipfs_core_http_process_repo_gc(local_node, request, response);
 	} else if (strcmp(request->command, "repo") == 0 && request->sub_command && strcmp(request->sub_command, "version") == 0) {
 		retVal = ipfs_core_http_process_repo_version(local_node, request, response);
+	} else if (strcmp(request->command, "refs") == 0) {
+		retVal = ipfs_core_http_process_refs(local_node, request, response);
+	} else if (strcmp(request->command, "ping") == 0) {
+		retVal = ipfs_core_http_process_ping(local_node, request, response);
+	} else if (strcmp(request->command, "dns") == 0) {
+		retVal = ipfs_core_http_process_dns(local_node, request, response);
 	} else if (strcmp(request->command, "shutdown") == 0) {
 		retVal = ipfs_core_http_process_shutdown(local_node, request, response);
 	}
