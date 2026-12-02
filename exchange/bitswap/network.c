@@ -313,7 +313,10 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 
 	// wantlist - what they want
 	if (message->wantlist != NULL && message->wantlist->entries != NULL && message->wantlist->entries->total > 0) {
-		if (sessionContext->remote_peer_id == NULL) {
+		if (sessionContext->remote_peer_id == NULL || sessionContext->remote_peer_id[0] == 0) {
+			/* Empty-string ids reach here from legacy-path sessions whose
+			 * attribution failed (observed vs public peers whose key type we
+			 * cannot derive an id from yet — see PROTOCOL_GAPS #22). */
 			libp2p_v2_logger_error("bitswap_network", "wantlist dropped: no remote_peer_id (%zu entries)\n",
 			                       (size_t)message->wantlist->entries->total);
 			ipfs_bitswap_message_free(message);
