@@ -1203,6 +1203,66 @@ static int ipfs_core_http_process_pin_ls(struct IpfsNode* local_node, struct Htt
 }
 
 
+
+/* ---- pubsub API routes (#27/#17): pub into the hub, ls/peers snapshots -- */
+
+int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);
+int ipfs_pubsub_hub_topics_json(char *out, size_t cap);
+int ipfs_pubsub_hub_peers_json(char *out, size_t cap);
+
+static int ipfs_core_http_process_pubsub_pub(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
+	if (!request->arguments || request->arguments->total < 2)
+		return 0;
+	const char* topic = (char*)libp2p_utils_vector_get(request->arguments, 0);
+	const char* message = (char*)libp2p_utils_vector_get(request->arguments, 1);
+	if (ipfs_pubsub_hub_publish(local_node, topic, (const uint8_t*)message, strlen(message)) != 0)
+		return 0;
+	*response = ipfs_core_http_response_new();
+	if (!*response)
+		return 0;
+	(*response)->content_type = "application/json";
+	(*response)->bytes = NULL;
+	(*response)->bytes_size = 0;
+	FILE* out = open_memstream((char**)&(*response)->bytes, &(*response)->bytes_size);
+	fprintf(out, "{}");
+	fclose(out);
+	return 1;
+}
+
+static int ipfs_core_http_process_pubsub_ls(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
+	(void)local_node;
+	(void)request;
+	*response = ipfs_core_http_response_new();
+	if (!*response)
+		return 0;
+	(*response)->content_type = "application/json";
+	(*response)->bytes = NULL;
+	(*response)->bytes_size = 0;
+	FILE* out = open_memstream((char**)&(*response)->bytes, &(*response)->bytes_size);
+	char buf[4096];
+	ipfs_pubsub_hub_topics_json(buf, sizeof(buf));
+	fprintf(out, "%s", buf);
+	fclose(out);
+	return 1;
+}
+
+static int ipfs_core_http_process_pubsub_peers(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
+	(void)local_node;
+	(void)request;
+	*response = ipfs_core_http_response_new();
+	if (!*response)
+		return 0;
+	(*response)->content_type = "application/json";
+	(*response)->bytes = NULL;
+	(*response)->bytes_size = 0;
+	FILE* out = open_memstream((char**)&(*response)->bytes, &(*response)->bytes_size);
+	char buf[8192];
+	ipfs_pubsub_hub_peers_json(buf, sizeof(buf));
+	fprintf(out, "%s", buf);
+	fclose(out);
+	return 1;
+}
+
 /* ---- #27: refs / ping / dns handlers ---------------------------------- */
 
 static const char* http_param_value(struct HttpRequest* request, const char* name) {
@@ -1968,6 +2028,12 @@ int ipfs_core_http_request_process(struct IpfsNode* local_node, struct HttpReque
 		retVal = ipfs_core_http_process_repo_gc(local_node, request, response);
 	} else if (strcmp(request->command, "repo") == 0 && request->sub_command && strcmp(request->sub_command, "version") == 0) {
 		retVal = ipfs_core_http_process_repo_version(local_node, request, response);
+	} else if (strcmp(request->command, "pubsub") == 0 && request->sub_command && strcmp(request->sub_command, "pub") == 0) {
+		retVal = ipfs_core_http_process_pubsub_pub(local_node, request, response);
+	} else if (strcmp(request->command, "pubsub") == 0 && request->sub_command && strcmp(request->sub_command, "ls") == 0) {
+		retVal = ipfs_core_http_process_pubsub_ls(local_node, request, response);
+	} else if (strcmp(request->command, "pubsub") == 0 && request->sub_command && strcmp(request->sub_command, "peers") == 0) {
+		retVal = ipfs_core_http_process_pubsub_peers(local_node, request, response);
 	} else if (strcmp(request->command, "refs") == 0) {
 		retVal = ipfs_core_http_process_refs(local_node, request, response);
 	} else if (strcmp(request->command, "ping") == 0) {

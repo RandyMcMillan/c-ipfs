@@ -127,12 +127,13 @@ int ipfs_pubsub_shutdown_handler(void *context) {
 struct pubsub_hub_entry {
     struct Stream *stream;
     char topic[128];
+    char peer[128];
     struct pubsub_hub_entry *next;
 };
 static struct pubsub_hub_entry *pubsub_hub = NULL;
 static pthread_mutex_t pubsub_hub_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, size_t topic_len) {
+static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, size_t topic_len, const char *peer) {
     if (topic == NULL || topic_len == 0 || topic_len >= 128)
         return;
     pthread_mutex_lock(&pubsub_hub_lock);
@@ -147,6 +148,8 @@ static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, si
     if (e != NULL) {
         e->stream = stream;
         memcpy(e->topic, topic, topic_len);
+        if (peer != NULL)
+            snprintf(e->peer, sizeof(e->peer), "%s", peer);
         e->next = pubsub_hub;
         pubsub_hub = e;
         libp2p_v2_logger_info("pubsub", "hub: subscriber registered for %s\n", e->topic);
@@ -242,7 +245,7 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 const uint8_t *stopic = NULL;
                 size_t stopic_len = 0;
                 gossipsub_parse_rpc(cur->data, cur->data_size, &stopic, &stopic_len, NULL, NULL, NULL, NULL);
-                pubsub_hub_subscribe(stream, stopic, stopic_len);
+                pubsub_hub_subscribe(stream, stopic, stopic_len, peer);
                 libp2p_v2_logger_info("pubsub", "subscription update from %s\n", peer);
             }
         }
@@ -259,6 +262,122 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
     if (owned != NULL)
         libp2p_stream_message_free(owned);
     pubsub_hub_drop_stream(stream);
+    return 1;
+}
+
+
+/* ---- daemon-side pubsub API support (#27 pubsub routes) ---------------- */
+
+/* Build a signed gossipsub publish RPC without sending it anywhere. */
+int ipfs_pubsub_build_signed_rpc(struct IpfsNode *node, const char *topic,
+                                 const uint8_t *data, size_t data_len,
+                                 uint8_t **out_rpc, size_t *out_rpc_len) {
+    size_t from_cap = multiaddr_encoding_base58_decode_max_size((const unsigned char *)node->identity->peer->id);
+    unsigned char *from = (unsigned char *)malloc(from_cap);
+    size_t from_len = from_cap;
+    if (from == NULL ||
+        !multiaddr_encoding_base58_decode(node->identity->peer->id, strlen(node->identity->peer->id), &from, &from_len)) {
+        free(from);
+        return 0;
+    }
+    uint64_t sq = ((uint64_t)time(NULL) << 16) ^ (uint64_t)rand();
+    uint8_t seqno[8];
+    for (int i = 0; i < 8; i++)
+        seqno[i] = (uint8_t)(sq >> (56 - 8 * i));
+    uint8_t *signable = (uint8_t *)malloc(data_len + strlen(topic) + from_len + 96);
+    int sl = gossipsub_encode_signable(from, from_len, data, data_len, seqno, topic,
+                                       signable, data_len + strlen(topic) + from_len + 96);
+    unsigned char *sig = NULL;
+    size_t sig_len = 0;
+    if (sl <= 0 ||
+        !libp2p_crypto_rsa_sign(&node->identity->private_key, (const char *)signable, (size_t)sl, &sig, &sig_len)) {
+        free(signable);
+        free(from);
+        return 0;
+    }
+    free(signable);
+    struct PublicKey pubkey;
+    memset(&pubkey, 0, sizeof(pubkey));
+    pubkey.type = KEYTYPE_RSA;
+    pubkey.data = (unsigned char *)node->identity->private_key.public_key_der;
+    pubkey.data_size = node->identity->private_key.public_key_length;
+    size_t key_cap = libp2p_crypto_public_key_protobuf_encode_size(&pubkey);
+    unsigned char *key_pb = (unsigned char *)malloc(key_cap);
+    size_t key_len = 0;
+    if (key_pb == NULL ||
+        !libp2p_crypto_public_key_protobuf_encode(&pubkey, key_pb, key_cap, &key_len)) {
+        free(key_pb); free(sig); free(from);
+        return 0;
+    }
+    size_t msg_cap = from_len + data_len + strlen(topic) + sig_len + key_len + 96;
+    uint8_t *msg = (uint8_t *)malloc(msg_cap);
+    int ml = gossipsub_encode_message(from, from_len, data, data_len, seqno, topic,
+                                      sig, sig_len, key_pb, key_len, msg, msg_cap);
+    size_t rpc_cap = (size_t)ml + 64;
+    uint8_t *rpc = (uint8_t *)malloc(rpc_cap);
+    int rl = ml > 0 ? gossipsub_encode_rpc_publish(msg, (size_t)ml, rpc, rpc_cap) : -1;
+    free(msg); free(key_pb); free(sig); free(from);
+    if (rl <= 0) {
+        free(rpc);
+        return 0;
+    }
+    *out_rpc = rpc;
+    *out_rpc_len = (size_t)rl;
+    return 1;
+}
+
+/* Publish into the daemon's hub: every subscriber of the topic receives it.
+ * Returns the number of subscribers reached. */
+int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len) {
+    uint8_t *rpc = NULL;
+    size_t rpc_len = 0;
+    if (!ipfs_pubsub_build_signed_rpc(node, topic, data, data_len, &rpc, &rpc_len))
+        return -1;
+    pubsub_hub_forward(NULL, rpc, rpc_len, (const uint8_t *)topic, strlen(topic));
+    free(rpc);
+    return 0;
+}
+
+/* JSON snapshots for the API: {"Topics":[...]} and {"Peers":{topic:[ids]}} */
+int ipfs_pubsub_hub_topics_json(char *out, size_t cap) {
+    size_t o = 0;
+    o += snprintf(out + o, cap - o, "{\"Topics\":[");
+    pthread_mutex_lock(&pubsub_hub_lock);
+    int first = 1;
+    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        /* dedupe: only emit when no earlier entry shares the topic */
+        int seen = 0;
+        for (struct pubsub_hub_entry *p = pubsub_hub; p != e; p = p->next)
+            if (strcmp(p->topic, e->topic) == 0) { seen = 1; break; }
+        if (!seen)
+            o += snprintf(out + o, cap - o, "%s\"%s\"", first ? "" : ",", e->topic), first = 0;
+    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+    snprintf(out + o, cap - o, "]}");
+    return 1;
+}
+
+int ipfs_pubsub_hub_peers_json(char *out, size_t cap) {
+    size_t o = 0;
+    o += snprintf(out + o, cap - o, "{\"Peers\":{");
+    pthread_mutex_lock(&pubsub_hub_lock);
+    int firstt = 1;
+    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        int seen = 0;
+        for (struct pubsub_hub_entry *p = pubsub_hub; p != e; p = p->next)
+            if (strcmp(p->topic, e->topic) == 0) { seen = 1; break; }
+        if (seen)
+            continue;
+        o += snprintf(out + o, cap - o, "%s\"%s\":[", firstt ? "" : ",", e->topic);
+        firstt = 0;
+        int firstp = 1;
+        for (struct pubsub_hub_entry *p = pubsub_hub; p != NULL; p = p->next)
+            if (strcmp(p->topic, e->topic) == 0 && p->peer[0] != '\0')
+                o += snprintf(out + o, cap - o, "%s\"%s\"", firstp ? "" : ",", p->peer), firstp = 0;
+        o += snprintf(out + o, cap - o, "]");
+    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+    snprintf(out + o, cap - o, "}}");
     return 1;
 }
 

@@ -105,4 +105,21 @@ else
     echo "SKIP: dns (no internet)"
 fi
 
+echo "== pubsub pub/ls/peers (via the daemon hub) =="
+SUB_OUT="$WORK/pubsub-sub.out"
+IPFS_PATH="$RB" "$CIPFS" pubsub sub "/ip4/127.0.0.1/tcp/4795/p2p/$(grep -m1 'Daemon for' "$RA/daemon.log" | sed 's/.*Daemon for \([^ ]*\) is ready.*/\1/')" apitest 20 > "$SUB_OUT" 2>/dev/null & PIDS="$PIDS $!"
+sleep 3
+LS=$(curl -sf -X POST "$API_A/pubsub/ls" --max-time 10) || fail "pubsub ls"
+echo "$LS" | grep -q '"apitest"' || fail "pubsub ls missing topic: $LS"
+PEERS=$(curl -sf -X POST "$API_A/pubsub/peers" --max-time 10) || fail "pubsub peers"
+echo "$PEERS" | grep -q '"apitest"' || fail "pubsub peers missing topic: $PEERS"
+curl -sf -X POST "$API_A/pubsub/pub?arg=apitest&arg=api-route-hello" --max-time 10 >/dev/null || fail "pubsub pub"
+FOUND=0
+for i in $(seq 1 10); do
+    grep -q "api-route-hello" "$SUB_OUT" 2>/dev/null && { FOUND=1; break; }
+    sleep 1
+done
+[ "$FOUND" = "1" ] || fail "subscriber did not receive the API publish"
+echo "PASS: pubsub pub/ls/peers (publish delivered through the hub)"
+
 echo "ALL API ROUTE TESTS PASS"
