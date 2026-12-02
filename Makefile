@@ -40,6 +40,32 @@ selfhost: all
 	./scripts/selfhost.sh
 
 # ---------------------------------------------------------------------------
+# Install
+# ---------------------------------------------------------------------------
+# Installs as 'c-ipfs' by default so an existing kubo 'ipfs' on PATH is never
+# shadowed silently; use `make install BIN_NAME=ipfs` for the classic name.
+PREFIX ?= /usr/local
+BIN_NAME ?= c-ipfs
+LIB_DIR := $(PREFIX)/lib/c-ipfs
+
+install: all
+	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIB_DIR)
+	install -m 755 main/ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
+ifeq ($(shell uname -s),Darwin)
+	install -m 644 c-libp2p/libp2p.dylib $(DESTDIR)$(LIB_DIR)/libp2p.dylib
+	-install_name_tool -add_rpath @loader_path/../lib/c-ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) 2>/dev/null
+else
+	-if [ -f c-libp2p/libp2p.so ]; then install -m 644 c-libp2p/libp2p.so $(DESTDIR)$(LIB_DIR)/; fi
+	-if command -v patchelf >/dev/null 2>&1; then patchelf --add-rpath '$$ORIGIN/../lib/c-ipfs' $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME); \
+	else echo "note: patchelf not found; set LD_LIBRARY_PATH=$(LIB_DIR) if the loader cannot find libp2p"; fi
+endif
+	@echo "installed: $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) (libs in $(LIB_DIR))"
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
+	rm -rf $(DESTDIR)$(LIB_DIR)
+
+# ---------------------------------------------------------------------------
 # Submodule builds
 # ---------------------------------------------------------------------------
 c-libp2p: libwebsockets
@@ -230,6 +256,8 @@ help:
 	@echo "  make clean              Remove all build artifacts"
 	@echo "  make rebuild            clean + all"
 	@echo "  make selfhost           Build then run self-host script"
+	@echo "  make install            Install to PREFIX (default /usr/local) as BIN_NAME (default c-ipfs)"
+	@echo "  make uninstall          Remove the installed binary and libs"
 	@echo "  make act-build              Run the CI build job locally (see ACT.mk / make act-help)"
 	@echo "  make act-kubo-interop       Run the Kubo interop job locally"
 	@echo "  make act-helia              Run the whole Helia Interoperability workflow locally"
@@ -268,7 +296,7 @@ help:
 	@echo "Clean targets:"
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
-.PHONY: all clean clean-all rebuild selfhost prepare help test test-build test-run build-test-module clean-build-test-module
+.PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module
 .PHONY: helia helia-serve test-helia nat-test
 .PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
