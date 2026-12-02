@@ -223,6 +223,42 @@ static void ipfs_v2_stream_close_deferred(struct Libp2pV2Stream *stream)
     pthread_detach(tid);
 }
 
+/* The Identify push negotiates multistream on the pushed stream, which means
+ * a BLOCKING read of the peer's header echo. A peer that never services
+ * inbound streams (our own `ipfs pubsub pub` client, any minimal dialer)
+ * never echoes — and the session thread parked here forever, so its accept
+ * loop never ran and the peer's own streams were never answered: mutual
+ * deadlock (observed: CLI pub -> own daemon hangs). Run the whole
+ * negotiate/send/close in a detached thread; the stream holds its own
+ * session reference, so the session outlives the session thread if needed. */
+struct v2_push_identify_arg {
+    struct Libp2pV2Stream *outbound;
+    struct IpfsNode *local_node;
+    char observed[128];
+    int has_observed;
+};
+
+static void *ipfs_v2_push_identify_thread(void *arg)
+{
+    struct v2_push_identify_arg *p = (struct v2_push_identify_arg *)arg;
+    if (p == NULL)
+        return NULL;
+    char protocol[128];
+    if (libp2p_net_multistream_write_protocol(p->outbound, "/multistream/1.0.0\n") &&
+        libp2p_net_multistream_read_protocol(p->outbound, protocol, sizeof(protocol)) &&
+        strcmp(protocol, "/multistream/1.0.0\n") == 0 &&
+        libp2p_net_multistream_write_protocol(p->outbound, "/ipfs/id/1.0.0\n")) {
+        ipfs_v2_listen_send_identify(p->outbound, p->local_node,
+                                     p->has_observed ? p->observed : NULL);
+        libp2p_v2_logger_info("v2-listen", "Pushed outbound Identify on stream %p\n", (void*)p->outbound);
+    } else {
+        libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed on stream %p\n", (void*)p->outbound);
+    }
+    ipfs_v2_stream_close_deferred(p->outbound);
+    free(p);
+    return NULL;
+}
+
 /* Auto-trigger DCUtR on a relayed connection: open /libp2p/dcutr on the
  * (relayed) session and run the initiator handshake + simultaneous direct dial.
  * Best-effort — if the peer doesn't speak DCUtR the negotiation fails and the
@@ -292,30 +328,25 @@ static void *ipfs_v2_listen_session_thread(void *arg)
      * (its identify service dials /ipfs/id/1.0.0 proactively), BEFORE reading
      * anything from the peer.  Mirror that: clients that expect the push (our
      * own v2 bridge among them) block in yamux_stream_accept waiting for it.
-     * Requires the peer's reader to ACK the stream open — guaranteed once the
-     * v2 yamux reader answers SYN with SYN-ACK (go-yamux semantics).  Best
-     * effort — failure must not kill the session. */
+     * The negotiate/send runs in a detached thread — its header-echo read
+     * blocks forever against peers that never service inbound streams, and
+     * parking the session thread here deadlocks the accept loop below. */
     {
-        char protocol[128];
         struct Libp2pV2Stream *outbound = libp2p_yamux_stream_open(session);
         if (outbound) {
             libp2p_v2_logger_info("v2-listen", "push: stream opened on session %p\n", (void*)session);
-            /* Identify is a push protocol: negotiate the header, propose
-             * /ipfs/id/1.0.0, send our info, and close WITHOUT waiting for
-             * the protocol echo.  The session's accept loop is what echoes
-             * the peer's own streams — blocking on the confirm read
-             * deadlocks against peers that complete their outbound identify
-             * only after seeing this push. */
-            if (libp2p_net_multistream_write_protocol(outbound, "/multistream/1.0.0\n") &&
-                libp2p_net_multistream_read_protocol(outbound, protocol, sizeof(protocol)) &&
-                strcmp(protocol, "/multistream/1.0.0\n") == 0 &&
-                libp2p_net_multistream_write_protocol(outbound, "/ipfs/id/1.0.0\n")) {
-                ipfs_v2_listen_send_identify(outbound, local_node, observed);
-                libp2p_v2_logger_info("v2-listen", "Pushed outbound Identify on session %p\n", (void*)session);
+            struct v2_push_identify_arg *p = (struct v2_push_identify_arg *)calloc(1, sizeof(*p));
+            pthread_t push_tid;
+            if (p != NULL &&
+                (p->outbound = outbound, p->local_node = local_node,
+                 p->has_observed = observed != NULL,
+                 snprintf(p->observed, sizeof(p->observed), "%s", observed != NULL ? observed : ""),
+                 pthread_create(&push_tid, NULL, ipfs_v2_push_identify_thread, p) == 0)) {
+                pthread_detach(push_tid);
             } else {
-                libp2p_v2_logger_error("v2-listen", "Outbound Identify negotiation failed on session %p\n", (void*)session);
+                free(p);
+                ipfs_v2_stream_close_deferred(outbound);
             }
-            ipfs_v2_stream_close_deferred(outbound);
         } else {
             /* Previously silent: when stream_open fails we skip the push
              * entirely and the session still serves the accept loop — a
