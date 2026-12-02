@@ -14,6 +14,7 @@
 #include "libp2p/identify/identify_v2_ipfs.h"
 #include "libp2p/net/tcp.h"
 #include "libp2p/peer/peerstore.h"
+#include "libp2p/utils/linked_list.h"
 #include "libp2p/utils/logger.h"
 #include "multiaddr/multiaddr.h"
 /* v2 logger lives in c-libp2p/v2 under the same relative header name; the
@@ -379,6 +380,41 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             ipfs_v2_listen_session_register(peer_id_str, session);
             libp2p_v2_logger_info("v2-listen", "session thread started: session=%p peer=%s\n",
                                   (void*)session, peer_id_str);
+
+            /* Also put the inbound peer in the peerstore: engines that walk
+             * it (the bitswap peer-request processor, DHT candidate seeding)
+             * otherwise never see peers that only dialed IN, so a provider
+             * could not answer a requester that connected to it (observed:
+             * C held A's want with no peerstore entry for A, want never
+             * served). The listener session registry is the way back; the
+             * observed addr is informational. */
+            if (local_node->peerstore != NULL) {
+                struct Libp2pPeer* inbound_peer = libp2p_peer_new();
+                if (inbound_peer != NULL) {
+                    inbound_peer->id = malloc(pid_len);
+                    if (inbound_peer->id != NULL) {
+                        memcpy(inbound_peer->id, peer_id_str, pid_len);
+                        inbound_peer->id_size = pid_len;
+                        inbound_peer->connection_type = CONNECTION_TYPE_CONNECTED;
+                        if (observed_addr[0] != 0) {
+                            struct MultiAddress* obs = multiaddress_new_from_string(observed_addr);
+                            if (obs != NULL) {
+                                struct Libp2pLinkedList* node = libp2p_utils_linked_list_new();
+                                if (node != NULL) {
+                                    node->item = obs;
+                                    inbound_peer->addr_head = node;
+                                } else {
+                                    multiaddress_free(obs);
+                                }
+                            }
+                        }
+                        libp2p_peerstore_add_peer(local_node->peerstore, inbound_peer);
+                        libp2p_peer_free(inbound_peer);
+                    } else {
+                        free(inbound_peer);
+                    }
+                }
+            }
         }
     } else {
         libp2p_v2_logger_info("v2-listen", "session thread started: session=%p peer=(unknown)\n",

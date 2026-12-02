@@ -7,6 +7,8 @@
 #include "libp2p/conn/session.h"
 #include "libp2p/utils/logger.h"
 #include "libp2p/utils/debug.h"
+struct YamuxSession;
+extern struct YamuxSession* ipfs_v2_listen_session_find(const char *peer_id);
 #include "ipfs/cid/cid.h"
 #include "ipfs/exchange/bitswap/peer_request_queue.h"
 #include "ipfs/exchange/bitswap/message.h"
@@ -400,6 +402,18 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
 			connected = 1;
 			DBG_SCOPE("bitswap_engine", "peer %s: deferring dial to send_message (v2)\n",
 			          libp2p_peer_id_to_string(request->peer));
+		}
+		if (!connected && request->peer->id != NULL && request->peer->id_size > 0) {
+			/* No address, but the peer may have dialed US: the v2 listener
+			 * keeps that session, and send_message can answer on it. */
+			char pid[128];
+			size_t pid_len = request->peer->id_size < sizeof(pid) - 1 ? request->peer->id_size : sizeof(pid) - 1;
+			memcpy(pid, request->peer->id, pid_len);
+			pid[pid_len] = 0;
+			if (ipfs_v2_listen_session_find(pid) != NULL) {
+				connected = 1;
+				DBG_SCOPE("bitswap_engine", "peer %s: deliverable via listener session\n", pid);
+			}
 		}
 		if (!connected) {
 			// last resort: bounded legacy connect (no multiaddr to v2-dial)
