@@ -81,77 +81,91 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	/* v2 cached-session path: reuse (or dial) the v2 session for this peer,
 	 * open a bitswap stream, and msgio-varint-frame the message. */
 	if (peer->id != NULL && peer->id_size > 0 && peer->addr_head != NULL && peer->addr_head->item != NULL) {
-		/* Pick the address deliberately: prefer TCP (/ip4//ip6/), then QUIC,
-		 * then WebSocket (/ws//wss — ipfs_v2_dial_cached dials and caches
-		 * all three). Provider records from the public DHT often lead with
-		 * /dns4/.../wss (e.g. pinning services) — taking the head entry
-		 * blindly loses those peers entirely. */
-		const char *peer_ma = NULL;
+		/* Try each address class in order until one delivers: TCP, then
+		 * WebSocket (/ws//wss//tls/ws — both ride ipfs_v2_dial_cached), then
+		 * QUIC (the bridge is a stub in no-lsquic builds, so it goes last).
+		 * Provider records from the public DHT often lead with addrs we
+		 * cannot dial (p2p-circuit relays, webtransport); committing to the
+		 * first parseable addr loses the peer when a later one works. */
+		const char *tcp_ma = NULL;
 		const char *quic_ma = NULL;
 		const char *ws_ma = NULL;
 		for (struct Libp2pLinkedList* a = peer->addr_head; a != NULL; a = a->next) {
 			struct MultiAddress* ma = (struct MultiAddress*)a->item;
 			if (ma == NULL || ma->string == NULL)
 				continue;
+			/* Relayed addrs are not directly dialable by this path. */
+			if (strstr(ma->string, "/p2p-circuit/") != NULL)
+				continue;
 			if (strstr(ma->string, "/ws") != NULL) {
 				if (ws_ma == NULL)
 					ws_ma = ma->string;
-			} else if (strstr(ma->string, "/quic-v1") != NULL) {
-				if (quic_ma == NULL)
+			} else if (strstr(ma->string, "/quic") != NULL || strstr(ma->string, "/webtransport") != NULL) {
+				if (quic_ma == NULL && strstr(ma->string, "/quic") != NULL)
 					quic_ma = ma->string;
-			} else if (peer_ma == NULL &&
+			} else if (tcp_ma == NULL &&
 			           (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0)) {
-				peer_ma = ma->string;
+				tcp_ma = ma->string;
 			}
 		}
-		if (peer_ma == NULL)
-			peer_ma = quic_ma != NULL ? quic_ma : ws_ma;
-		if (peer_ma == NULL)
-			peer_ma = ((struct MultiAddress*)peer->addr_head->item)->string;
 		char pid[128];
 		size_t pid_len = peer->id_size < sizeof(pid) - 1 ? peer->id_size : sizeof(pid) - 1;
 		memcpy(pid, peer->id, pid_len);
 		pid[pid_len] = 0;
 
-		/* QUIC multiaddr: the cached-session path only speaks TCP, so dial
-		 * through the QUIC bridge with the bitswap protocol negotiated on a
-		 * dedicated stream, and frame the message there. */
-		if (strstr(peer_ma, "/quic-v1") != NULL) {
-			libp2p_v2_logger_info("bitswap_network", "send: QUIC branch for peer=%s ma=%s\n", pid, peer_ma);
-			ipfs_v2_stream_bridge_t *bridge = NULL;
-			/* NOTE: negotiate_protocol appends the trailing newline itself. */
-			int bridge_rc = ipfs_swarm_connect_v2_bridge(peer_ma, "/ipfs/bitswap/1.2.0",
-			                                             &context->ipfsNode->identity->private_key,
-			                                             &bridge);
-			libp2p_v2_logger_info("bitswap_network", "send: bridge dial rc=%d bridge=%p\n", bridge_rc, (void*)bridge);
-			if (bridge_rc == 0 && bridge != NULL) {
-				size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
-				uint8_t* buf = (uint8_t*)malloc(buf_size);
-				if (buf != NULL && ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
-					uint8_t prefix[12];
-					size_t prefix_len = 0;
-					varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
-					ssize_t w1 = ipfs_v2_stream_write(bridge, prefix, prefix_len);
-					ssize_t w2 = (w1 == (ssize_t)prefix_len) ? ipfs_v2_stream_write(bridge, buf, buf_size) : -1;
-					free(buf);
-					ipfs_v2_stream_free(bridge);
-					if (w2 == (ssize_t)buf_size)
-						return 1;
-				} else {
-					free(buf);
-					ipfs_v2_stream_free(bridge);
-				}
-			}
-			libp2p_v2_logger_error("bitswap_network", "Unable to send Bitswap message to %s over QUIC.\n", pid);
-			return 0;
-		}
+		const char *candidates[4];
+		int ncand = 0;
+		if (tcp_ma != NULL) candidates[ncand++] = tcp_ma;
+		if (ws_ma != NULL) candidates[ncand++] = ws_ma;
+		if (quic_ma != NULL) candidates[ncand++] = quic_ma;
+		/* Last resort: the head addr whatever its form — dial_cached hits the
+		 * session cache by peer id without parsing the address, so peers
+		 * whose only addr is e.g. an unmaterialized /dns4/ name still reach
+		 * their cached session. */
+		if (ncand == 0 && peer->addr_head->item != NULL &&
+		    ((struct MultiAddress*)peer->addr_head->item)->string != NULL)
+			candidates[ncand++] = ((struct MultiAddress*)peer->addr_head->item)->string;
 
-		struct YamuxSession* session = NULL;
-		if (ipfs_v2_dial_cached(peer_ma, pid,
-		                        &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
-			if (bitswap_v2_send_on_session(session, message))
-				return 1;
+		for (int ci = 0; ci < ncand; ci++) {
+			const char *peer_ma = candidates[ci];
+			if (strstr(peer_ma, "/quic") != NULL) {
+				libp2p_v2_logger_info("bitswap_network", "send: QUIC branch for peer=%s ma=%s\n", pid, peer_ma);
+				ipfs_v2_stream_bridge_t *bridge = NULL;
+				/* NOTE: negotiate_protocol appends the trailing newline itself. */
+				int bridge_rc = ipfs_swarm_connect_v2_bridge(peer_ma, "/ipfs/bitswap/1.2.0",
+				                                             &context->ipfsNode->identity->private_key,
+				                                             &bridge);
+				libp2p_v2_logger_info("bitswap_network", "send: bridge dial rc=%d bridge=%p\n", bridge_rc, (void*)bridge);
+				if (bridge_rc == 0 && bridge != NULL) {
+					size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
+					uint8_t* buf = (uint8_t*)malloc(buf_size);
+					if (buf != NULL && ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
+						uint8_t prefix[12];
+						size_t prefix_len = 0;
+						varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
+						ssize_t w1 = ipfs_v2_stream_write(bridge, prefix, prefix_len);
+						ssize_t w2 = (w1 == (ssize_t)prefix_len) ? ipfs_v2_stream_write(bridge, buf, buf_size) : -1;
+						free(buf);
+						ipfs_v2_stream_free(bridge);
+						if (w2 == (ssize_t)buf_size)
+							return 1;
+					} else {
+						free(buf);
+						ipfs_v2_stream_free(bridge);
+					}
+				}
+				continue; /* try the next address class */
+			}
+
+			struct YamuxSession* session = NULL;
+			if (ipfs_v2_dial_cached(peer_ma, pid,
+			                        &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
+				if (bitswap_v2_send_on_session(session, message))
+					return 1;
+			}
 		}
+		if (ncand > 0)
+			libp2p_v2_logger_error("bitswap_network", "Unable to send Bitswap message to %s over any address class.\n", pid);
 	}
 
 	/* Inbound-session path: the peer dialed US, so its peerstore entry may

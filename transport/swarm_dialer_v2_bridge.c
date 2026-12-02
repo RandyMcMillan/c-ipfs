@@ -796,9 +796,11 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
          * reuse it instead of re-handshaking (~5-15s) every time. */
         char whost[256] = "";
         unsigned int wport = 0;
-        int tls = strstr(multiaddr_str, "/wss") != NULL;
+        /* /tls/ws (AutoTLS libp2p.direct addrs) is TLS websocket like /wss. */
+        int tls = strstr(multiaddr_str, "/wss") != NULL || strstr(multiaddr_str, "/tls/ws") != NULL;
         if (sscanf(multiaddr_str, "/ip4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
             sscanf(multiaddr_str, "/dns4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
+            sscanf(multiaddr_str, "/dns6/%255[^/]/tcp/%u", whost, &wport) != 2 &&
             sscanf(multiaddr_str, "/dns/%255[^/]/tcp/%u", whost, &wport) != 2 &&
             sscanf(multiaddr_str, "/ip6/%255[^/]/tcp/%u", whost, &wport) != 2)
             return -EINVAL;

@@ -60,6 +60,8 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 		struct MultiAddress* ma = (struct MultiAddress*)cur->item;
 		if (ma == NULL || ma->string == NULL)
 			continue;
+		if (strstr(ma->string, "/p2p-circuit/") != NULL)
+			continue; /* relayed addr — not directly dialable */
 		if (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0) {
 			if (strstr(ma->string, "/ws") != NULL) {
 				if (ws_ma == NULL)
@@ -68,7 +70,8 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 				peer_ma = ma->string;
 				break;
 			}
-		} else if (strncmp(ma->string, "/dns4/", 6) == 0 || strncmp(ma->string, "/dns/", 5) == 0) {
+		} else if (strncmp(ma->string, "/dns4/", 6) == 0 || strncmp(ma->string, "/dns6/", 6) == 0 ||
+		           strncmp(ma->string, "/dns/", 5) == 0) {
 			if (strstr(ma->string, "/ws") != NULL && ws_ma == NULL)
 				ws_ma = ma->string;
 		}
@@ -438,6 +441,15 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 			struct Libp2pLinkedList* prov = return_message->provider_peer_head;
 			while (prov != NULL) {
 				struct Libp2pPeer* current_peer = (struct Libp2pPeer*)prov->item;
+				if (current_peer != NULL) {
+					int naddrs = 0;
+					for (struct Libp2pLinkedList* a = current_peer->addr_head; a != NULL; a = a->next) naddrs++;
+					DBG_SCOPE("dht_lookup", "provider record %s: %d addr(s)%s\n",
+					          libp2p_peer_id_to_string(current_peer), naddrs,
+					          (naddrs > 0 && ((struct MultiAddress*)current_peer->addr_head->item) != NULL &&
+					           ((struct MultiAddress*)current_peer->addr_head->item)->string != NULL)
+					              ? ((struct MultiAddress*)current_peer->addr_head->item)->string : "");
+				}
 				if (current_peer != NULL && !peer_id_in_vector(result_peers, (unsigned char*)current_peer->id, current_peer->id_size)) {
 					struct Libp2pPeer* peerstorePeer = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)current_peer->id, current_peer->id_size);
 					if (peerstorePeer == NULL) {
@@ -479,7 +491,8 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 					struct MultiAddress* ma = (struct MultiAddress*)a->item;
 					if (ma != NULL && ma->string != NULL &&
 					    (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0 ||
-					     strstr(ma->string, "/quic") != NULL)) {
+					     strncmp(ma->string, "/dns4/", 6) == 0 || strncmp(ma->string, "/dns/", 5) == 0 ||
+					     strstr(ma->string, "/quic") != NULL || strstr(ma->string, "/ws") != NULL)) {
 						dialable = 1;
 						break;
 					}
