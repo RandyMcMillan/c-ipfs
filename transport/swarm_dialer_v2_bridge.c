@@ -214,7 +214,7 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
         libp2p_v2_logger_info("v2_bridge", "QUIC inbound Identify negotiated; sending our response (peer_id=%s)\n",
                               our_peer_id ? our_peer_id : "?");
 
-        if (!libp2p_identify_send_response_ipfs(inbound, our_peer_id, pubkey_der, pubkey_len, NULL, 0, NULL, 0)) {
+        if (!libp2p_identify_send_response_ipfs(inbound, our_peer_id, pubkey_der, pubkey_len, NULL, 0, NULL, 0, NULL, 0, NULL, NULL)) {
             libp2p_logger_error("v2_bridge", "Failed to send QUIC Identify response on inbound stream\n");
             if (our_peer_id) free(our_peer_id);
             inbound->close(inbound);
@@ -508,7 +508,7 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
      * Identify and let Kubo read it. */
     DBG_SCOPE("v2_bridge", "About to send Identify response on inbound stream (peer_id=%s pubkey_len=%zu)\n",
               peer_id ? peer_id : "?", pubkey_len);
-    int send_ok = libp2p_identify_send_response_ipfs(inbound_id, peer_id, pubkey_der, pubkey_len, NULL, 0, NULL, 0);
+    int send_ok = libp2p_identify_send_response_ipfs(inbound_id, peer_id, pubkey_der, pubkey_len, NULL, 0, NULL, 0, NULL, 0, NULL, NULL);
     if (!send_ok) {
         DBG_SCOPE("v2_bridge", "Failed to send Identify response on inbound stream\n");
     } else {

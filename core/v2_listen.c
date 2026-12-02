@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 
 #include "libp2p/conn/multistream.h"
+#include "libp2p/crypto/encoding/base58.h"
 #include "libp2p/conn/noise.h"
 #include "libp2p/conn/yamux.h"
 #include "libp2p/identify/identify.h"
@@ -132,6 +133,15 @@ int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, 
     return 1;
 }
 
+/* Sign callback for the identify signed peer record: RSA over the identity. */
+static int ipfs_v2_record_sign(void* ctx, const unsigned char* data, size_t len,
+                               unsigned char** sig, size_t* sig_len) {
+    struct RsaPrivateKey* rsa = (struct RsaPrivateKey*)ctx;
+    if (rsa == NULL)
+        return 0;
+    return libp2p_crypto_rsa_sign(rsa, (const char*)data, len, sig, sig_len);
+}
+
 void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode *local_node,
                                   const char *observed_addr)
 {
@@ -157,7 +167,9 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
 
     struct RsaPrivateKey *rsa = &local_node->identity->private_key;
 
-    /* Convert the observed multiaddr string to binary multiaddr bytes (field 4
+    
+
+/* Convert the observed multiaddr string to binary multiaddr bytes (field 4
      * is a bytes field). */
     unsigned char *obs_bytes = NULL;
     size_t obs_len = 0;
@@ -170,6 +182,21 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
         }
     }
 
+    /* raw peer id bytes for the signed peer record */
+    unsigned char peer_id_bytes[64];
+    size_t peer_id_bytes_len = 0;
+    if (local_node->identity->peer && local_node->identity->peer->id) {
+        size_t cap = libp2p_crypto_encoding_base58_decode_size(strlen(local_node->identity->peer->id));
+        if (cap <= sizeof(peer_id_bytes)) {
+            unsigned char* p = peer_id_bytes;
+            peer_id_bytes_len = cap;
+            if (!libp2p_crypto_encoding_base58_decode((unsigned char*)local_node->identity->peer->id,
+                                                      strlen(local_node->identity->peer->id),
+                                                      &p, &peer_id_bytes_len))
+                peer_id_bytes_len = 0;
+        }
+    }
+
     libp2p_identify_send_response_ipfs(
         stream,
         local_node->identity->peer ? local_node->identity->peer->id : NULL,
@@ -178,7 +205,11 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
         listen_addrs,
         listen_count,
         obs_bytes,
-        obs_len);
+        obs_len,
+        peer_id_bytes_len > 0 ? peer_id_bytes : NULL,
+        peer_id_bytes_len,
+        getenv("IDENTIFY_NORECORD") ? NULL : ipfs_v2_record_sign,
+        rsa);
 
     if (obs_ma != NULL)
         multiaddress_free(obs_ma);
