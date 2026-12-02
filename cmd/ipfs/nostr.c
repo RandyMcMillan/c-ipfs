@@ -32,6 +32,45 @@ static size_t sync_download_cb(void *ptr, size_t size, size_t nmemb, void *userd
     return written;
 }
 
+
+static const char *get_arg(int argc, char **argv, const char *key);
+
+/* Resolve --sha256 <hex> or --hash <file-or-string> into out_hex (65).
+ * --hash: a readable file hashes its bytes (streamed); anything else
+ * hashes the argument's UTF-8 bytes. --sha256 wins when both are given.
+ * Returns 1 with out_hex filled, 0 when neither flag is present or the
+ * input is invalid. */
+static int nostr_resolve_hash_arg(int argc, char** argv, char out_hex[65]) {
+    const char *hex = get_arg(argc, argv, "--sha256");
+    if (hex != NULL) {
+        if (!ipfs_validate_hex_string(hex, 64))
+            return 0;
+        memcpy(out_hex, hex, 64);
+        out_hex[64] = '\0';
+        return 1;
+    }
+    const char *src = get_arg(argc, argv, "--hash");
+    if (src == NULL)
+        return 0;
+    struct sha256_ctx ctx;
+    sha256_init(&ctx);
+    FILE *f = fopen(src, "rb");
+    if (f != NULL) {
+        unsigned char buf[65536];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+            sha256_update(&ctx, buf, n);
+        fclose(f);
+    } else {
+        sha256_update(&ctx, (const unsigned char *)src, strlen(src));
+    }
+    unsigned char digest[32];
+    sha256_done(&ctx, digest);
+    hex_encode(digest, 32, out_hex, 65);
+    out_hex[64] = '\0';
+    return 1;
+}
+
 static void print_nostr_help(FILE *out) {
     fprintf(out, "USAGE:\n");
     fprintf(out, "  ipfs nostr <subcommand> [options]\n\n");
@@ -41,7 +80,8 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "  provider --cid <cid> [--addr <multiaddr>] Announce provider record (kind 1065)\n");
     fprintf(out, "  pin-request --cid <cid> [--relay <url>]   Request remote pin (kind 1066)\n");
     fprintf(out, "  pin-confirm --cid <cid> --request <id>    Confirm remote pin (kind 1067)\n");
-    fprintf(out, "  manifest --cid <cid> --sha256 <h> --size <n>  PIP manifest (kind 39078)\n");
+    fprintf(out, "  manifest --cid <cid> --size <n> --sha256 <h>|--hash <file|str>\n");
+    fprintf(out, "                                            PIP manifest (kind 39078)\n");
     fprintf(out, "            [--path <name>] [--encoding <e>]\n");
     fprintf(out, "  attest --manifest <id> --sha256 <h> --cid <c> PIP attestation (kind 39080)\n");
     fprintf(out, "  sync --cid <cid> [--sha256 <h>]           Fetch CID via gateway and verify\n");
@@ -606,20 +646,18 @@ int ipfs_nostr(int argc, char** argv) {
     }
     else if (strcmp(subcmd, "manifest") == 0) {
         const char *cid = get_arg(argc, argv, "--cid");
-        const char *sha256_hex = get_arg(argc, argv, "--sha256");
+        char sha256_buf[65];
         const char *size_str = get_arg(argc, argv, "--size");
         const char *path = get_arg(argc, argv, "--path");
         const char *encoding = get_arg(argc, argv, "--encoding");
-        if (!cid || !sha256_hex || !size_str) {
-            fprintf(stderr, "Error: --cid, --sha256, and --size required\n");
+        /* --hash <file-or-string> computes the digest; --sha256 takes it raw */
+        if (!cid || !size_str || !nostr_resolve_hash_arg(argc, argv, sha256_buf)) {
+            fprintf(stderr, "Error: --cid, --size, and --sha256 <hex> or --hash <file|string> required\n");
             goto cleanup;
         }
+        const char *sha256_hex = sha256_buf;
         if (!ipfs_validate_cid(cid)) {
             fprintf(stderr, "SECURITY ERROR: Invalid CID payload format.\n");
-            goto cleanup;
-        }
-        if (!ipfs_validate_hex_string(sha256_hex, 64)) {
-            fprintf(stderr, "SECURITY ERROR: Invalid SHA-256 hex string.\n");
             goto cleanup;
         }
         struct NostrPipManifest m = {0};
@@ -671,7 +709,8 @@ int ipfs_nostr(int argc, char** argv) {
     }
     else if (strcmp(subcmd, "sync") == 0) {
         const char *cid = get_arg(argc, argv, "--cid");
-        const char *sha256_expected = get_arg(argc, argv, "--sha256");
+        char sync_hash_buf[65];
+        const char *sha256_expected = nostr_resolve_hash_arg(argc, argv, sync_hash_buf) ? sync_hash_buf : NULL;
         const char *gateway = get_arg(argc, argv, "--gateway");
         const char *output = get_arg(argc, argv, "--output");
         if (!cid) {
