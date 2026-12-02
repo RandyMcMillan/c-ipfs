@@ -185,14 +185,13 @@
 - **Complexity:** High
 
 ### 18. HTTP Gateway
-- **Status update:** c-ipfs also resolves `/ipns/<name>` before serving `/ipfs/<cid>` in the gateway path (`core/api.c`), with an in-process regression test (`2a14553`).
-- **Status:** `partial` — in-process HTTP `/ipfs/<cid>` serving exists.
-- **Status update (2026-10-14):** Gateway now also parses HTTP `Range`, returns `206 Partial Content` with `Content-Range`, supports byte/suffix/open-ended ranges, returns `416 Range Not Satisfiable`, and sends `Access-Control-Allow-Origin: *` (`core/api.c`, `include/ipfs/core/api.h`). Directory listings, DNSLink, and trustless-gateway headers remain open.
-- **What we need:** Implement the remaining Kubo-compatible gateway features (range requests, content-type, COS, `ipns/name` resolution) beyond in-process serving.
-- **Files:** `core/api.c`, `core/http_request.c` (new gateway handlers)
-- **Complexity:** Medium
+- **Status (2026-12-02):** `done (core)` — the daemon now binds a **dedicated gateway listener** on `Addresses.Gateway` (`core/gateway.c`, started from `core/daemon.c`): the previously in-process-only handler (`api_serve_gateway_internal`, core/api.c) serves `/ipfs/<cid>` and `/ipns/<name>` GET/HEAD with Range/206/416, content-type, CORS, and DNSLink on the classic gateway port. Verified live: plain GET, `Range: bytes=0-6` -> 206 + partial body, HEAD -> 200 with headers. Graceful skip when the port is taken or Gateway is unconfigured.
+- **Remaining polish:** directory listings (HTML index rendering), trustless-gateway headers (`?format=car` etc.), subdomain gateway style.
+- **Files:** `core/gateway.c` (listener), `core/api.c` (handler), `core/daemon.c` (wiring)
+- **Complexity:** Medium (core done)
 
 ### 19. Resource Manager / Connection Gating
+- **Plan:** see docs/PLAN_LONGTAIL.md.
 - **Status:** `not started`
 - **What Kubo does:** Limits concurrent connections, inbound/outbound bandwidth, and protocol-specific streams via the go-libp2p resource manager.
 - **What we need:** Add connection limits, memory limits, and per-protocol stream caps.
@@ -200,6 +199,7 @@
 - **Complexity:** Medium
 
 ### 20. Fuzzing & Security Hardening
+- **Plan:** see docs/PLAN_LONGTAIL.md.
 - **Status:** `not started` — note: `fuzz/` now contains harness stubs (`fuzz_cid_decode.c`, `fuzz_multibase.c`, `fuzz_http_request.c`, `fuzz_multistream.c`, `fuzz_protobuf.c`, `fuzz_varint.c`, `fuzz_cid.c`); none are wired into CI or exercised against Kubo vectors.
 - **What we need:** Wire fuzz targets into CI. Fuzz CID parsing, multistream negotiation, protobuf decoding, and HTTP API inputs.
 - **Files:** `fuzz/`
@@ -252,16 +252,16 @@
 - **Priority: P1** (recorded 2026-11-30). `ipfs get` builds an OFFLINE node (`cmd/ipfs/get.c` → `ipfs_node_offline_new`), so it cannot fetch remote content at all — only `cat` (via the daemon API) fetches. It also has no directory recursion (`ipfs_exporter_to_file` handles files+chunks only). Found while writing `test_kubo_dag.sh` (Test 2 fetches dir children by CID as a workaround). Fix: route `get` through the API like `cat` does, and add dir-node walking to the exporter.
 
 ### 27. HTTP API surface completion
-- **Priority: P2** (recorded 2026-11-30). Missing endpoints force tests/tooling to shell out to kubo: `ls`, `refs`, `dag` (put/get/resolve), `block` (get/put/stat), `pubsub` (pub/sub/ls/peers), `pin`, `repo stat` completeness. `core/api_kubo_rpc.c` + `core/http_request.c` cover a subset today. Each new endpoint should note its kubo-compat shape.
+- **Priority: P2** — **Status (2026-12-02): broader than this note claimed** — the dispatch (`core/http_request.c`) now routes: add, block, bootstrap, cat, commands, config, dag, dht (incl. findprovs with real addrs, provide), diag, get, id, key, ls, name, object, pin, repo, resolve, shutdown, stats, swarm, version — plus the gateway paths on both the API port and the dedicated Gateway listener (#18). Genuinely missing vs kubo: `refs`, `pubsub` API routes (CLI exists; kubo-compat /api/v0/pubsub/* does not), `files` (MFS), `routing` (alias of dht), `ping` API route, `dns`. Each new endpoint should note its kubo-compat shape.
 
 ### 28. CAR import/export (`dag export` / `dag import`)
-- **Priority: P2** (recorded 2026-11-30). Not tracked before. The gh-pages deploy publishes `repo.car` (whole-repo CAR) — c-ipfs cannot ingest it. CAR v1 parsing (varint-framed sections, CID+block) would also give a fast offline content-import path and a testable interchange format vs kubo.
+- **Plan:** docs/PLAN_LONGTAIL.md #1. **Priority: P2** (recorded 2026-11-30). Not tracked before. The gh-pages deploy publishes `repo.car` (whole-repo CAR) — c-ipfs cannot ingest it. CAR v1 parsing (varint-framed sections, CID+block) would also give a fast offline content-import path and a testable interchange format vs kubo.
 
 ### 29. WebTransport transport
-- **Priority: P3** (recorded 2026-11-30). kubo 0.43 ships `/webtransport` (QUIC+HTTP/3); browsers prefer it over WS. Untracked until now; lsquic does not provide the HTTP/3 layer, so this is a larger lift than WS was. Revisit after WS dial rewrite (#16).
+- **Plan:** docs/PLAN_LONGTAIL.md #6. **Priority: P3** (recorded 2026-11-30). kubo 0.43 ships `/webtransport` (QUIC+HTTP/3); browsers prefer it over WS. Untracked until now; lsquic does not provide the HTTP/3 layer, so this is a larger lift than WS was. Revisit after WS dial rewrite (#16).
 
 ### 30. mDNS / local network discovery
-- **Priority: P3** (recorded 2026-11-30). `_ipfs-discovery._udp` multicast — how kubo nodes find each other on a LAN without bootstrap config. Would make the two-machine nat-test zero-config. Untracked until now.
+- **Plan:** docs/PLAN_LONGTAIL.md #2. **Priority: P3** (recorded 2026-11-30). `_ipfs-discovery._udp` multicast — how kubo nodes find each other on a LAN without bootstrap config. Would make the two-machine nat-test zero-config. Untracked until now.
 
 ### 31. UnixFS produce-side DAG parity (multi-chunk + directories)
 - **Priority: P2** (recorded 2026-11-30). `ipfs add` CID parity vs kubo is EXACT for single-block files including the 256KiB boundary (empty-EOF-node bug fixed 2026-11-30). For multi-chunk files and directories the produced DAG shape diverges (layout/tree shape and dir-node link layout differ from kubo's balanced profile) — content is still fetch/reassembly-exact in the consume direction. Gate: `STRICT_PARITY=1 test/scripts/test_cid_parity.sh`. Fix: match kubo's balanced-tree fanout (174) + dir link ordering, then un-gate.
@@ -270,9 +270,14 @@
 - **Priority: P2** (recorded 2026-11-30). Our identify pushes carry no signed peer record — Helia logs `did not send a signed peer record` on every connect. go/js libp2p use the signed envelope to authenticate announced addrs; without it our addrs are treated as unverified (affects DCUtR addr selection and AutoNAT trust on stricter peers). Fix in `c-libp2p/v2/src/identify/`: build the libp2p envelope (payload type `libp2p-peer-record`, protobuf PeerRecord with seq + addrs) signed with the identity key, attach to identify/id-push.
 
 ### 33. TLS 1.3 security transport `/tls/1.0.0` (c-libp2p, optional)
-- **Priority: P3** (recorded 2026-11-30). go/js libp2p propose TLS before noise; we answer `na` and peers fall back to noise (works everywhere today — observed in the WS interop trace). Implementing TLS (BoringSSL is already in-tree for QUIC) would match modern peer preference and unlock TLS-only peers. Not blocking any known interop.
+- **Plan:** docs/PLAN_LONGTAIL.md #5. **Priority: P3** (recorded 2026-11-30). go/js libp2p propose TLS before noise; we answer `na` and peers fall back to noise (works everywhere today — observed in the WS interop trace). Implementing TLS (BoringSSL is already in-tree for QUIC) would match modern peer preference and unlock TLS-only peers. Not blocking any known interop.
 
 ---
+
+### 34. WebAssembly (c-ipfs/c-libp2p wasm)
+- **Plan:** docs/PLAN_LONGTAIL.md #7; intent stub in `wasm/README.md`. Phases: (A) codec kit to wasm32/emscripten (cid/multihash/dag-pb/dag-cbor/unixfs/CAR) with a helia interop gate (JS cross-check vs @multiformats/@ipld/@helia); (B) full v2 stack under WASI/wasmtime with wasi:sockets — kubo interop gate (`swarm connect` + `cat` from wasmtime); (C) browser full node (wss-only, single-threaded transport rework) — decision point after #29. Phase A slots after the CAR module (#28).
+- **Priority: P3**
+- **Complexity:** A: Medium; B: High; C: High
 
 ## c-libp2p Workstream Detail
 

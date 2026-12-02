@@ -7,6 +7,7 @@
 #include "libp2p/net/p2pnet.h"
 #include "libp2p/peer/peerstore.h"
 #include "ipfs/core/daemon.h"
+#include "ipfs/core/gateway.h"
 #include "ipfs/core/relay.h"
 #include "ipfs/core/null.h" // for ipfs_null_shutdown
 #include "ipfs/core/api.h"
@@ -75,6 +76,14 @@ int ipfs_daemon_start(char* repo_path) {
     if (pthread_create(&work_pths[count_pths++], NULL, http_rpc_thread_wrapper, (void*)local_node) != 0) {
         libp2p_logger_error("daemon", "Error creating thread for HTTP RPC server\n");
         goto exit;
+    }
+
+    /* Dedicated HTTP gateway on Addresses.Gateway (/ipfs/, /ipns/ serving);
+     * exits immediately when no Gateway address is configured. */
+    {
+        pthread_t gw_tid;
+        if (pthread_create(&gw_tid, NULL, ipfs_gateway_listen_thread, (void*)local_node) == 0)
+            pthread_detach(gw_tid);
     }
 
     pthread_t reprovide_tid;
