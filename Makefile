@@ -44,12 +44,25 @@ selfhost: all
 # ---------------------------------------------------------------------------
 # Installs as 'c-ipfs' by default so an existing kubo 'ipfs' on PATH is never
 # shadowed silently; use `make install BIN_NAME=ipfs` for the classic name.
-PREFIX ?= /usr/local
+# Default prefix: /opt/homebrew on Apple-Silicon macs where it is writable
+# (no sudo), else /usr/local (may need `sudo make install` on macOS).
+ifeq ($(shell uname -s),Darwin)
+  ifeq ($(shell [ -w /opt/homebrew/bin ] && echo yes),yes)
+    PREFIX ?= /opt/homebrew
+  else
+    PREFIX ?= /usr/local
+  endif
+else
+  PREFIX ?= /usr/local
+endif
 BIN_NAME ?= c-ipfs
 LIB_DIR := $(PREFIX)/lib/c-ipfs
 
 install: all
-	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIB_DIR)
+	@mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIB_DIR) 2>/dev/null || { \
+		echo "error: cannot create $(PREFIX)/bin or $(LIB_DIR)"; \
+		echo "hint: sudo make install, or make install PREFIX=~/.local"; \
+		exit 1; }
 	install -m 755 main/ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
 ifeq ($(shell uname -s),Darwin)
 	install -m 644 c-libp2p/libp2p.dylib $(DESTDIR)$(LIB_DIR)/libp2p.dylib
