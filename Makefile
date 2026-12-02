@@ -36,7 +36,9 @@ clean-all: clean
 
 rebuild: clean all
 
-selfhost: all
+# Depends on install (not just all): the epilogue tells users to run the
+# installed c-ipfs, so it must match the build that produced the archive.
+selfhost: install
 	@# DEBUG=true is exported for the build; strip it so debug scopes do not
 	@# pollute the CLI output the script parses.
 	env -u DEBUG ./scripts/selfhost.sh
