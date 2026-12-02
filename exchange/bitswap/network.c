@@ -80,7 +80,26 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	/* v2 cached-session path: reuse (or dial) the v2 session for this peer,
 	 * open a bitswap stream, and msgio-varint-frame the message. */
 	if (peer->id != NULL && peer->id_size > 0 && peer->addr_head != NULL && peer->addr_head->item != NULL) {
-		const char *peer_ma = ((struct MultiAddress*)peer->addr_head->item)->string;
+		/* Pick the address deliberately: prefer TCP (/ip4//ip6/), fall back
+		 * to QUIC. Provider records from the public DHT often lead with
+		 * /dns4/.../wss (e.g. pinning services) which neither path dials —
+		 * taking the head entry blindly loses those peers entirely. */
+		const char *peer_ma = NULL;
+		const char *quic_ma = NULL;
+		for (struct Libp2pLinkedList* a = peer->addr_head; a != NULL; a = a->next) {
+			struct MultiAddress* ma = (struct MultiAddress*)a->item;
+			if (ma == NULL || ma->string == NULL)
+				continue;
+			if (peer_ma == NULL && (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0) &&
+			    strstr(ma->string, "/ws") == NULL)
+				peer_ma = ma->string;
+			if (quic_ma == NULL && strstr(ma->string, "/quic-v1") != NULL)
+				quic_ma = ma->string;
+		}
+		if (peer_ma == NULL && quic_ma != NULL)
+			peer_ma = quic_ma;
+		if (peer_ma == NULL)
+			peer_ma = ((struct MultiAddress*)peer->addr_head->item)->string;
 		char pid[128];
 		size_t pid_len = peer->id_size < sizeof(pid) - 1 ? peer->id_size : sizeof(pid) - 1;
 		memcpy(pid, peer->id, pid_len);

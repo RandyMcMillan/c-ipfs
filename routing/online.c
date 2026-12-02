@@ -361,8 +361,16 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 
 			libp2p_logger_debug("online", "FindRemoteProviders: Asking peer %s for providers\n", libp2p_peer_id_to_string(peer));
 			struct KademliaMessage* return_message = dht_query_peer(routing, peer, message);
-			DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> %s\n",
-			          libp2p_peer_id_to_string(peer), return_message ? "reply" : "no reply");
+			if (return_message != NULL) {
+				int nprov = 0, ncloser = 0;
+				for (struct Libp2pLinkedList* p = return_message->provider_peer_head; p != NULL; p = p->next) nprov++;
+				for (struct Libp2pLinkedList* p = return_message->closer_peer_head; p != NULL; p = p->next) ncloser++;
+				DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> reply (providers=%d closer=%d)\n",
+				          libp2p_peer_id_to_string(peer), nprov, ncloser);
+			} else {
+				DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> no reply\n",
+				          libp2p_peer_id_to_string(peer));
+			}
 			if (return_message == NULL)
 				continue;
 
@@ -397,6 +405,29 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 				closer = closer->next;
 			}
 			libp2p_message_free(return_message);
+		}
+		/* Providers found: stop asking (kubo returns as soon as it has
+		 * providers) — but only once at least one provider has a dialable
+		 * address; the first record found may be wss/dns-only (observed:
+		 * a Pinata dev-pin endpoint) which we cannot dial yet. */
+		if (found) {
+			int dialable = 0;
+			for (int pi = 0; pi < result_peers->total && !dialable; pi++) {
+				struct Libp2pPeer* pp = (struct Libp2pPeer*)libp2p_utils_vector_get(result_peers, pi);
+				for (struct Libp2pLinkedList* a = pp != NULL ? pp->addr_head : NULL; a != NULL; a = a->next) {
+					struct MultiAddress* ma = (struct MultiAddress*)a->item;
+					if (ma != NULL && ma->string != NULL &&
+					    (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0 ||
+					     strstr(ma->string, "/quic") != NULL)) {
+						dialable = 1;
+						break;
+					}
+				}
+			}
+			if (dialable) {
+				libp2p_utils_vector_free(next_candidates);
+				break;
+			}
 		}
 		/* Keep only the alpha=3 closest candidates for the next round. */
 		{

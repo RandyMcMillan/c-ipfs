@@ -1088,7 +1088,16 @@ static int ipfs_core_http_process_dht_findprovs(struct IpfsNode* local_node, str
 		for (int i = 0; i < peers->total; i++) {
 			struct Libp2pPeer* peer = (struct Libp2pPeer*)libp2p_utils_vector_get(peers, i);
 			if (i > 0) fprintf(out, ",");
-			fprintf(out, "{\"ID\":\"%s\",\"Addrs\":[]}", peer->id ? peer->id : "");
+			fprintf(out, "{\"ID\":\"%s\",\"Addrs\":[", peer->id ? peer->id : "");
+			int first = 1;
+			for (struct Libp2pLinkedList* a = peer->addr_head; a != NULL; a = a->next) {
+				struct MultiAddress* ma = (struct MultiAddress*)a->item;
+				if (ma == NULL || ma->string == NULL)
+					continue;
+				fprintf(out, "%s\"%s\"", first ? "" : ",", ma->string);
+				first = 0;
+			}
+			fprintf(out, "]}");
 		}
 	}
 	fprintf(out, "],\"Type\":4}");
