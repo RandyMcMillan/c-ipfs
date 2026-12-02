@@ -180,6 +180,20 @@ static struct KademliaMessage* dht_query_peer(struct IpfsRouting* routing, struc
 	return ret;
 }
 
+/* One parallel lookup query (alpha parallelism in find_remote_providers). */
+struct dht_query_job {
+	struct IpfsRouting* routing;
+	struct Libp2pPeer* peer;
+	struct KademliaMessage* message;
+	struct KademliaMessage* reply;
+};
+
+static void* dht_query_thread(void* arg) {
+	struct dht_query_job* j = (struct dht_query_job*)arg;
+	j->reply = dht_query_peer(j->routing, j->peer, j->message);
+	return NULL;
+}
+
 /* Announce a message (ADD_PROVIDER etc.) to the num nearest known peers,
  * querying each through dht_query_peer so the announce rides the v2 stack —
  * the legacy nearest-x sender cannot establish sessions anymore (its
@@ -353,14 +367,44 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 	int rounds = 0;
 	while (candidates->total > 0 && rounds < IPFS_DHT_MAX_LOOKUP_ROUNDS) {
 		struct Libp2pVector* next_candidates = libp2p_utils_vector_new(1);
+		/* Select this round's query set, then ask them IN PARALLEL (kubo's
+		 * alpha parallelism): sequential dials to dead public peers used to
+		 * dominate the lookup wall-clock. Replies are processed
+		 * single-threaded below (peerstore/vector mutation). */
+		struct Libp2pVector* to_query = libp2p_utils_vector_new(1);
 		for (int i = 0; i < candidates->total; i++) {
 			struct Libp2pPeer* peer = (struct Libp2pPeer*)libp2p_utils_vector_get(candidates, i);
 			if (peer == NULL || peer_id_in_vector(queried, (unsigned char*)peer->id, peer->id_size))
 				continue;
 			libp2p_utils_vector_add(queried, peer);
+			libp2p_utils_vector_add(to_query, peer);
+		}
+		int nq = to_query->total;
+		struct dht_query_job* jobs = (struct dht_query_job*)calloc((size_t)(nq > 0 ? nq : 1), sizeof(struct dht_query_job));
+		pthread_t* qthreads = (pthread_t*)calloc((size_t)(nq > 0 ? nq : 1), sizeof(pthread_t));
+		int* qstarted = (int*)calloc((size_t)(nq > 0 ? nq : 1), sizeof(int));
+		if (jobs != NULL && qthreads != NULL && qstarted != NULL) {
+			for (int i = 0; i < nq; i++) {
+				jobs[i].routing = routing;
+				jobs[i].peer = (struct Libp2pPeer*)libp2p_utils_vector_get(to_query, i);
+				jobs[i].message = message;
+				jobs[i].reply = NULL;
+				if (pthread_create(&qthreads[i], NULL, dht_query_thread, &jobs[i]) == 0)
+					qstarted[i] = 1;
+				else
+					dht_query_thread(&jobs[i]); /* fall back inline */
+			}
+			for (int i = 0; i < nq; i++)
+				if (qstarted[i])
+					pthread_join(qthreads[i], NULL);
+		}
+		free(qthreads);
+		free(qstarted);
+		libp2p_utils_vector_free(to_query);
 
-			libp2p_logger_debug("online", "FindRemoteProviders: Asking peer %s for providers\n", libp2p_peer_id_to_string(peer));
-			struct KademliaMessage* return_message = dht_query_peer(routing, peer, message);
+		for (int i = 0; i < nq; i++) {
+			struct Libp2pPeer* peer = jobs[i].peer;
+			struct KademliaMessage* return_message = jobs[i].reply;
 			if (return_message != NULL) {
 				int nprov = 0, ncloser = 0;
 				for (struct Libp2pLinkedList* p = return_message->provider_peer_head; p != NULL; p = p->next) nprov++;
@@ -406,6 +450,7 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 			}
 			libp2p_message_free(return_message);
 		}
+		free(jobs);
 		/* Providers found: stop asking (kubo returns as soon as it has
 		 * providers) — but only once at least one provider has a dialable
 		 * address; the first record found may be wss/dns-only (observed:
