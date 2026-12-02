@@ -10,6 +10,7 @@
 #include "libp2p/conn/multistream.h"
 #include "libp2p/conn/noise.h"
 #include "libp2p/conn/yamux.h"
+#include "libp2p/identify/identify.h"
 #include "libp2p/identify/identify_v2.h"
 #include "libp2p/identify/identify_v2_ipfs.h"
 #include "libp2p/net/tcp.h"
@@ -437,6 +438,53 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             /* go-libp2p identify is a push protocol: the initiator opens a
              * stream and the responder sends its Identify info immediately. */
             ipfs_v2_listen_send_identify(stream, local_node, observed);
+            stream->close(stream);
+        } else if (strcmp(protocol, "/ipfs/id/push/1.0.0") == 0) {
+            /* Identify PUSH: the initiator sends its Identify message; field
+             * 4 (observedAddr) is OUR address as the peer sees it — on a NAT
+             * that is our public mapping, which the DCUtR CONNECT payload
+             * needs. Read one varint-framed message, record it, close. */
+            unsigned char frame[8192];
+            size_t flen = 0;
+            uint64_t v = 0;
+            int shift = 0, ok = 1;
+            for (;;) {
+                unsigned char b;
+                if (stream->read(stream, &b, 1) != 1) { ok = 0; break; }
+                v |= (uint64_t)(b & 0x7F) << shift;
+                if (!(b & 0x80)) break;
+                shift += 7;
+                if (shift >= 64 || v > sizeof(frame)) { ok = 0; break; }
+            }
+            if (ok && v > 0 && v <= sizeof(frame)) {
+                size_t got = 0;
+                while (got < (size_t)v) {
+                    ssize_t r = stream->read(stream, frame + got, (size_t)v - got);
+                    if (r <= 0) break;
+                    got += (size_t)r;
+                }
+                if (got == (size_t)v) {
+                    Identify *idmsg = NULL;
+                    if (libp2p_identify_protobuf_decode(frame, got, &idmsg) && idmsg != NULL) {
+                        /* The struct keeps no length for ObservedAddr; strlen
+                         * truncates addrs containing 0x00 octets — those fail
+                         * multiaddr parse below and are skipped harmlessly. */
+                        if (idmsg->ObservedAddr != NULL && idmsg->ObservedAddr[0] != 0) {
+                            struct MultiAddress *oma =
+                                multiaddress_new_from_bytes((const uint8_t*)idmsg->ObservedAddr,
+                                                            (int)strlen(idmsg->ObservedAddr));
+                            if (oma != NULL && oma->string != NULL) {
+                                libp2p_v2_logger_info("v2-listen", "identify push: peer observes us at %s\n",
+                                                      oma->string);
+                                ipfs_dcutr_note_observed_addr(oma->string);
+                            }
+                            if (oma != NULL)
+                                multiaddress_free(oma);
+                        }
+                        libp2p_identify_free(idmsg);
+                    }
+                }
+            }
             stream->close(stream);
         } else {
             /* Dispatch takes ownership of the stream and closes it in all

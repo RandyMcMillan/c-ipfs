@@ -21,4 +21,8 @@ int ipfs_dcutr_register_handler(struct IpfsNode *node);
  * direct dial succeeded. */
 int ipfs_dcutr_initiate(struct IpfsNode *node, struct Libp2pV2Stream *stream, const char *peer_id);
 
+/* Record a multiaddr a peer reports seeing us at (Identify observedAddr).
+ * The DCUtR CONNECT payload prefers these over configured listen addrs. */
+void ipfs_dcutr_note_observed_addr(const char *ma_string);
+
 #endif /* IPFS_CORE_DCUTR_H */

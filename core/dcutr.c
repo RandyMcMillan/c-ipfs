@@ -46,17 +46,64 @@ static int dcutr_write_body(struct Stream *stream, const uint8_t *buf, size_t le
     return stream->write(stream->stream_context, &out) > 0;
 }
 
-/* Collect the node's configured listen addrs as binary multiaddr byte strings
- * for the CONNECT ObsAddrs. (On a real NAT these would be the NAT-observed
- * public addrs; the configured listen addrs are what a directly-reachable or
- * localhost peer can be dialed at.) */
+/* Observed-address registry: multiaddrs peers report seeing us at (Identify
+ * observedAddr, field 4 — on a NAT this is our public ip:port as the relay
+ * or any peer sees it). The DCUtR CONNECT payload must carry these, not the
+ * configured listen addrs, or the simultaneous dial targets unreachable
+ * private addresses. Fed by the /ipfs/id/push handler in v2_listen.c. */
+#define DCUTR_MAX_OBSERVED 8
+static pthread_mutex_t g_observed_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_observed[DCUTR_MAX_OBSERVED][128];
+static size_t g_observed_count = 0;
+
+void ipfs_dcutr_note_observed_addr(const char *ma_string) {
+    if (ma_string == NULL || ma_string[0] != '/' || strlen(ma_string) >= 128)
+        return;
+    pthread_mutex_lock(&g_observed_lock);
+    for (size_t i = 0; i < g_observed_count; i++) {
+        if (strcmp(g_observed[i], ma_string) == 0) {
+            pthread_mutex_unlock(&g_observed_lock);
+            return;
+        }
+    }
+    if (g_observed_count < DCUTR_MAX_OBSERVED) {
+        strcpy(g_observed[g_observed_count], ma_string);
+        g_observed_count++;
+    } else {
+        /* Full: replace the oldest so fresh NAT mappings win. */
+        memmove(g_observed[0], g_observed[1], sizeof(g_observed[0]) * (DCUTR_MAX_OBSERVED - 1));
+        strcpy(g_observed[DCUTR_MAX_OBSERVED - 1], ma_string);
+    }
+    pthread_mutex_unlock(&g_observed_lock);
+    libp2p_v2_logger_info("dcutr", "noted observed addr %s (%zu known)\n", ma_string, g_observed_count);
+}
+
+/* Collect our reachable addrs as binary multiaddr byte strings for the
+ * CONNECT ObsAddrs: peer-observed public addrs first (what a hole punch can
+ * actually dial on a NAT), then the configured listen addrs. */
 static size_t dcutr_collect_listen_addrs(struct IpfsNode *node,
                                          uint8_t addrs[][DCUTR_MAX_ADDR_LEN],
                                          size_t *lens, size_t max) {
     size_t count = 0;
+    pthread_mutex_lock(&g_observed_lock);
+    size_t nobs = g_observed_count;
+    char obs[DCUTR_MAX_OBSERVED][128];
+    memcpy(obs, g_observed, sizeof(obs));
+    pthread_mutex_unlock(&g_observed_lock);
+    for (size_t i = 0; i < nobs && count < max; i++) {
+        struct MultiAddress *ma = multiaddress_new_from_string(obs[i]);
+        if (ma == NULL)
+            continue;
+        if (ma->bsize > 0 && ma->bsize <= DCUTR_MAX_ADDR_LEN) {
+            memcpy(addrs[count], ma->bytes, ma->bsize);
+            lens[count] = ma->bsize;
+            count++;
+        }
+        multiaddress_free(ma);
+    }
     if (node == NULL || node->repo == NULL || node->repo->config == NULL ||
         node->repo->config->addresses == NULL)
-        return 0;
+        return count;
     struct Libp2pLinkedList *cur = node->repo->config->addresses->swarm_head;
     for (; cur != NULL && count < max; cur = cur->next) {
         const char *s = (const char *)cur->item;
