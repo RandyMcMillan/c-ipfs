@@ -364,11 +364,18 @@ int ipfs_bitswap_wantlist_get_block_remote(struct BitswapContext* context, struc
 		current_entry = current_entry->next;
 	}
 
-	// If we have no connected peers, try to discover providers via the DHT.
-	if (!sent) {
+	// Discover providers via the DHT as well: connected peers may not have
+	// the block (observed: A connected only to B, C's content never found
+	// because the old `if (!sent)` gate skipped discovery whenever ANY peer
+	// took the want). Kubo discovers providers whenever a session lacks them.
+	{
 		struct Libp2pVector* providers = NULL;
+		DBG_SCOPE("bitswap_wantlist", "dht discovery: routing=%p FindProviders=%p\n",
+		          (void*)context->ipfsNode->routing,
+		          context->ipfsNode->routing ? (void*)context->ipfsNode->routing->FindProviders : NULL);
 		if (context->ipfsNode->routing != NULL && context->ipfsNode->routing->FindProviders != NULL
 		    && context->ipfsNode->routing->FindProviders(context->ipfsNode->routing, cid->hash, cid->hash_length, &providers)) {
+			DBG_SCOPE("bitswap_wantlist", "dht discovery: %d providers\n", providers ? providers->total : 0);
 			for(int i = 0; i < providers->total; i++) {
 				struct Libp2pPeer* current = (struct Libp2pPeer*) libp2p_utils_vector_get(providers, i);
 				if (current != NULL) {

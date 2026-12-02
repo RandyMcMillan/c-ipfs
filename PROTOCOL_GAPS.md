@@ -91,14 +91,14 @@
 - **Complexity:** Low-Medium
 
 ### 8. Kademlia DHT Standard Compliance
-- **Status update (2026-11-27):** `partial` — message codec and handlers complete for all 6 kad/1.0.0 message types (`c-libp2p/routing/dht_protocol.c:494-513`), but three behavioral gaps remain in `routing/online.c`: (1) iterative lookup terminates after **2 rounds** regardless of remaining closeness (`routing/online.c:122,329`) — Kubo iterates until no closer peers return; (2) `Provide` sends ADD_PROVIDER to **all** connected peers instead of the K closest to the key (`routing/online.c:439-456`); (3) the advertised provider address is hardcoded `/ip4/127.0.0.1/tcp/…` (`routing/online.c:404-412`) — unreachable to remote peers; Kubo uses observed addresses. Inbound handlers are additionally unreachable at runtime (see P0 #5).
-- **Root cause:** `routing/k_routing.c` and `c-libp2p/routing/dht.c` use a simplified lookup that doesn't always return the K closest peers.
-- **What Kubo does:** Strictly follows the libp2p Kademlia spec: alpha=3 parallel queries, K=20 bucket size, proper bucket splitting, XOR distance metric.
-- **What we need:**
-  1. Verify XOR distance computation matches the spec.
-  2. Implement alpha-parallelism for FIND_NODE.
-  3. Add provider record expiration and re-provide logic.
-- **Files:** `routing/k_routing.c`, `c-libp2p/routing/dht.c`, `c-libp2p/routing/dht_protocol.c`
+- **Status update (2026-12-01, re-scoped after code read):** `partial — iteration exists but cannot reach strangers` — the lookup loop now iterates up to 10 rounds with alpha=3 closest-candidate selection (`routing/online.c:98,143-207`; the old "2 rounds" note is stale). The REAL remaining defects, in priority order:
+  1. **No dial-on-demand**: `ipfs_routing_online_send_receive_message` requires `peer->sessionContext != NULL` (`routing/online.c:29-34`), so closer peers learned mid-lookup are queued but never queried — iteration only ever reaches ALREADY-CONNECTED peers. Fix: dial candidates via the v2 cached-session path (`ipfs_v2_dial_cached`, same pattern as `exchange/bitswap/network.c:97`) and run kad over a v2 yamux stream with msgio framing. This doubles as the "v2 bootstrap" half of #8a (the legacy session path is what fails vs public peers).
+  2. **Wire-key inconsistency by CID version**: callers pass `cid->hash` — full multihash (34B) for CIDv1 but bare digest (32B) for CIDv0 (`core/http_request.c:1071`, `exchange/bitswap/wantlist_queue.c:371`). kad keys on the wire must be the FULL multihash in both cases; normalize at the routing entry (prepend `12 20` when key_size==32).
+  3. **Distance metric operates on base58 ASCII**: `dht_alpha_compare_peers` XORs `peer->id` string bytes against the raw key (`routing/online.c:63-79`). Must base58-decode ids to raw multihash bytes first (kubo XORs full multihash byte strings).
+  4. **Provide**: sends ADD_PROVIDER to all connected peers instead of the K closest (`routing/online.c:439-456`) and advertises a hardcoded `/ip4/127.0.0.1/...` provider addr (`:404-412`) — use the identify observedAddr / configured swarm addrs.
+  5. FindPeer loop (`:349+`) needs the same dial-on-demand treatment as (1).
+- **Acceptance test to write:** 3-node chain A↔B↔C (A and C not connected): content provided only by C must be found by A's FindProviders through B; then the kubo variant (kubo provides, c-ipfs finds through a middle kubo).
+- **Files:** `routing/online.c`, `routing/k_routing.c`, `c-libp2p/routing/dht_protocol.c`, `transport/swarm_dialer_v2_bridge.c` (cached dial)
 - **Complexity:** High
 
 ### 8a. Public-network retrieval (empirical status)

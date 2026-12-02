@@ -15,6 +15,7 @@ int ipfs_routing_online_find_peer(struct IpfsRouting*, const unsigned char*, siz
 int ipfs_routing_online_ping(struct IpfsRouting*, struct Libp2pPeer*);
 int ipfs_routing_online_bootstrap(struct IpfsRouting*);
 int ipfs_routing_online_provide(struct IpfsRouting*, const unsigned char*, size_t);
+int ipfs_routing_online_announce_nearest(struct IpfsRouting*, struct KademliaMessage*, int);
 
 /**
  * Put a value in the datastore
@@ -65,13 +66,30 @@ int ipfs_routing_kademlia_provide(struct IpfsRouting* routing, const unsigned ch
 	libp2p_providerstore_add(routing->local_node->providerstore, (unsigned char*)key, key_size,
 		(unsigned char*)routing->local_node->identity->peer->id, routing->local_node->identity->peer->id_size);
 
+	/* The wire key must be the FULL multihash (kubo keys provider records on
+	 * it); callers pass cid->hash, a bare 32-byte digest for CIDv0. Lookups
+	 * normalize the same way (dht_normalize_key in online.c), so the
+	 * providerstore on the receiving side matches the query key. */
+	unsigned char norm_key[64];
+	size_t norm_len = key_size;
+	if (key_size == 32 && sizeof(norm_key) >= 34) {
+		norm_key[0] = 0x12;
+		norm_key[1] = 0x20;
+		memcpy(norm_key + 2, key, 32);
+		norm_len = 34;
+	} else if (key_size <= sizeof(norm_key)) {
+		memcpy(norm_key, key, key_size);
+	} else {
+		return 0;
+	}
+
 	// Announce to nearest peers via DHT protocol
 	struct KademliaMessage* msg = libp2p_message_new();
 	msg->message_type = MESSAGE_TYPE_ADD_PROVIDER;
-	msg->key_size = key_size;
-	msg->key = malloc(key_size);
+	msg->key_size = norm_len;
+	msg->key = malloc(msg->key_size);
 	if (msg->key != NULL) {
-		memcpy(msg->key, key, key_size);
+		memcpy(msg->key, norm_key, msg->key_size);
 		struct Libp2pPeer* local_peer = libp2p_peer_copy(routing->local_node->identity->peer);
 		if (local_peer != NULL) {
 			local_peer->connection_type = CONNECTION_TYPE_CONNECTED;
@@ -79,8 +97,7 @@ int ipfs_routing_kademlia_provide(struct IpfsRouting* routing, const unsigned ch
 			if (msg->provider_peer_head != NULL)
 				msg->provider_peer_head->item = local_peer;
 		}
-		libp2p_routing_dht_send_message_nearest_x(routing->local_node->dialer, routing->local_node->peerstore,
-			routing->local_node->repo->config->datastore, msg, 3);
+		ipfs_routing_online_announce_nearest(routing, msg, 20);
 		libp2p_message_free(msg);
 	} else {
 		libp2p_message_free(msg);
