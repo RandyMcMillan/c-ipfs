@@ -36,6 +36,7 @@
 #include "ipld/test_dag_cbor.h"
 #include "pubsub/test_ipns_pubsub.h"
 #include "crypto/test_crypto_verify.h"
+#include "crypto/test_sha256_cross.h"
 #include "crypto/test_secp256k1_nostril.h"
 #include "crypto/test_security.h"
 #include "namesys/test_namesys_verify.h"
@@ -202,6 +203,7 @@ int build_test_collection() {
 	add_test("test_get_init_command", test_get_init_command, 1);
 	add_test("test_import_small_file", test_import_small_file, 1);
 	add_test("test_import_large_file", test_import_large_file, 1); // kubo-exact CID since #31
+	add_test("test_sha256_cross_impls", test_sha256_cross_impls, 1);
 	add_test("test_car_roundtrip", test_car_roundtrip, 1);
 	add_test("test_car_import_rejects_bad_input", test_car_import_rejects_bad_input, 1);
 	add_test("test_import_trickle_file", test_import_trickle_file, 1);
