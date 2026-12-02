@@ -110,3 +110,4 @@ test/test_relay_client
 
 # interop test failure dumps (uploaded as CI artifacts)
 ci-fail-logs/
+*.d
