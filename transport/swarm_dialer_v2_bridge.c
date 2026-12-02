@@ -779,10 +779,31 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
 
     char ip[INET6_ADDRSTRLEN];
     uint16_t port = 0;
+    struct Libp2pV2Stream* transport_stream = NULL;
+    if (strstr(multiaddr_str, "/ws") != NULL) {
+        /* WebSocket addresses (ip or dns4 host, /ws or /wss): dial via the
+         * ws transport. The session_over_stream below registers the session
+         * in the cache like any TCP one, so repeat sends to a wss provider
+         * reuse it instead of re-handshaking (~5-15s) every time. */
+        char whost[256] = "";
+        unsigned int wport = 0;
+        int tls = strstr(multiaddr_str, "/wss") != NULL;
+        if (sscanf(multiaddr_str, "/ip4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
+            sscanf(multiaddr_str, "/dns4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
+            sscanf(multiaddr_str, "/dns/%255[^/]/tcp/%u", whost, &wport) != 2 &&
+            sscanf(multiaddr_str, "/ip6/%255[^/]/tcp/%u", whost, &wport) != 2)
+            return -EINVAL;
+        if (wport == 0 || wport > 65535)
+            return -EINVAL;
+        transport_stream = libp2p_net_ws_dial_ex(whost, (uint16_t)wport, tls);
+        if (transport_stream == NULL)
+            return -ECONNREFUSED;
+        return ipfs_v2_session_over_stream(transport_stream, peer_id, private_key, node, out_session);
+    }
     if (!bridge_parse_multiaddr(multiaddr_str, ip, sizeof(ip), &port))
         return -EINVAL;
 
-    struct Libp2pV2Stream* transport_stream = libp2p_net_tcp_dial(ip, port);
+    transport_stream = libp2p_net_tcp_dial(ip, port);
     if (transport_stream == NULL)
         return -ECONNREFUSED;
 

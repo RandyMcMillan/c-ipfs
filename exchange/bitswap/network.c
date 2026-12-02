@@ -81,60 +81,37 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	/* v2 cached-session path: reuse (or dial) the v2 session for this peer,
 	 * open a bitswap stream, and msgio-varint-frame the message. */
 	if (peer->id != NULL && peer->id_size > 0 && peer->addr_head != NULL && peer->addr_head->item != NULL) {
-		/* Pick the address deliberately: prefer TCP (/ip4//ip6/), fall back
-		 * to QUIC. Provider records from the public DHT often lead with
-		 * /dns4/.../wss (e.g. pinning services) which neither path dials —
-		 * taking the head entry blindly loses those peers entirely. */
+		/* Pick the address deliberately: prefer TCP (/ip4//ip6/), then QUIC,
+		 * then WebSocket (/ws//wss — ipfs_v2_dial_cached dials and caches
+		 * all three). Provider records from the public DHT often lead with
+		 * /dns4/.../wss (e.g. pinning services) — taking the head entry
+		 * blindly loses those peers entirely. */
 		const char *peer_ma = NULL;
 		const char *quic_ma = NULL;
+		const char *ws_ma = NULL;
 		for (struct Libp2pLinkedList* a = peer->addr_head; a != NULL; a = a->next) {
 			struct MultiAddress* ma = (struct MultiAddress*)a->item;
 			if (ma == NULL || ma->string == NULL)
 				continue;
-			if (peer_ma == NULL && (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0) &&
-			    strstr(ma->string, "/ws") == NULL)
+			if (strstr(ma->string, "/ws") != NULL) {
+				if (ws_ma == NULL)
+					ws_ma = ma->string;
+			} else if (strstr(ma->string, "/quic-v1") != NULL) {
+				if (quic_ma == NULL)
+					quic_ma = ma->string;
+			} else if (peer_ma == NULL &&
+			           (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0)) {
 				peer_ma = ma->string;
-			if (quic_ma == NULL && strstr(ma->string, "/quic-v1") != NULL)
-				quic_ma = ma->string;
+			}
 		}
-		if (peer_ma == NULL && quic_ma != NULL)
-			peer_ma = quic_ma;
+		if (peer_ma == NULL)
+			peer_ma = quic_ma != NULL ? quic_ma : ws_ma;
 		if (peer_ma == NULL)
 			peer_ma = ((struct MultiAddress*)peer->addr_head->item)->string;
 		char pid[128];
 		size_t pid_len = peer->id_size < sizeof(pid) - 1 ? peer->id_size : sizeof(pid) - 1;
 		memcpy(pid, peer->id, pid_len);
 		pid[pid_len] = 0;
-
-		/* WebSocket multiaddr (/ws or /wss, ip or dns4 host): dial with the
-		 * ws transport, run the standard v2 pipeline over it, and send on a
-		 * bitswap stream. Public pinning providers advertise
-		 * /dns4/<host>/tcp/443/wss — without this branch their records are
-		 * undialable and the public fetch stalls (#8a/#16). */
-		if (strstr(peer_ma, "/ws") != NULL) {
-			char whost[256] = "";
-			unsigned int wport = 0;
-			int tls = strstr(peer_ma, "/wss") != NULL;
-			if (sscanf(peer_ma, "/ip4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
-			    sscanf(peer_ma, "/dns4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
-			    sscanf(peer_ma, "/dns/%255[^/]/tcp/%u", whost, &wport) != 2 &&
-			    sscanf(peer_ma, "/ip6/%255[^/]/tcp/%u", whost, &wport) != 2)
-				whost[0] = 0;
-			if (whost[0] != 0 && wport > 0) {
-				libp2p_v2_logger_info("bitswap_network", "send: %s branch for peer=%s host=%s port=%u\n",
-				                      tls ? "wss" : "ws", pid, whost, wport);
-				struct Libp2pV2Stream* ws = libp2p_net_ws_dial_ex(whost, (uint16_t)wport, tls);
-				if (ws != NULL) {
-					struct YamuxSession* wsession = NULL;
-					if (ipfs_v2_session_over_stream(ws, pid,
-					                                &context->ipfsNode->identity->private_key,
-					                                context->ipfsNode, &wsession) == 0 && wsession != NULL) {
-						if (bitswap_v2_send_on_session(wsession, message))
-							return 1;
-					}
-				}
-			}
-		}
 
 		/* QUIC multiaddr: the cached-session path only speaks TCP, so dial
 		 * through the QUIC bridge with the bitswap protocol negotiated on a

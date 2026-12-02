@@ -94,26 +94,12 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	}
 
 	struct YamuxSession* session = NULL;
-	if (strstr(peer_ma, "/ws") != NULL) {
-		/* WebSocket address (e.g. a pinning provider's /dns4/.../wss):
-		 * fresh ws dial + the standard v2 pipeline over it. */
-		char whost[256] = "";
-		unsigned int wport = 0;
-		int tls = strstr(peer_ma, "/wss") != NULL;
-		if (sscanf(peer_ma, "/ip4/%255[^/]/tcp/%u", whost, &wport) == 2 ||
-		    sscanf(peer_ma, "/dns4/%255[^/]/tcp/%u", whost, &wport) == 2 ||
-		    sscanf(peer_ma, "/dns/%255[^/]/tcp/%u", whost, &wport) == 2) {
-			struct Libp2pV2Stream* ws = libp2p_net_ws_dial_ex(whost, (uint16_t)wport, tls);
-			if (ws != NULL &&
-			    ipfs_v2_session_over_stream(ws, pid,
-			                                &routing->local_node->identity->private_key,
-			                                routing->local_node, &session) != 0)
-				session = NULL;
-		}
-	} else if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
-	                        routing->local_node, &session) != 0) {
+	/* ipfs_v2_dial_cached handles TCP and /ws//wss addresses and caches the
+	 * session either way, so repeat queries to the same peer skip the
+	 * handshake. */
+	if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
+	                        routing->local_node, &session) != 0)
 		session = NULL;
-	}
 	if (session == NULL)
 		return NULL;
 	struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
