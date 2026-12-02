@@ -2,6 +2,7 @@
 	path = c-libp2p
 	url = git@github.com:RandyMcMillan/c-libp2p.git
     branch = master
+    ignore = dirty
 [submodule "lmdb"]
 	path = lmdb
 	url = git@github.com:RandyMcMillan/lmdb.git
