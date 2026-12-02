@@ -389,20 +389,21 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
 
 	// determine if we need to connect
 	if (need_to_connect) {
+		if (!connected && request->peer->addr_head != NULL && request->peer->addr_head->item != NULL) {
+			/* ipfs_bitswap_network_send_message dials on demand over the v2
+			 * stack (TCP cached session, or the QUIC bridge for /quic-v1
+			 * addrs), so any peer with a multiaddr is deliverable. Do NOT
+			 * block on the legacy join_swarm dialer here: it can park this
+			 * single delivery thread indefinitely (observed: the
+			 * peer-request processor stuck in libp2p_peer_connect with
+			 * timeout 0, starving ALL want delivery). */
+			connected = 1;
+			DBG_SCOPE("bitswap_engine", "peer %s: deferring dial to send_message (v2)\n",
+			          libp2p_peer_id_to_string(request->peer));
+		}
 		if (!connected) {
-			// connect
-			connected = libp2p_peer_connect(context->ipfsNode->dialer, request->peer, context->ipfsNode->peerstore, context->ipfsNode->repo->config->datastore, 0);
-			/* The legacy dialer cannot dial QUIC addresses.  For a peer whose
-			 * only address is QUIC, proceed anyway: send_message opens the
-			 * QUIC bridge dial itself (ipfs_swarm_connect_v2_bridge). */
-			if (!connected && request->peer->addr_head != NULL && request->peer->addr_head->item != NULL) {
-				const char *ma_str = ((struct MultiAddress*)request->peer->addr_head->item)->string;
-				if (ma_str != NULL && strstr(ma_str, "/quic-v1") != NULL) {
-					connected = 1;
-					DBG_SCOPE("bitswap_engine", "QUIC-addressed peer %s: skipping legacy connect\n",
-					          libp2p_peer_id_to_string(request->peer));
-				}
-			}
+			// last resort: bounded legacy connect (no multiaddr to v2-dial)
+			connected = libp2p_peer_connect(context->ipfsNode->dialer, request->peer, context->ipfsNode->peerstore, context->ipfsNode->repo->config->datastore, 5);
 		}
 		if (connected) {
 			// build a message

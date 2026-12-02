@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <curl/curl.h>
+#include "libp2p/utils/debug.h"
 #include "libp2p/crypto/encoding/base64.h"
 #include "libp2p/os/memstream.h"
 #include "libp2p/utils/vector.h"
@@ -470,6 +471,10 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 	}
 	char* peer_id = multiaddress_get_peer_id(ma);
 	if (peer_id != NULL && local_node->peerstore != NULL) {
+		/* libp2p_peerstore_get_peer returns the peerstore's INTERNAL peer —
+		 * never free it (observed: the peer_free calls that used to live
+		 * here left a dangling pointer in the peerstore; the next DHT
+		 * closest-peers walk read freed memory and crashed the daemon). */
 		struct Libp2pPeer* existing = libp2p_peerstore_get_peer(local_node->peerstore, (const unsigned char*)peer_id, strlen(peer_id));
 		if (existing != NULL && existing->sessionContext != NULL) {
 			libp2p_logger_debug("http_request", "swarm_connect: Already connected to peer %s.\n", peer_id);
@@ -477,7 +482,6 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 			multiaddress_free(ma);
 			*resp = ipfs_core_http_response_new();
 			if (*resp == NULL) {
-				libp2p_peer_free(existing);
 				return 0;
 			}
 			struct HttpResponse* response = *resp;
@@ -488,11 +492,8 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 				snprintf((char*)response->bytes, json_len, "{ \"Strings\": [ \"%s\"] }", address);
 				response->bytes_size = strlen((char*)response->bytes);
 			}
-			libp2p_peer_free(existing);
 			return 1;
 		}
-		if (existing != NULL)
-			libp2p_peer_free(existing);
 	}
 	if (peer_id != NULL)
 		free(peer_id);
@@ -578,8 +579,15 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 					if (peer_id_str != NULL)
 						free(peer_id_str);
 					struct Libp2pPeer* v2_peer = libp2p_peer_new_from_multiaddress(ma);
-					if (v2_peer != NULL)
-						libp2p_peerstore_add_peer(local_node->peerstore, v2_peer);
+					if (v2_peer != NULL) {
+						/* The session is live; mark it so DHT candidate
+						 * seeding (which filters on CONNECTED) sees it. */
+						v2_peer->connection_type = CONNECTION_TYPE_CONNECTED;
+						int added = libp2p_peerstore_add_peer(local_node->peerstore, v2_peer);
+						DBG_SCOPE("swarm_connect", "v2 connected: added peer %s (id_size=%zu) to peerstore rc=%d peerstore=%p head=%p\n",
+						          v2_peer->id ? v2_peer->id : "(null)", v2_peer->id_size, added,
+						          (void*)local_node->peerstore, (void*)local_node->peerstore->head_entry);
+					}
 					*resp = ipfs_core_http_response_new();
 					struct HttpResponse* response = *resp;
 					if (response != NULL) {
