@@ -1,5 +1,6 @@
 #include <dirent.h>
 #include <sys/stat.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "libp2p/os/utils.h"
@@ -37,11 +38,28 @@ char* ipfs_repo_get_home_directory(int argc, char** argv) {
 		result = os_utils_getenv("IPFS_PATH");
 	}
 	if (result == NULL) { // not on command line nor environment var.
-		// get user's home directory (or current directory depending on platform),
-		// and add .ipfs to it
+		// Default to ~/.c-ipfs: ~/.ipfs usually belongs to a kubo/IPFS
+		// Desktop install (leveldb/flatfs) that c-ipfs cannot open, and
+		// silently pointing there produced "Unable to open repository"
+		// (or worse) on clean machines. Keep ~/.ipfs only when it is
+		// provably a c-ipfs repo (config present, no kubo mount marker),
+		// so existing c-ipfs homes keep working.
 		result = os_utils_get_homedir();
-		strcpy(config_dir_path, result);
-		strcat(config_dir_path, "/.ipfs");
+		snprintf(config_dir_path, sizeof(config_dir_path), "%s/.ipfs", result);
+		int use_legacy = 0;
+		char probe[600];
+		snprintf(probe, sizeof(probe), "%s/config", config_dir_path);
+		FILE* f = fopen(probe, "rb");
+		if (f != NULL) {
+			char buf[4096];
+			size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+			fclose(f);
+			buf[n] = '\0';
+			if (n > 0 && strstr(buf, "\"mount\"") == NULL && strstr(buf, "levelds") == NULL)
+				use_legacy = 1;
+		}
+		if (!use_legacy)
+			snprintf(config_dir_path, sizeof(config_dir_path), "%s/.c-ipfs", result);
 		result = config_dir_path;
 	}
 	return result;

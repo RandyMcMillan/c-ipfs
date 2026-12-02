@@ -66,8 +66,13 @@ echo "PIP manifest event (kind 39078):"
 "$REPO_ROOT/main/ipfs" nostr manifest --cid "$CID" --sha256 "$SHA256" --size "$SIZE" --path "c-ipfs" --encoding "tar.gz"
 
 echo ""
+if command -v c-ipfs >/dev/null 2>&1; then
+    RETRIEVE_BIN="c-ipfs"
+else
+    RETRIEVE_BIN="$REPO_ROOT/main/ipfs"
+fi
 echo "To retrieve (with this build):"
-echo "  IPFS_PATH=$IPFS_PATH $REPO_ROOT/main/ipfs get $CID"
+echo "  IPFS_PATH=$IPFS_PATH $RETRIEVE_BIN get $CID"
 echo "Or from any IPFS node once the content is published/reachable:"
 echo "  ipfs get $CID"
 echo "Gateway (once pinned to a public node): https://ipfs.io/ipfs/$CID"
