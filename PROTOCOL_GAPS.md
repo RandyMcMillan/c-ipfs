@@ -213,12 +213,13 @@
 - **Complexity:** Low-Medium
 
 ### 22. Crypto Key-Type Coverage (secp256k1 / ECDSA / Ed25519 asymmetry)
-- **Priority: P1** (recorded 2026-11-30 so it is not lost). **Status:** `partial` — only **RSA + Ed25519** peer keys are supported (`enum KeyType { KEYTYPE_RSA, KEYTYPE_ED25519 }` in `c-libp2p/include/libp2p/crypto/key.h`). Gaps:
-  1. **No secp256k1 or ECDSA (P-256) peer-key support** — c-ipfs cannot verify peers using those key types. Rare (Ed25519 is the Kubo default, RSA common) but valid libp2p key types that Kubo supports.
+- **Priority: P1 — now on the #8a critical path** (public-network peers with secp256k1 identities reach us and their traffic is dropped for lack of attribution). **Status:** `partial` — only **RSA + Ed25519** peer keys are supported (`enum KeyType { KEYTYPE_RSA, KEYTYPE_ED25519 }` in `c-libp2p/include/libp2p/crypto/key.h`). Gaps:
+  1. **No secp256k1 or ECDSA (P-256) peer-key support** — c-ipfs cannot verify peers using those key types. Rare on private swarms but present on the public network.
   2. **v1 crypto path is RSA-only** — Ed25519 sign/verify exists only in the **v2** stack (`c-libp2p/v2/src/crypto/verify.c`); the legacy/v1 verify cannot handle Ed25519 peers.
   3. **OpenSSL/BoringSSL asymmetry** — v2 Ed25519 verify uses OpenSSL `EVP_PKEY_ED25519`; under a BoringSSL build (the `HAS_LSQUIC`/QUIC config) that EVP API differs/is absent — a latent build+interop risk (same class as the `crypto/verify.c` OpenSSL-3.x note in P0).
+- **Scoping (2026-12-01, entry points for the implementation):** peer-id ATTRIBUTION needs no curve math — `libp2p_crypto_public_key_protobuf_decode` accepts any type varint and `libp2p_crypto_public_key_to_peer_id` (`c-libp2p/crypto/key.c:223`) multihashes the re-encoded protobuf type-agnostically (identity ≤42B, else sha256), so secp256k1 (type 2, 33-byte compressed → identity multihash) and ECDSA (type 3 → sha256) attribution should already work IF the handshake reaches it. The gate is `callbacks->verify` in the noise handshake (`c-libp2p/v2/src/conn/noise.c:666-682` and the ~952 responder twin): verification failure returns NULL (connection dies); the observed public-network symptom was EMPTY attribution on completed legacy-path sessions ("wantlist dropped ... length 0", now dropped gracefully per `7924cde`) — first step is determining which path those sessions took and whether verify is absent or failing-open there. Signature verification proper needs secp256k1 (`c-libnostr`/`nostril` vendor `libsecp256k1.a`) and ECDSA-P256 (OpenSSL EVP).
 - **What Kubo does:** supports RSA, Ed25519, secp256k1, and ECDSA peer identities.
-- **Files:** `c-libp2p/crypto/key.c`, `c-libp2p/crypto/rsa.c`, `c-libp2p/v2/src/crypto/verify.c`, `crypto/verify.c`. (secp256k1: `c-libnostr`/`nostril` already vendor `libsecp256k1.a`; ECDSA via OpenSSL.)
+- **Files:** `c-libp2p/crypto/key.c`, `c-libp2p/crypto/rsa.c`, `c-libp2p/v2/src/crypto/verify.c`, `c-libp2p/v2/src/conn/noise.c` + `noise_callbacks.c`, `crypto/verify.c`. (secp256k1: `c-libnostr`/`nostril` already vendor `libsecp256k1.a`; ECDSA via OpenSSL.)
 - **Complexity:** Medium
 
 ### 23. Multiaddr Binary Spec-Compliance (varint code field + length prefixes)
