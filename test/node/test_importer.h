@@ -19,7 +19,9 @@ int test_import_large_file() {
 	struct IpfsNode* local_node = NULL;
 	int retVal = 0;
 	// cid should be the same each time
-	unsigned char cid_test[10] = { 0xc0 ,0x1a ,0x80 ,0x8d, 0x83, 0xc9, 0x96, 0x34, 0x1e, 0xbf };
+	// QmbMecmXESf96ZNry7hRuzaRkEBhjqXpoYfPCwgFzVGDzB — byte-identical to
+	// kubo's add of the same 1MB 0x00..0x0f pattern (#31 produce parity)
+	unsigned char cid_test[10] = { 0xc1, 0x69, 0x68, 0x22, 0xfa, 0x47, 0x16, 0xe2, 0x41, 0xa1 };
 	struct HashtableNode* read_node = NULL;
 	struct HashtableNode* write_node = NULL;
 	struct HashtableNode* read_node2 = NULL;

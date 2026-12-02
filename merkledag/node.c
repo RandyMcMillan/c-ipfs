@@ -298,18 +298,10 @@ int ipfs_hashtable_node_protobuf_encode(const struct HashtableNode* node, unsign
 	*bytes_written = 0;
 	int retVal = 0;
 
-	/* dag-pb link order is semantic (file chunk order) and kubo's encoder
-	 * emits fields in field-number order (Data=1, Links=2). Encoding must
-	 * match both or produced CIDs diverge from every other implementation:
-	 * no sorting, data first, links in list order. */
-	if (node->data_size > 0) {
-		retVal = protobuf_encode_length_delimited(1, ipfs_node_message_fields[0], (char*)node->data, node->data_size, &buffer[*bytes_written], max_buffer_length - *bytes_written, &bytes_used);
-		if (retVal == 0)
-			return 0;
-		*bytes_written += bytes_used;
-	}
-
-	/* links in list (chunk) order */
+	/* dag-pb wire order is semantic on both axes: kubo emits Links (field 2)
+	 * FIRST in list order, then Data (field 1) — verified byte-for-byte
+	 * against kubo 0.43 output. Sorting or reordering diverges produced
+	 * CIDs from every other implementation. */
 	struct NodeLink* current = node->head_link;
 	while (current != NULL) {
 		size_t temp_size = ipfs_node_link_protobuf_encode_size(current);
@@ -322,6 +314,13 @@ int ipfs_hashtable_node_protobuf_encode(const struct HashtableNode* node, unsign
 			return 0;
 		*bytes_written += bytes_used;
 		current = current->next;
+	}
+
+	if (node->data_size > 0) {
+		retVal = protobuf_encode_length_delimited(1, ipfs_node_message_fields[0], (char*)node->data, node->data_size, &buffer[*bytes_written], max_buffer_length - *bytes_written, &bytes_used);
+		if (retVal == 0)
+			return 0;
+		*bytes_written += bytes_used;
 	}
 
 	return 1;

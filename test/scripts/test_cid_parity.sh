@@ -24,15 +24,14 @@ IPFS_PATH="$ROOT_K" "$KUBO" config --json Bootstrap '[]' >/dev/null || fail "K b
 
 MISMATCH=0
 GAP=0
-# KNOWN-GAP cases (multi-chunk + directories): c-ipfs's "balanced" layout
-# diverges from kubo's DAG shape (single-block parity is exact; fetching and
-# reassembling kubo DAGs is byte-exact — produce-side only). Tracked in
-# PROTOCOL_GAPS; STRICT_PARITY=1 makes these hard failures.
+# All cases are strict as of 2026-12-02 (#31 done): multi-chunk files and
+# nested directories produce kubo-identical CIDs.
 check() { # name file strict(0|1)
     local name="$1" file="$2" strict="${3:-1}"
     local kc cc
     kc=$(IPFS_PATH="$ROOT_K" "$KUBO" add -q --offline "$file" 2>/dev/null || IPFS_PATH="$ROOT_K" "$KUBO" add -q "$file" 2>/dev/null)
-    cc=$(IPFS_PATH="$ROOT_C" "$CIPFS" add -q "$file" 2>/dev/null | awk '$1=="added"{c=$2} END{print c}')
+    # c-ipfs prints the root first, then chunk/dir child lines
+    cc=$(IPFS_PATH="$ROOT_C" "$CIPFS" add -q "$file" 2>/dev/null | awk '$1=="added"{print $2; exit}')
     if [ "$kc" = "$cc" ] && [ -n "$kc" ]; then
         echo "PASS: $name -> $kc"
     elif [ "$strict" = "1" ] || [ "${STRICT_PARITY:-0}" = "1" ]; then

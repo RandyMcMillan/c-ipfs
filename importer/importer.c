@@ -60,6 +60,50 @@ int ipfs_importer_add_filesize_to_data_section(struct HashtableNode* node, size_
  */
 #define TRICKLE_MAX_LINKS 174
 
+/* kubo adds directory entries in lexicographic name order, which fixes the
+ * dir node's link order (and therefore its CID); readdir order does not. */
+static struct FileList* ipfs_import_sort_filelist(struct FileList* head) {
+	struct FileList* sorted = NULL;
+	while (head != NULL) {
+		struct FileList* cur = head;
+		head = head->next;
+		if (sorted == NULL || strcmp(cur->file_name, sorted->file_name) < 0) {
+			cur->next = sorted;
+			sorted = cur;
+		} else {
+			struct FileList* p = sorted;
+			while (p->next != NULL && strcmp(cur->file_name, p->next->file_name) >= 0)
+				p = p->next;
+			cur->next = p->next;
+			p->next = cur;
+		}
+	}
+	return sorted;
+}
+
+/* Exact dag-pb encoded size of a node — the PBLink Tsize contract (kubo
+ * sets it to the child block's serialized size; encode_size() over-allocates
+ * with per-field slack and must not be used for this). */
+/* kubo dir-link Tsize = the child's CUMULATIVE dag size (its block plus all
+ * descendants); child links already carry their own correct tsizes. */
+static size_t ipfs_import_exact_node_size(struct HashtableNode* node);
+static size_t ipfs_import_cumulative_size(struct HashtableNode* node) {
+	size_t total = ipfs_import_exact_node_size(node);
+	for (struct NodeLink* l = node->head_link; l != NULL; l = l->next)
+		total += l->t_size;
+	return total;
+}
+static size_t ipfs_import_exact_node_size(struct HashtableNode* node) {
+	size_t cap = ipfs_hashtable_node_protobuf_encode_size(node);
+	if (cap == 0)
+		return 0;
+	unsigned char buf[cap];
+	size_t written = 0;
+	if (!ipfs_hashtable_node_protobuf_encode(node, buf, cap, &written))
+		return 0;
+	return written;
+}
+
 struct LeafInfo {
 	unsigned char* hash;
 	size_t hash_size;
@@ -132,7 +176,7 @@ static int ipfs_import_create_leaf(FILE* file, struct FSRepo* fs_repo, struct Le
 	}
 	memcpy((*leaf)->hash, new_node->hash, new_node->hash_size);
 	(*leaf)->hash_size = new_node->hash_size;
-	(*leaf)->t_size = size_of_node;
+	(*leaf)->t_size = ipfs_import_exact_node_size(new_node);
 	(*leaf)->block_size = bytes_read;
 	(*leaf)->next = NULL;
 
@@ -274,7 +318,7 @@ static int ipfs_import_file_trickle(const char* fileName, struct HashtableNode**
 				free_leaf_list(first_leaf);
 				return 0;
 			}
-			cont_link->t_size = node_size;
+			cont_link->t_size = ipfs_import_exact_node_size(current_node);
 			if (ipfs_hashtable_node_add_link(new_parent, cont_link) == 0) {
 				ipfs_hashtable_node_free(new_parent);
 				ipfs_hashtable_node_free(current_node);
@@ -336,6 +380,31 @@ size_t ipfs_import_chunk(FILE* file, struct HashtableNode* parent_node, struct F
 		 * unfinalized (every chunk took the link branch): persist the root
 		 * now or it is never stored and its hash stays unset. */
 		if (parent_node->head_link != NULL && parent_node->hash == NULL) {
+			if (parent_node->head_link->next == NULL) {
+				/* exactly one full chunk: kubo's root IS the chunk node —
+				 * no wrapper. Swap the child's contents into the parent. */
+				struct HashtableNode* child = NULL;
+				if (!ipfs_merkledag_get(parent_node->head_link->hash, parent_node->head_link->hash_size, &child, fs_repo))
+					return 0;
+				free(parent_node->data);
+				parent_node->data = child->data;
+				parent_node->data_size = child->data_size;
+				child->data = NULL;
+				child->data_size = 0;
+				free(parent_node->hash);
+				parent_node->hash = child->hash;
+				parent_node->hash_size = child->hash_size;
+				child->hash = NULL;
+				child->hash_size = 0;
+				free(parent_node->encoded);
+				parent_node->encoded = child->encoded;
+				child->encoded = NULL;
+				ipfs_node_link_free(parent_node->head_link);
+				parent_node->head_link = child->head_link;
+				child->head_link = NULL;
+				ipfs_hashtable_node_free(child);
+				return 0;
+			}
 			if (!ipfs_merkledag_add(parent_node, fs_repo, bytes_written))
 				return 0;
 		}
@@ -392,7 +461,7 @@ size_t ipfs_import_chunk(FILE* file, struct HashtableNode* parent_node, struct F
 			ipfs_hashtable_node_free(new_node);
 			return 0;
 		}
-		new_link->t_size = size_of_node;
+		new_link->t_size = ipfs_import_exact_node_size(new_node);
 		*total_size += new_link->t_size;
 		// NOTE: disposal of this link object happens when the parent is disposed
 		if (ipfs_hashtable_node_add_link(parent_node, new_link) == 0) {
@@ -425,7 +494,7 @@ size_t ipfs_import_chunk(FILE* file, struct HashtableNode* parent_node, struct F
 				ipfs_hashtable_node_free(new_node);
 				return 0;
 			}
-			new_link->t_size = size_of_node;
+			new_link->t_size = ipfs_import_exact_node_size(new_node);
 			*total_size += new_link->t_size;
 			// NOTE: disposal of this link object happens when the parent is disposed
 			if (ipfs_hashtable_node_add_link(parent_node, new_link) == 0) {
@@ -527,8 +596,8 @@ int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, str
 				free(file);
 			return 0;
 		}
-		// get list of files
-		struct FileList* first = os_utils_list_directory(fileName);
+		// get list of files (name-sorted: dir link order is CID-significant)
+		struct FileList* first = ipfs_import_sort_filelist(os_utils_list_directory(fileName));
 		struct FileList* next = first;
 		if (recursive) {
 			while (next != NULL) {
@@ -560,7 +629,7 @@ int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, str
 				// Create link from file_node
 				struct NodeLink* file_node_link;
 				ipfs_node_link_create(next->file_name, file_node->hash, file_node->hash_size, &file_node_link);
-				file_node_link->t_size = *bytes_written;
+				file_node_link->t_size = ipfs_import_cumulative_size(file_node);
 				// add file_node as link to parent_node
 				ipfs_hashtable_node_add_link(*parent_node, file_node_link);
 				// clean up file_node

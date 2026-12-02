@@ -200,7 +200,7 @@ int build_test_collection() {
 	add_test("test_routing_supernode_start", test_routing_supernode_start, 1);
 	add_test("test_get_init_command", test_get_init_command, 1);
 	add_test("test_import_small_file", test_import_small_file, 1);
-	add_test("test_import_large_file", test_import_large_file, 0); // pre-existing hash mismatch
+	add_test("test_import_large_file", test_import_large_file, 1); // kubo-exact CID since #31
 	add_test("test_car_roundtrip", test_car_roundtrip, 1);
 	add_test("test_car_import_rejects_bad_input", test_car_import_rejects_bad_input, 1);
 	add_test("test_import_trickle_file", test_import_trickle_file, 1);
