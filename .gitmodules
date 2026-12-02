@@ -9,7 +9,7 @@
 [submodule "nostril"]
 	path = nostril
     url = git@github.com:RandyMcMillan/nostril.git
-    #ignore = dirty
+    ignore = dirty
 [submodule "lsquic"]
 	path = lsquic
 	url = git@github.com:RandyMcMillan/lsquic.git
