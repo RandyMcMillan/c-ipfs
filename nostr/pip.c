@@ -33,6 +33,10 @@ int ipfs_nostr_pip_manifest_create(void *ctx, struct NostrKey *key,
     ipfs_nostr_event_init(ev);
     ev->kind = NOSTR_KIND_PIP_MANIFEST;
     ipfs_nostr_event_set_content(ev, content);
+    /* discoverability: the same ipfs tag the kind-1064 announcement uses,
+     * plus the checksum, so relays/clients can index manifests by CID */
+    ipfs_nostr_tags_add(&ev->tags, "ipfs", m->root);
+    ipfs_nostr_tags_add(&ev->tags, "sha256", m->sha256);
     memcpy(ev->pubkey, key->pubkey, 32);
     if (!ipfs_nostr_event_commit(ev, buf, sizeof(buf)))
         return 0;

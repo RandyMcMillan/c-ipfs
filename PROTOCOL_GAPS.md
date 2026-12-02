@@ -275,6 +275,9 @@
 
 ---
 
+### 35. Ignore rules for `ipfs add` (.ipfsignore / --ignore)
+- **Priority: P3** (recorded 2026-12-02, user request). Kubo supports `ipfs add --ignore=<rules>` and `--ignore-rules-path=<file>` (gitignore-style patterns applied during recursive add) but has NO automatic .ipfsignore convention (long-open kubo issue). Plan: (1) implement the kubo-compatible flags for parity — gitignore-subset matcher (`*`, `**`, `?`, trailing-`/` dir-only, leading-`/` anchored, `!` negation, last-match-wins) applied in the recursive importer's directory walk; (2) as a documented c-ipfs extension, auto-load rules from per-directory `.ipfsignore` files (nearest dir wins per entry, like git) plus a global `~/.config/c-ipfs/ignore`; (3) precedence: CLI flags > per-dir files > global. Gate: add a tree with mixed content, assert the produced dir CIDs match kubo's `--ignore-rules-path` output for the same rules (parity, not just exclusion).
+
 ### 34. WebAssembly (c-ipfs/c-libp2p wasm)
 - **Plan:** docs/PLAN_LONGTAIL.md #7; intent stub in `wasm/README.md`. Phases: (A) codec kit to wasm32/emscripten (cid/multihash/dag-pb/dag-cbor/unixfs/CAR) with a helia interop gate (JS cross-check vs @multiformats/@ipld/@helia); (B) full v2 stack under WASI/wasmtime with wasi:sockets — kubo interop gate (`swarm connect` + `cat` from wasmtime); (C) browser full node (wss-only, single-threaded transport rework) — decision point after #29. Phase A slots after the CAR module (#28).
 - **Priority: P3**

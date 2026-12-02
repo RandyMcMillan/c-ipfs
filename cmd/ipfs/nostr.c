@@ -1,3 +1,5 @@
+#include "ipfs/repo/init.h"
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,6 +115,8 @@ int ipfs_nostr(int argc, char** argv) {
     }
 
     const char *seckey_arg = get_arg(argc, argv, "--seckey");
+    int identity_is_new = 0;
+    char identity_path[600] = {0};
     if (seckey_arg) {
         if (!nostr_key_from_hex(ctx, seckey_arg, &key)) {
             fprintf(stderr, "Error: invalid --seckey (expected 64 hex chars)\n");
@@ -120,10 +124,36 @@ int ipfs_nostr(int argc, char** argv) {
             return 0;
         }
     } else {
-        if (!nostr_key_generate(ctx, &key)) {
-            fprintf(stderr, "Error: failed to generate key\n");
-            nostr_context_free(ctx);
-            return 0;
+        /* persistent identity: one nostr key per repo home, created on
+         * first use — events from this node share a stable pubkey instead
+         * of a fresh random identity per invocation */
+        char *home = ipfs_repo_get_home_directory(argc, argv);
+        snprintf(identity_path, sizeof(identity_path), "%s/nostr.key", home);
+        char stored[80] = {0};
+        FILE *kf = fopen(identity_path, "rb");
+        int loaded = 0;
+        if (kf != NULL) {
+            if (fread(stored, 1, sizeof(stored) - 1, kf) > 0)
+                loaded = nostr_key_from_hex(ctx, stored, &key);
+            fclose(kf);
+        }
+        if (!loaded) {
+            if (!nostr_key_generate(ctx, &key)) {
+                fprintf(stderr, "Error: failed to generate key\n");
+                nostr_context_free(ctx);
+                return 0;
+            }
+            char hex_tmp[65];
+            hex_encode(key.seckey, 32, hex_tmp, sizeof(hex_tmp));
+            hex_tmp[64] = '\0';
+            kf = fopen(identity_path, "wb");
+            if (kf != NULL) {
+                fchmod(fileno(kf), 0600);
+                fwrite(hex_tmp, 1, 64, kf);
+                fclose(kf);
+                identity_is_new = 1;
+            }
+            ipfs_crypto_secure_wipe(hex_tmp, sizeof(hex_tmp));
         }
     }
     hex_encode(key.seckey, 32, seckey_hex, sizeof(seckey_hex));
@@ -740,7 +770,13 @@ int ipfs_nostr(int argc, char** argv) {
         goto cleanup;
     }
 
-    fprintf(stderr, "Secret key (save to sign future events): %s\n", seckey_hex);
+    if (identity_is_new) {
+        char pub_hex[65];
+        hex_encode(key.pubkey, 32, pub_hex, sizeof(pub_hex));
+        pub_hex[64] = '\0';
+        fprintf(stderr, "New nostr identity %s (key saved to %s; use --seckey to override)\n",
+                pub_hex, identity_path);
+    }
     ipfs_crypto_secure_wipe(seckey_hex, sizeof(seckey_hex));
 
 cleanup:
