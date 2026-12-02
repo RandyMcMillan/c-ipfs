@@ -2,16 +2,19 @@
   "name": "helia-ipfs-relay",
   "private": true,
   "type": "module",
-  "description": "Complete Helia IPFS relay — in-browser node (static page), optional headless shared backend (server.js), and a git-remote-gnostr helper for cloning repos announced on the gnostr pubsub topic",
+  "description": "Complete Helia IPFS relay \u2014 in-browser node (static page), optional headless shared backend (server.js), and a git-remote-gnostr helper for cloning repos announced on the gnostr pubsub topic",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "build": "esbuild app.js --bundle --format=esm --outfile=relay.js --target=es2022 --platform=browser"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
     "@helia/unixfs": "8.0.9",
+    "@ipld/car": "^6.2.1",
     "@isomorphic-git/cors-proxy": "3.0.3",
+    "@isomorphic-git/lightning-fs": "^4.10.5",
     "@libp2p/autonat": "3.0.32",
     "@libp2p/bootstrap": "12.0.36",
     "@libp2p/circuit-relay-v2": "4.2.17",
@@ -26,6 +29,7 @@
     "@libp2p/yamux": "8.0.7",
     "@multiformats/multiaddr": "13.0.3",
     "helia": "7.1.16",
+    "isomorphic-git": "^1.44.22",
     "libp2p": "3.5.1",
     "nostr-tools": "2.26.1"
   }

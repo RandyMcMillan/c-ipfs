@@ -15,6 +15,14 @@ From the repo root (installs deps, disables public bootstrap):
 make helia-serve
 ```
 
+The browser page (`index.html`) loads `relay.js` — a committed esbuild
+bundle of `app.js` (the browser cannot resolve `app.js`'s bare npm imports
+directly). Regenerate it after changing `app.js` or its dependencies:
+
+```bash
+cd helia && npm run build
+```
+
 To re-enable public bootstrap for that run:
 
 ```bash
