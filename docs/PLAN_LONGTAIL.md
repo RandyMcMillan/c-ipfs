@@ -6,7 +6,10 @@ patterns (dial_cached, dispatch adapter, DBG_SCOPE, script+CI gating).
 
 ---
 
-## 1. CAR import/export — #28 (P2, ~1-2 sessions)
+## 1. CAR import/export — #28 — DONE 2026-12-02
+
+Shipped as designed below (car/ module, CLI, unit + kubo cross-test in CI).
+Kept for the record; see PROTOCOL_GAPS #28 for the as-built notes.
 
 **Why first:** the gh-pages deploy already publishes `repo.car`; ingesting it
 gives c-ipfs a fast offline import path, a kubo-interchangeable format

@@ -40,10 +40,12 @@ endif
 DEPS = cmd/ipfs/test_init.h repo/test_repo_bootstrap_peers.h repo/test_repo_config.h repo/test_repo_identity.h cid/test_cid.h
 OBJS = main.o \
 	../blocks/block.o ../blocks/blockstore.o \
+	../car/car_import.o ../car/car_export.o \
 	../cid/cid.o ../cid/set.o \
 	../cmd/ipfs/init.o \
 	../cmd/ipfs/id.o \
 	../cmd/ipfs/get.o \
+	../cmd/ipfs/dag.o \
 	../cmd/ipfs/nostr.o \
 	../cmd/*.o \
 	../commands/argument.o ../commands/command_option.o ../commands/command.o ../commands/cli/parse.o \

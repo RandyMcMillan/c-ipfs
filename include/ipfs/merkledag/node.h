@@ -16,9 +16,13 @@
 struct NodeLink
 {
 	size_t hash_size;
-	unsigned char* hash;
+	unsigned char* hash; // bare digest (multihash prefix stripped on decode)
 	char* name;
 	size_t t_size;
+	/* target CID shape: links decoded from wire carry the child's real
+	 * version/codec; locally created links default to v0/dag-pb */
+	int version;
+	int codec;
 	struct NodeLink* next;
 };
 

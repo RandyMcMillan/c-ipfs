@@ -109,6 +109,14 @@ int ipfs_merkledag_get(const unsigned char* hash, size_t hash_size, struct Hasht
 	int retVal = 1;
 	struct DatastoreRecord* datastore_record = NULL;
 
+	/* links to CIDv1 children arrive as full sha2-256 multihashes
+	 * (0x12 0x20 || digest, 34B — the dag-pb decode strips only the CID
+	 * version/codec prefix); datastore/blockstore keys are bare digests */
+	if (hash_size == 34 && hash != NULL && hash[0] == 0x12 && hash[1] == 0x20) {
+		hash += 2;
+		hash_size = 32;
+	}
+
 	// look for the node in the datastore. If it is not there, it is not a node.
 	// If it exists, it is only a block.
 	retVal = fs_repo->config->datastore->datastore_get(hash, hash_size, &datastore_record, fs_repo->config->datastore);

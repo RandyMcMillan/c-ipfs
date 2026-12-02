@@ -134,6 +134,8 @@ jobs:
           ./test/scripts/test_cid_parity.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_kubo_pubsub.sh
           ./test/scripts/test_kubo_pubsub.sh ./main/ipfs "$KUBO_BIN"
+          chmod +x test/scripts/test_kubo_car.sh
+          ./test/scripts/test_kubo_car.sh ./main/ipfs "$KUBO_BIN"
 
       - name: Upload daemon logs on failure
         if: failure()
@@ -148,7 +150,7 @@ jobs:
     # c-ipfs daemon on the default bootstrap. Dispatch-only workflow, so the
     # public-network dependency is opt-in by construction.
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       HAS_LSQUIC: true
     steps:
@@ -170,6 +172,13 @@ jobs:
         run: |
           chmod +x test/scripts/test_public_fetch.sh
           TIMEOUT_SECS=420 ./test/scripts/test_public_fetch.sh ./main/ipfs
+
+      - name: Run the public CAR ingest test
+        # Same deployed content via the honest second route: HTTPS repo.car
+        # -> c-ipfs dag import -> manifest sample verification.
+        run: |
+          chmod +x test/scripts/test_public_car.sh
+          ./test/scripts/test_public_car.sh ./main/ipfs
 
       - name: Upload daemon logs on failure
         if: failure()

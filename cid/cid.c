@@ -371,11 +371,19 @@ char* ipfs_cid_to_string(const struct Cid* cid, char **result) {
 			return NULL;
 		}
 
-		size_t str_len = libp2p_crypto_encoding_base58_encode_size(cid->hash_length) + 1;
+		/* CIDv0 text form is base58 of the full multihash (0x12 0x20 ||
+		 * digest) — cid->hash holds the bare digest, so rebuild it. */
+		size_t mh_len = mh_new_length(MH_H_SHA2_256, cid->hash_length);
+		unsigned char multihash[mh_len];
+		if (mh_new(multihash, MH_H_SHA2_256, cid->hash, cid->hash_length) < 0) {
+			*result = NULL;
+			return NULL;
+		}
+		size_t str_len = libp2p_crypto_encoding_base58_encode_size(mh_len) + 1;
 		char *str = (char*) malloc(str_len);
 		*result = str;
 		if (str != NULL) {
-			if (!libp2p_crypto_encoding_base58_encode(cid->hash, cid->hash_length, (unsigned char**)&str, &str_len)) {
+			if (!libp2p_crypto_encoding_base58_encode(multihash, mh_len, (unsigned char**)&str, &str_len)) {
 				free(str);
 				str = NULL;
 			}

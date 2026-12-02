@@ -31,9 +31,11 @@ endif
 DEPS = cmd/ipfs/test_init.h repo/test_repo_bootstrap_peers.h repo/test_repo_config.h repo/test_repo_identity.h cid/test_cid.h transport/test_transport.h
 OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../blocks/block.o ../blocks/blockstore.o ../blocks/blockstore_shard.o \
+	../car/car_import.o ../car/car_export.o \
 	../cid/cid.o ../cid/set.o ../cid/cid_v1.o \
 	../cmd/cli.o \
 	../cmd/ipfs/init.o \
+	../cmd/ipfs/dag.o \
 	../commands/argument.o ../commands/command_option.o ../commands/command.o ../commands/cli/parse.o \
 	../core/*.o \
 	../ffi/ffi.o \

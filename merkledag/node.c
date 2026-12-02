@@ -10,6 +10,7 @@
 
 #include "mh/multihash.h"
 #include "mh/hashes.h"
+#include "varint.h"
 #include "ipfs/cid/cid.h"
 #include "ipfs/merkledag/node.h"
 #include "ipfs/unixfs/unixfs.h"
@@ -76,6 +77,8 @@ int ipfs_node_link_new(struct NodeLink** node_link) {
 	link->name = NULL;
 	link->next = NULL;
 	link->t_size = 0;
+	link->version = 0;
+	link->codec = CID_DAG_PROTOBUF;
 	return 1;
 }
 
@@ -105,7 +108,7 @@ size_t ipfs_node_link_protobuf_encode_size(const struct NodeLink* link) {
 	// hash, name, tsize
 	size_t size = 0;
 	if (link->hash_size > 0) {
-		size += 11 + link->hash_size;
+		size += 11 + link->hash_size + (link->version == 1 ? 4 : 0);
 	}
 	if (link->name != NULL && strlen(link->name) > 0) {
 		size += 11 + strlen(link->name);
@@ -129,12 +132,21 @@ int ipfs_node_link_protobuf_encode(const struct NodeLink* link, unsigned char* b
 	size_t bytes_used = 0;
 	int retVal = 0;
 	*bytes_written = 0;
-	// hash
+	// hash: the child's CID in binary form — v0 = bare multihash,
+	// v1 = varint(1) || varint(codec) || multihash
 	if (link->hash_size > 0) {
-		size_t hash_length = mh_new_length(MH_H_SHA2_256, link->hash_size);
-		unsigned char hash[hash_length];
-		mh_new(hash, MH_H_SHA2_256, link->hash, link->hash_size);
-		retVal = protobuf_encode_length_delimited(1, ipfs_node_link_message_fields[0], (char*)hash, hash_length, &buffer[*bytes_written], max_buffer_length - *bytes_written, &bytes_used);
+		size_t mh_length = mh_new_length(MH_H_SHA2_256, link->hash_size);
+		unsigned char cid_bytes[mh_length + 4];
+		size_t cid_length = 0;
+		if (link->version == 1) {
+			size_t vlen = 0, clen = 0;
+			varint_encode(1, cid_bytes, sizeof(cid_bytes), &vlen);
+			varint_encode(link->codec, &cid_bytes[vlen], sizeof(cid_bytes) - vlen, &clen);
+			cid_length = vlen + clen;
+		}
+		mh_new(&cid_bytes[cid_length], MH_H_SHA2_256, link->hash, link->hash_size);
+		cid_length += mh_length;
+		retVal = protobuf_encode_length_delimited(1, ipfs_node_link_message_fields[0], (char*)cid_bytes, cid_length, &buffer[*bytes_written], max_buffer_length - *bytes_written, &bytes_used);
 		if (retVal == 0) {
 			return 0;
 		}
@@ -189,20 +201,42 @@ int ipfs_node_link_protobuf_decode(unsigned char* buffer, size_t buffer_length, 
 		}
 		pos += bytes_read;
 		switch(field_no) {
-			case (1): { // hash
+			case (1): { // hash: binary CID — v0 bare multihash or v1 CID
 				size_t hash_size = 0;
 				unsigned char* hash;
 				if (protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&hash, &hash_size, &bytes_read) == 0)
 					goto exit;
 				if (hash_size < 2) {
+					free(hash);
 					goto exit;
 				}
-				link->hash_size = hash_size - 2;
+				size_t digest_off = 2; /* v0: strip the 0x12 0x20 multihash prefix */
+				if (!(hash_size == 34 && hash[0] == 0x12 && hash[1] == 0x20) && hash[0] == 0x01) {
+					/* v1: varint(1) || varint(codec) || multihash */
+					size_t n = 0;
+					unsigned long long version = varint_decode(hash, (int)hash_size, &n);
+					if (n > 0 && version == 1) {
+						size_t pos2 = n;
+						unsigned long long codec = varint_decode(&hash[pos2], (int)(hash_size - pos2), &n);
+						if (n > 0) {
+							pos2 += n;
+							link->version = 1;
+							link->codec = (int)codec;
+							digest_off = pos2 + 2; /* assume sha2-256 multihash prefix */
+						}
+					}
+				}
+				if (digest_off >= hash_size) {
+					free(hash);
+					goto exit;
+				}
+				link->hash_size = hash_size - digest_off;
 				link->hash = (unsigned char*)malloc(link->hash_size);
 				if (link->hash == NULL) {
+					free(hash);
 					goto exit;
 				}
-				memcpy((char*)link->hash, (char*)&hash[2], link->hash_size);
+				memcpy((char*)link->hash, (char*)&hash[digest_off], link->hash_size);
 				free(hash);
 				pos += bytes_read;
 				break;
@@ -231,36 +265,6 @@ exit:
 	}
 
 	return retVal;
-}
-
-static int node_link_compare(const void* a, const void* b)
-{
-	const struct NodeLink* link_a = *(const struct NodeLink**)a;
-	const struct NodeLink* link_b = *(const struct NodeLink**)b;
-
-	const char* name_a = link_a->name != NULL ? link_a->name : "";
-	const char* name_b = link_b->name != NULL ? link_b->name : "";
-	int name_cmp = strcmp(name_a, name_b);
-	if (name_cmp != 0)
-		return name_cmp;
-
-	size_t min_len = link_a->hash_size < link_b->hash_size ? link_a->hash_size : link_b->hash_size;
-	int hash_cmp = memcmp(link_a->hash, link_b->hash, min_len);
-	if (hash_cmp != 0)
-		return hash_cmp;
-
-	return (int)(link_a->hash_size - link_b->hash_size);
-}
-
-static size_t ipfs_hashtable_node_link_count(const struct HashtableNode* node)
-{
-	size_t count = 0;
-	struct NodeLink* current = node->head_link;
-	while (current != NULL) {
-		count++;
-		current = current->next;
-	}
-	return count;
 }
 
 /***
@@ -294,46 +298,30 @@ int ipfs_hashtable_node_protobuf_encode(const struct HashtableNode* node, unsign
 	*bytes_written = 0;
 	int retVal = 0;
 
-	// Collect and sort links for deterministic encoding
-	size_t link_count = ipfs_hashtable_node_link_count(node);
-	struct NodeLink** sorted_links = NULL;
-	if (link_count > 0) {
-		sorted_links = (struct NodeLink**)malloc(link_count * sizeof(struct NodeLink*));
-		if (sorted_links == NULL)
-			return 0;
-		struct NodeLink* current = node->head_link;
-		for (size_t i = 0; i < link_count && current != NULL; i++) {
-			sorted_links[i] = current;
-			current = current->next;
-		}
-		qsort(sorted_links, link_count, sizeof(struct NodeLink*), node_link_compare);
-	}
-
-	// encode sorted links
-	for (size_t i = 0; i < link_count; i++) {
-		size_t temp_size = ipfs_node_link_protobuf_encode_size(sorted_links[i]);
-		unsigned char temp[temp_size];
-		retVal = ipfs_node_link_protobuf_encode(sorted_links[i], temp, temp_size, &bytes_used);
-		if (retVal == 0) {
-			free(sorted_links);
-			return 0;
-		}
-		retVal = protobuf_encode_length_delimited(2, ipfs_node_message_fields[1], (char*)temp, bytes_used, &buffer[*bytes_written], max_buffer_length - *bytes_written, &bytes_used);
-		if (retVal == 0) {
-			free(sorted_links);
-			return 0;
-		}
-		*bytes_written += bytes_used;
-	}
-	if (sorted_links != NULL)
-		free(sorted_links);
-
-	// data
+	/* dag-pb link order is semantic (file chunk order) and kubo's encoder
+	 * emits fields in field-number order (Data=1, Links=2). Encoding must
+	 * match both or produced CIDs diverge from every other implementation:
+	 * no sorting, data first, links in list order. */
 	if (node->data_size > 0) {
 		retVal = protobuf_encode_length_delimited(1, ipfs_node_message_fields[0], (char*)node->data, node->data_size, &buffer[*bytes_written], max_buffer_length - *bytes_written, &bytes_used);
 		if (retVal == 0)
 			return 0;
 		*bytes_written += bytes_used;
+	}
+
+	/* links in list (chunk) order */
+	struct NodeLink* current = node->head_link;
+	while (current != NULL) {
+		size_t temp_size = ipfs_node_link_protobuf_encode_size(current);
+		unsigned char temp[temp_size];
+		retVal = ipfs_node_link_protobuf_encode(current, temp, temp_size, &bytes_used);
+		if (retVal == 0)
+			return 0;
+		retVal = protobuf_encode_length_delimited(2, ipfs_node_message_fields[1], (char*)temp, bytes_used, &buffer[*bytes_written], max_buffer_length - *bytes_written, &bytes_used);
+		if (retVal == 0)
+			return 0;
+		*bytes_written += bytes_used;
+		current = current->next;
 	}
 
 	return 1;

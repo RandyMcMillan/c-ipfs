@@ -6,6 +6,7 @@
 #include "ipfs/core/http_request.h"
 #include "ipfs/importer/exporter.h"
 #include "ipfs/blocks/block.h"
+#include "ipfs/blocks/blockstore.h"
 #include "ipfs/merkledag/merkledag.h"
 #include "ipfs/merkledag/node.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
@@ -43,6 +44,45 @@ int ipfs_exporter_get_node(struct IpfsNode* local_node, const unsigned char* has
 	// 1. Try the local blockstore / datastore first.
 	if (ipfs_merkledag_get(hash, hash_size, result, local_node->repo)) {
 		return 1;
+	}
+
+	// 1.5. Raw blocks (CIDv1 raw leaves) fail the dag-pb decode in step 1 —
+	// fetch the block bytes and wrap them so cat-style consumers can emit
+	// them verbatim. hash may be a bare digest or a sha2-256 multihash.
+	if (local_node->repo != NULL) {
+		const unsigned char* dg = hash;
+		size_t dg_len = hash_size;
+		if (hash_size == 34 && hash[0] == 0x12 && hash[1] == 0x20) {
+			dg = hash + 2;
+			dg_len = 32;
+		}
+		struct BlockstoreContext bsc;
+		bsc.fs_repo = local_node->repo;
+		struct Cid lookup;
+		lookup.version = 1;
+		lookup.codec = CID_RAW;
+		lookup.hash = (unsigned char*)dg;
+		lookup.hash_length = dg_len;
+		struct Block* raw_block = NULL;
+		if (ipfs_blockstore_get(&bsc, &lookup, &raw_block) && raw_block != NULL) {
+			if (ipfs_hashtable_node_new(result)) {
+				(*result)->data = (unsigned char*)malloc(raw_block->data_length > 0 ? raw_block->data_length : 1);
+				if ((*result)->data != NULL) {
+					memcpy((*result)->data, raw_block->data, raw_block->data_length);
+					(*result)->data_size = raw_block->data_length;
+					(*result)->hash = (unsigned char*)malloc(dg_len);
+					if ((*result)->hash != NULL) {
+						memcpy((*result)->hash, dg, dg_len);
+						(*result)->hash_size = dg_len;
+						ipfs_block_free(raw_block);
+						return 1;
+					}
+				}
+				ipfs_hashtable_node_free(*result);
+				*result = NULL;
+			}
+			ipfs_block_free(raw_block);
+		}
 	}
 
 	// 2. If we are online, ask the network via the Bitswap exchange.
@@ -277,6 +317,27 @@ int ipfs_exporter_cat_node(struct HashtableNode* node, struct IpfsNode* local_no
 	// process links
 	struct NodeLink* current = node->head_link;
 	while (current != NULL) {
+		if (current->codec == CID_RAW) {
+			/* raw leaf: emit the block bytes verbatim — running them through
+			 * the unixfs/protobuf decode can false-positive on arbitrary
+			 * content and corrupt the output */
+			struct BlockstoreContext bsc;
+			bsc.fs_repo = local_node->repo;
+			struct Cid lookup;
+			lookup.version = 1;
+			lookup.codec = CID_RAW;
+			lookup.hash = current->hash;
+			lookup.hash_length = current->hash_size;
+			struct Block* raw_block = NULL;
+			if (!ipfs_blockstore_get(&bsc, &lookup, &raw_block) || raw_block == NULL) {
+				return 0;
+			}
+			if (raw_block->data_length > 0)
+				fwrite(raw_block->data, 1, raw_block->data_length, file);
+			ipfs_block_free(raw_block);
+			current = current->next;
+			continue;
+		}
 		// find the node
 		struct HashtableNode* child_node = NULL;
 		if (!ipfs_exporter_get_node(local_node, current->hash, current->hash_size, &child_node)) {
@@ -426,7 +487,32 @@ int ipfs_exporter_object_cat(struct CliArguments* args, FILE* output_file) {
 			return 0;
 		}
 
-		int retVal = ipfs_exporter_object_cat_to_file(local_node, cid->hash, cid->hash_length, output_file);
+		const unsigned char* digest = NULL;
+		size_t digest_len = 0;
+		if (!ipfs_cid_digest(cid, &digest, &digest_len)) {
+			ipfs_cid_free(cid);
+			return 0;
+		}
+		int retVal = 0;
+		if (cid->codec == CID_RAW) {
+			// raw blocks are not dag-pb: emit the block bytes directly
+			struct BlockstoreContext bsc;
+			bsc.fs_repo = local_node->repo;
+			struct Cid lookup;
+			lookup.version = cid->version;
+			lookup.codec = cid->codec;
+			lookup.hash = (unsigned char*)digest;
+			lookup.hash_length = digest_len;
+			struct Block* block = NULL;
+			if (ipfs_blockstore_get(&bsc, &lookup, &block) && block != NULL) {
+				if (block->data_length > 0)
+					fwrite(block->data, 1, block->data_length, output_file);
+				ipfs_block_free(block);
+				retVal = 1;
+			}
+		} else {
+			retVal = ipfs_exporter_object_cat_to_file(local_node, (unsigned char*)digest, digest_len, output_file);
+		}
 		ipfs_cid_free(cid);
 
 		return retVal;

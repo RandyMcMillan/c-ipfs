@@ -65,7 +65,7 @@ The HTTP API and daemon behavior are partially Kubo-compatible. `core/api_kubo_r
 
 ## Project layout
 
-Major areas: `blocks`, `cid`, `core`, `exchange`, `importer`, `merkledag`, `namesys`, `nostr`, `repo`, `routing`, `transport`, `unixfs`. Public headers live under `include/ipfs/<module>/`. Modules each own their Makefile.
+Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`, `namesys`, `nostr`, `repo`, `routing`, `transport`, `unixfs`. Public headers live under `include/ipfs/<module>/`. Modules each own their Makefile.
 
 ## Important conventions
 

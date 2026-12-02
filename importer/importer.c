@@ -332,6 +332,13 @@ size_t ipfs_import_chunk(FILE* file, struct HashtableNode* parent_node, struct F
 	 * size, and appends a spurious link to every multi-chunk file. */
 	if (bytes_read == 0) {
 		*bytes_written = 0;
+		/* ...but an exact-multiple file reaches EOF with the parent still
+		 * unfinalized (every chunk took the link branch): persist the root
+		 * now or it is never stored and its hash stays unset. */
+		if (parent_node->head_link != NULL && parent_node->hash == NULL) {
+			if (!ipfs_merkledag_add(parent_node, fs_repo, bytes_written))
+				return 0;
+		}
 		return 0;
 	}
 

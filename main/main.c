@@ -13,6 +13,7 @@
 #include "ipfs/cmd/cli.h"
 #include "ipfs/cmd/ipfs/id.h"
 #include "ipfs/cmd/ipfs/get.h"
+#include "ipfs/cmd/ipfs/dag.h"
 #include "ipfs/cmd/ipfs/nostr.h"
 #include "ipfs/namesys/name.h"
 
@@ -27,6 +28,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  init          Initialize IPFS repo and generate a new keypair\n");
 	fprintf(out, "  add <path>    Add a file to IPFS\n");
 	fprintf(out, "  cat <hash>    Display the contents of an IPFS object\n");
+	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
 	fprintf(out, "  id            Show IPFS node identity\n");
 	fprintf(out, "  object get    Get a dag object\n");
@@ -108,6 +110,7 @@ void strip_quotes(int argc, char** argv) {
 #define HELP 12
 #define NOSTR 13
 #define VERSION 14
+#define DAG 15
 
 /**
  * Find out if this command line argument is part of a switch
@@ -208,6 +211,9 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("nostr", argv[index]) == 0) {
 		return NOSTR;
 	}
+	if (strcmp("dag", argv[index]) == 0) {
+		return DAG;
+	}
 	if (strcmp("version", argv[index]) == 0) {
 		return VERSION;
 	}
@@ -305,6 +311,9 @@ int main(int argc, char** argv) {
 				break;
 			case (NOSTR):
 				retVal = ipfs_nostr(argc, argv);
+				break;
+			case (DAG):
+				retVal = ipfs_dag(argc, argv);
 				break;
 			case (VERSION):
 				printf("c-ipfs version %s\n", C_IPFS_VERSION);

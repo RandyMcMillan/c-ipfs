@@ -18,6 +18,7 @@
 #include "merkledag/test_merkledag.h"
 #include "node/test_node.h"
 #include "node/test_importer.h"
+#include "car/test_car.h"
 #include "node/test_resolver.h"
 #include "repo/test_repo_bootstrap_peers.h"
 #include "repo/test_repo_config.h"
@@ -200,6 +201,8 @@ int build_test_collection() {
 	add_test("test_get_init_command", test_get_init_command, 1);
 	add_test("test_import_small_file", test_import_small_file, 1);
 	add_test("test_import_large_file", test_import_large_file, 0); // pre-existing hash mismatch
+	add_test("test_car_roundtrip", test_car_roundtrip, 1);
+	add_test("test_car_import_rejects_bad_input", test_car_import_rejects_bad_input, 1);
 	add_test("test_import_trickle_file", test_import_trickle_file, 1);
 	add_test("test_repo_fsrepo_open_config", test_repo_fsrepo_open_config, 1);
 	add_test("test_flatfs_get_directory", test_flatfs_get_directory, 1);

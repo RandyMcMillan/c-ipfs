@@ -459,15 +459,18 @@ int test_merkledag_link_ordering() {
 	struct NodeLink* second = first != NULL ? first->next : NULL;
 	struct NodeLink* third = second != NULL ? second->next : NULL;
 
+	/* dag-pb link order is semantic (file chunk order): the encoder must
+	 * preserve insertion order (z, a, m), never sort — sorting scrambles
+	 * multi-chunk files and diverges from every other implementation. */
 	int ret = 1;
-	if (first == NULL || strcmp(first->name, "a") != 0) {
-		printf("link ordering: expected first='a', got '%s'\n", first ? first->name : "null");
+	if (first == NULL || strcmp(first->name, "z") != 0) {
+		printf("link ordering: expected first='z', got '%s'\n", first ? first->name : "null");
 		ret = 0;
-	} else if (second == NULL || strcmp(second->name, "m") != 0) {
-		printf("link ordering: expected second='m', got '%s'\n", second ? second->name : "null");
+	} else if (second == NULL || strcmp(second->name, "a") != 0) {
+		printf("link ordering: expected second='a', got '%s'\n", second ? second->name : "null");
 		ret = 0;
-	} else if (third == NULL || strcmp(third->name, "z") != 0) {
-		printf("link ordering: expected third='z', got '%s'\n", third ? third->name : "null");
+	} else if (third == NULL || strcmp(third->name, "m") != 0) {
+		printf("link ordering: expected third='m', got '%s'\n", third ? third->name : "null");
 		ret = 0;
 	}
 
