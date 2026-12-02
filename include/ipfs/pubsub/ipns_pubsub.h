@@ -6,6 +6,10 @@
 
 #define IPNS_PUB_SUB_TOPIC "/ipfs/namesys/1.0.0"
 #define IPNS_TOPIC_PREFIX  "/ipns/"
+
+/* kubo ipns pubsub topic: "/ipns/" + base32(lower, nopad) of the name's
+ * multihash bytes; name may be /ipns/<b58> or a bare base58 peer id */
+int ipfs_pubsub_ipns_topic_from_name(const char *name, char *out, size_t cap);
 #define IPNS_PUBSUB_VALUE_MAX     512
 #define IPNS_PUBSUB_SIG_MAX       256
 #define IPNS_PUBSUB_PUBKEY_MAX    256

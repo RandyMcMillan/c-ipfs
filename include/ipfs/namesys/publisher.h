@@ -19,3 +19,11 @@ int ipns_validate_ipns_record (char *k, char *val);
  * @returns true(1) on success, false(0) otherwise
 */
 int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path);
+
+/**
+ * Build a signed IPNS v2 record for path and store it locally (sequence
+ * numbers advance across both the DHT and pubsub publish paths).
+ * Caller owns *out_pb.
+ */
+int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
+                                     unsigned char** out_pb, size_t* out_pb_size);

@@ -194,9 +194,17 @@ int ipfs_namesys_copy_bytes(uint8_t* from, size_t from_size, uint8_t** to, size_
  * @param path the path (could be "/ipns" or "/ipfs")
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
+/* Build a signed IPNS v2 record for path, protobuf-encode it, and store it
+ * locally (so sequence numbers advance across both the DHT and pubsub
+ * publish paths). Returns the encoded record via out params. */
+int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
+                                     unsigned char** out_pb, size_t* out_pb_size) {
 	int retVal = 0;
 	struct ipns_entry* entry = NULL;
+	if (out_pb != NULL)
+		*out_pb = NULL;
+	if (out_pb_size != NULL)
+		*out_pb_size = 0;
 	unsigned char* pb_buffer = NULL;
 	size_t pb_buffer_size = 0;
 	char* sig_data = NULL;
@@ -365,50 +373,15 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 		goto exit;
 	}
 	libp2p_datastore_record_free(record);
-
-	// for now, even if what is below fails because of not being connected, return TRUE
-	retVal = 1;
-
-	// propagate to network
-	// build the KademliaMessage
-	struct KademliaMessage* msg = libp2p_message_new();
-	if (msg == NULL) {
-		libp2p_message_free(msg);
-		goto exit;
-	}
-	msg->message_type = MESSAGE_TYPE_PUT_VALUE;
-	msg->provider_peer_head = libp2p_utils_linked_list_new();
-	msg->provider_peer_head->item = libp2p_peer_copy(local_node->identity->peer);
-	// msg->Libp2pRecord
-	msg->record = libp2p_record_new();
-	if (msg->record == NULL) {
-		libp2p_message_free(msg);
-		ipfs_cid_free(local_peer);
-		goto exit;
-	}
-	// KademliaMessage->Libp2pRecord->author
-	if (!ipfs_namesys_copy_bytes(local_peer->hash, local_peer->hash_length, (unsigned char**)&msg->record->author, &msg->record->author_size)) {
-		libp2p_message_free(msg);
-		ipfs_cid_free(local_peer);
-		goto exit;
-	}
-	// KademliaMessage->Libp2pRecord->key
-	if (!ipfs_namesys_copy_bytes(local_peer->hash, local_peer->hash_length, (unsigned char**)&msg->record->key, &msg->record->key_size)) {
-		libp2p_message_free(msg);
-		ipfs_cid_free(local_peer);
-		goto exit;
-	}
-	// KademliaMessage->Libp2pRecord->value (protobuf-encoded IPNS entry)
-	if (!ipfs_namesys_copy_bytes(pb_buffer, pb_buffer_size, &msg->record->value, &msg->record->value_size)) {
-		libp2p_message_free(msg);
-		ipfs_cid_free(local_peer);
-		goto exit;
-	}
-
-	libp2p_routing_dht_send_message_nearest_x(local_node->dialer, local_node->peerstore, local_node->repo->config->datastore, msg, 10);
-
-	libp2p_message_free(msg);
 	ipfs_cid_free(local_peer);
+	local_peer = NULL;
+
+	if (out_pb != NULL && out_pb_size != NULL) {
+		*out_pb = pb_buffer;
+		*out_pb_size = pb_buffer_size;
+		pb_buffer = NULL; /* ownership moves to the caller */
+	}
+	retVal = 1;
 
 exit:
 	if (entry) {
@@ -429,3 +402,62 @@ exit:
 	}
 	return retVal;
 }
+int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
+	int retVal = 0;
+	unsigned char* pb_buffer = NULL;
+	size_t pb_buffer_size = 0;
+	struct Cid* local_peer = NULL;
+	struct KademliaMessage* msg = NULL;
+
+	if (!ipfs_namesys_build_signed_record(local_node, path, &pb_buffer, &pb_buffer_size))
+		goto exit;
+
+	// for now, even if what is below fails because of not being connected, return TRUE
+	retVal = 1;
+
+	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)local_node->identity->peer->id, local_node->identity->peer->id_size, &local_peer))
+		goto exit;
+
+	// propagate to network
+	// build the KademliaMessage
+	msg = libp2p_message_new();
+	if (msg == NULL) {
+		goto exit;
+	}
+	msg->message_type = MESSAGE_TYPE_PUT_VALUE;
+	msg->provider_peer_head = libp2p_utils_linked_list_new();
+	msg->provider_peer_head->item = libp2p_peer_copy(local_node->identity->peer);
+	// msg->Libp2pRecord
+	msg->record = libp2p_record_new();
+	if (msg->record == NULL) {
+		goto exit;
+	}
+	// KademliaMessage->Libp2pRecord->author
+	if (!ipfs_namesys_copy_bytes(local_peer->hash, local_peer->hash_length, (unsigned char**)&msg->record->author, &msg->record->author_size)) {
+		goto exit;
+	}
+	// KademliaMessage->Libp2pRecord->key
+	if (!ipfs_namesys_copy_bytes(local_peer->hash, local_peer->hash_length, (unsigned char**)&msg->record->key, &msg->record->key_size)) {
+		goto exit;
+	}
+	// KademliaMessage->Libp2pRecord->value (protobuf-encoded IPNS entry)
+	if (!ipfs_namesys_copy_bytes(pb_buffer, pb_buffer_size, &msg->record->value, &msg->record->value_size)) {
+		goto exit;
+	}
+
+	libp2p_routing_dht_send_message_nearest_x(local_node->dialer, local_node->peerstore, local_node->repo->config->datastore, msg, 10);
+
+	libp2p_message_free(msg);
+	msg = NULL;
+
+
+exit:
+	if (msg != NULL)
+		libp2p_message_free(msg);
+	if (local_peer != NULL)
+		ipfs_cid_free(local_peer);
+	if (pb_buffer != NULL)
+		free(pb_buffer);
+	return retVal;
+}
+

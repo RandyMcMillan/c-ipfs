@@ -55,6 +55,12 @@ int gossipsub_encode_message(const uint8_t *from, size_t from_len, const uint8_t
 int gossipsub_encode_rpc_publish(const uint8_t *msg, size_t msg_len, uint8_t *out, size_t cap);
 int gossipsub_verify_message_bytes(const uint8_t *m, size_t mlen);
 int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len, const uint8_t **msg, size_t *msg_len);
+int gossipsub_parse_ihave(const uint8_t *buf, size_t len, const uint8_t **topic, size_t *topic_len,
+                          const uint8_t **ids, size_t *id_lens, size_t max_ids, size_t *id_count);
+int gossipsub_encode_rpc_iwant(const uint8_t **ids, const size_t *id_lens, size_t id_count,
+                               uint8_t *out, size_t cap);
+typedef struct { char topic_id[128]; } gossip_graft_t;
+int gossipsub_encode_graft(const gossip_graft_t *graft, uint8_t *out_buf, size_t max_len);
 int gossipsub_encode_rpc_subscribe(const char *topic, uint8_t *out, size_t cap);
 int gossipsub_parse_rpc(const uint8_t *buf, size_t len, const uint8_t **topic, size_t *topic_len,
                         const uint8_t **data, size_t *data_len, const uint8_t **from, size_t *from_len);
@@ -111,6 +117,92 @@ int ipfs_pubsub_shutdown_handler(void *context) {
     return 1;
 }
 
+
+/* ---- mini-hub: topic subscription registry for inbound meshsub streams --
+ * Lets a c-ipfs daemon relay publishes between its direct gossipsub
+ * clients (subscribe on the daemon, publish to the daemon, the daemon
+ * forwards verified publishes to every other subscriber of the topic).
+ * Full mesh management (heartbeat/scoring) is #17b; this is the
+ * forwarding core. */
+struct pubsub_hub_entry {
+    struct Stream *stream;
+    char topic[128];
+    struct pubsub_hub_entry *next;
+};
+static struct pubsub_hub_entry *pubsub_hub = NULL;
+static pthread_mutex_t pubsub_hub_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, size_t topic_len) {
+    if (topic == NULL || topic_len == 0 || topic_len >= 128)
+        return;
+    pthread_mutex_lock(&pubsub_hub_lock);
+    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        if (e->stream == stream && strlen(e->topic) == topic_len &&
+            memcmp(e->topic, topic, topic_len) == 0) {
+            pthread_mutex_unlock(&pubsub_hub_lock);
+            return; /* already registered */
+        }
+    }
+    struct pubsub_hub_entry *e = (struct pubsub_hub_entry *)calloc(1, sizeof(*e));
+    if (e != NULL) {
+        e->stream = stream;
+        memcpy(e->topic, topic, topic_len);
+        e->next = pubsub_hub;
+        pubsub_hub = e;
+        libp2p_v2_logger_info("pubsub", "hub: subscriber registered for %s\n", e->topic);
+    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+}
+
+static void pubsub_hub_drop_stream(struct Stream *stream) {
+    pthread_mutex_lock(&pubsub_hub_lock);
+    struct pubsub_hub_entry **pp = &pubsub_hub;
+    while (*pp != NULL) {
+        if ((*pp)->stream == stream) {
+            struct pubsub_hub_entry *dead = *pp;
+            *pp = dead->next;
+            free(dead);
+        } else {
+            pp = &(*pp)->next;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+}
+
+/* forward a verified publish RPC verbatim to every other subscriber of the
+ * topic; entries whose write fails are dropped */
+static void pubsub_hub_forward(struct Stream *from, const uint8_t *rpc, size_t rpc_len,
+                               const uint8_t *topic, size_t topic_len) {
+    if (topic == NULL || topic_len == 0)
+        return;
+    pthread_mutex_lock(&pubsub_hub_lock);
+    struct pubsub_hub_entry **pp = &pubsub_hub;
+    while (*pp != NULL) {
+        struct pubsub_hub_entry *e = *pp;
+        if (e->stream != from && strlen(e->topic) == topic_len &&
+            memcmp(e->topic, topic, topic_len) == 0) {
+            int ok = 0;
+            /* dispatch_write adds the msgio length prefix itself — hand it
+             * the bare RPC bytes (pre-framing double-wraps the frame) */
+            struct StreamMessage fm;
+            fm.data = (uint8_t *)rpc;
+            fm.data_size = rpc_len;
+            ok = e->stream->write(e->stream->stream_context, &fm);
+            if (ok) {
+                libp2p_v2_logger_info("pubsub", "hub: forwarded %zu bytes on %s\n", rpc_len, e->topic);
+                pp = &e->next;
+            } else {
+                struct pubsub_hub_entry *dead = *pp;
+                *pp = dead->next;
+                free(dead);
+            }
+        } else {
+            pp = &e->next;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+}
+
 int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *stream, void *protocol_context) {
     (void)protocol_context;
     if (stream == NULL)
@@ -143,10 +235,16 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 } else {
                     libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
                                           (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
+                    pubsub_hub_forward(stream, cur->data, cur->data_size, topic, tl);
                 }
             }
-            else if (kind == 2)
+            else if (kind == 2) {
+                const uint8_t *stopic = NULL;
+                size_t stopic_len = 0;
+                gossipsub_parse_rpc(cur->data, cur->data_size, &stopic, &stopic_len, NULL, NULL, NULL, NULL);
+                pubsub_hub_subscribe(stream, stopic, stopic_len);
                 libp2p_v2_logger_info("pubsub", "subscription update from %s\n", peer);
+            }
         }
         first = 0;
         if (owned != NULL) {
@@ -160,6 +258,7 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
     }
     if (owned != NULL)
         libp2p_stream_message_free(owned);
+    pubsub_hub_drop_stream(stream);
     return 1;
 }
 
@@ -233,7 +332,8 @@ static int pubsub_parse_target(const char *multiaddr, char *ip, size_t ip_cap, u
     return 1;
 }
 
-int ipfs_pubsub_pub(struct IpfsNode *node, const char *multiaddr, const char *topic, const char *message) {
+int ipfs_pubsub_pub_data(struct IpfsNode *node, const char *multiaddr, const char *topic,
+                         const uint8_t *message, size_t message_len) {
     char ip[64];
     uint16_t port;
     if (!pubsub_parse_target(multiaddr, ip, sizeof(ip), &port)) {
@@ -265,7 +365,7 @@ int ipfs_pubsub_pub(struct IpfsNode *node, const char *multiaddr, const char *to
 
     /* SignableMessage -> RSA signature (kubo enforces strict signing) */
     static uint8_t signable[8192];
-    int sl = gossipsub_encode_signable(from, from_len, (const uint8_t *)message, strlen(message),
+    int sl = gossipsub_encode_signable(from, from_len, message, message_len,
                                        seqno, topic, signable, sizeof(signable));
     unsigned char *sig = NULL;
     size_t sig_len = 0;
@@ -304,7 +404,7 @@ int ipfs_pubsub_pub(struct IpfsNode *node, const char *multiaddr, const char *to
     }
 
     static uint8_t msgbuf[16384], rpcbuf[20480];
-    int ml = gossipsub_encode_message(from, from_len, (const uint8_t *)message, strlen(message),
+    int ml = gossipsub_encode_message(from, from_len, message, message_len,
                                       seqno, topic, sig, sig_len, key_pb, key_len, msgbuf, sizeof(msgbuf));
     int rl = ml > 0 ? gossipsub_encode_rpc_publish(msgbuf, (size_t)ml, rpcbuf, sizeof(rpcbuf)) : -1;
 
@@ -314,7 +414,7 @@ int ipfs_pubsub_pub(struct IpfsNode *node, const char *multiaddr, const char *to
     int ok = subl > 0 && pubsub_write_frame(s, subbuf, (size_t)subl) &&
              rl > 0 && pubsub_write_frame(s, rpcbuf, (size_t)rl);
     if (ok) {
-        libp2p_v2_logger_info("pubsub", "published %zu bytes on %s\n", strlen(message), topic);
+        libp2p_v2_logger_info("pubsub", "published %zu bytes on %s\n", message_len, topic);
         sleep(1); /* let the frames flush before the session tears down */
     } else {
         libp2p_v2_logger_error("pubsub", "publish write failed\n");
@@ -417,7 +517,17 @@ static void *ipfs_pubsub_resend_thread(void *arg) {
     return NULL;
 }
 
-int ipfs_pubsub_sub(struct IpfsNode *node, const char *multiaddr, const char *topic, int seconds) {
+int ipfs_pubsub_pub(struct IpfsNode *node, const char *multiaddr, const char *topic, const char *message) {
+    if (message == NULL)
+        return 0;
+    return ipfs_pubsub_pub_data(node, multiaddr, topic, (const uint8_t *)message, strlen(message));
+}
+
+/* verified-payload callback: return nonzero to stop listening */
+typedef int (*ipfs_pubsub_payload_cb)(const uint8_t *data, size_t data_len, void *ctx);
+
+static int ipfs_pubsub_sub_ex(struct IpfsNode *node, const char *multiaddr, const char *topic, int seconds,
+                              ipfs_pubsub_payload_cb cb, void *ctx) {
     char ip[64];
     uint16_t port;
     if (!pubsub_parse_target(multiaddr, ip, sizeof(ip), &port)) {
@@ -438,6 +548,18 @@ int ipfs_pubsub_sub(struct IpfsNode *node, const char *multiaddr, const char *to
     }
     libp2p_v2_logger_info("pubsub", "subscribed to %s via %s (listening %ds)\n", topic, multiaddr, seconds);
 
+    /* ask into the mesh: relays forward remote publishes to mesh members
+     * only; a bare subscription earns IHAVE gossip at best */
+    if (strlen(topic) < 128) {
+        gossip_graft_t graft;
+        memset(&graft, 0, sizeof(graft));
+        strcpy(graft.topic_id, topic);
+        uint8_t graftbuf[256];
+        int gl = gossipsub_encode_graft(&graft, graftbuf, sizeof(graftbuf));
+        if (gl > 0)
+            pubsub_write_frame(s, graftbuf, (size_t)gl);
+    }
+
     /* Re-announce periodically, mirroring go-pubsub's resend-on-reconnect:
      * when successive clients reuse one peer identity, the peer's OLD
      * connection teardown can wipe the fresh subscription on the remote
@@ -457,29 +579,71 @@ int ipfs_pubsub_sub(struct IpfsNode *node, const char *multiaddr, const char *to
     /* Also read RPCs that arrive on our own stream, until the deadline. */
     time_t deadline = time(NULL) + seconds;
     static uint8_t frame[65536];
-    while (time(NULL) < deadline) {
+    int stop = 0;
+    while (!stop && time(NULL) < deadline) {
         size_t fl = 0;
         if (pubsub_read_frame(s, frame, sizeof(frame), &fl)) {
             const uint8_t *t = NULL, *d = NULL, *f = NULL;
             size_t tl = 0, dl = 0, fx = 0;
             if (gossipsub_parse_rpc(frame, fl, &t, &tl, &d, &dl, &f, &fx) == 1) {
-                /* strict signature policy: print verified publishes only */
+                /* strict signature policy: deliver verified publishes only */
                 const uint8_t *mbytes = NULL;
                 size_t mlen = 0;
                 if (gossipsub_parse_rpc_first_message(frame, fl, &mbytes, &mlen) &&
                     gossipsub_verify_message_bytes(mbytes, mlen)) {
-                    printf("%.*s\n", (int)dl, d);
-                    fflush(stdout);
+                    if (cb != NULL && cb(d, dl, ctx))
+                        stop = 1;
                 } else {
                     libp2p_v2_logger_info("pubsub", "sub: dropped message with invalid signature\n");
+                }
+            } else {
+                /* leaf-node gossip pull (#17b-lite): a mesh relay only sends
+                 * full messages to mesh members; everyone else gets IHAVE
+                 * digests and must ask. Answer IHAVE for our topic with
+                 * IWANT on the same stream. */
+                const uint8_t *ih_topic = NULL;
+                size_t ih_topic_len = 0;
+                const uint8_t *ids[32];
+                size_t id_lens[32];
+                size_t id_count = 0;
+                if (gossipsub_parse_ihave(frame, fl, &ih_topic, &ih_topic_len,
+                                          ids, id_lens, 32, &id_count) &&
+                    ih_topic != NULL && ih_topic_len == strlen(topic) &&
+                    memcmp(ih_topic, topic, ih_topic_len) == 0) {
+                    uint8_t want[2048];
+                    int wl = gossipsub_encode_rpc_iwant(ids, id_lens, id_count, want, sizeof(want));
+                    if (wl > 0) {
+                        pubsub_write_frame(s, want, (size_t)wl);
+                        libp2p_v2_logger_info("pubsub", "sub: IWANT %zu message(s) on %s\n",
+                                              id_count, topic);
+                    }
                 }
             }
         } else {
             break;
         }
     }
+    return stop;
+}
+
+static int ipfs_pubsub_print_cb(const uint8_t *data, size_t data_len, void *ctx) {
+    (void)ctx;
+    printf("%.*s\n", (int)data_len, data);
+    fflush(stdout);
+    return 0;
+}
+
+int ipfs_pubsub_sub(struct IpfsNode *node, const char *multiaddr, const char *topic, int seconds) {
+    ipfs_pubsub_sub_ex(node, multiaddr, topic, seconds, ipfs_pubsub_print_cb, NULL);
     /* Hard exit: session teardown races the reader threads at process exit. */
     fflush(stdout);
     fflush(stderr);
     _exit(0);
+}
+
+/* First-verified-record resolve support: like ipfs_pubsub_sub but returns
+ * when cb says stop (or the deadline passes) instead of exiting. */
+int ipfs_pubsub_listen(struct IpfsNode *node, const char *multiaddr, const char *topic, int seconds,
+                       int (*cb)(const uint8_t *data, size_t data_len, void *ctx), void *ctx) {
+    return ipfs_pubsub_sub_ex(node, multiaddr, topic, seconds, cb, ctx);
 }

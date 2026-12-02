@@ -319,6 +319,33 @@ int gossipsub_parse_rpc(const uint8_t *buf, size_t len,
         off += n;
         if (field == 1) {
             saw_sub = 1;
+            /* SubOpts { subscribe=1 bool, topicid=2 string } — surface the
+             * first subscribed topic so handlers can track memberships */
+            if (topic != NULL && *topic == NULL) {
+                size_t soff = off, send2 = off + (size_t)flen;
+                while (soff < send2) {
+                    uint64_t sk;
+                    size_t sn = decode_varint(buf + soff, send2 - soff, &sk);
+                    if (!sn) break;
+                    soff += sn;
+                    uint32_t sf = (uint32_t)(sk >> 3);
+                    uint8_t swt = (uint8_t)(sk & 0x07);
+                    if (swt == WIRE_TYPE_LENGTH_DELIMITED) {
+                        uint64_t sflen;
+                        sn = decode_varint(buf + soff, send2 - soff, &sflen);
+                        if (!sn || soff + sn + sflen > send2) break;
+                        soff += sn;
+                        if (sf == 2 && *topic == NULL) {
+                            *topic = buf + soff;
+                            if (topic_len != NULL) *topic_len = (size_t)sflen;
+                        }
+                        soff += sflen;
+                    } else {
+                        uint64_t dummy;
+                        soff += decode_varint(buf + soff, send2 - soff, &dummy);
+                    }
+                }
+            }
             off += flen;
             continue;
         }
@@ -538,4 +565,122 @@ int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len,
         off += flen;
     }
     return 0;
+}
+
+/* ---- IHAVE/IWANT (gossip pull, #17b-lite) ------------------------------
+ * RPC.control = field 3; ControlMessage{ graft=3, prune=4, ihave=5, iwant=6 }
+ * ControlIHave{ topicID=1, messageIDs=2 repeated }
+ * ControlIWant{ messageIDs=1 repeated }                                  */
+
+/* extract the first IHAVE's topic and message ids (pointers into buf) */
+int gossipsub_parse_ihave(const uint8_t *buf, size_t len,
+                          const uint8_t **topic, size_t *topic_len,
+                          const uint8_t **ids, size_t *id_lens, size_t max_ids,
+                          size_t *id_count) {
+    size_t off = 0;
+    *id_count = 0;
+    while (off < len) {
+        uint64_t key;
+        size_t n = decode_varint(buf + off, len - off, &key);
+        if (!n) break;
+        off += n;
+        uint32_t field = (uint32_t)(key >> 3);
+        uint8_t wt = (uint8_t)(key & 0x07);
+        if (wt != WIRE_TYPE_LENGTH_DELIMITED) {
+            uint64_t dummy;
+            off += decode_varint(buf + off, len - off, &dummy);
+            continue;
+        }
+        uint64_t flen;
+        n = decode_varint(buf + off, len - off, &flen);
+        if (!n || off + n + flen > len) break;
+        off += n;
+        if (field != 3) { /* not control */
+            off += flen;
+            continue;
+        }
+        /* ControlMessage */
+        size_t coff = off, cend = off + (size_t)flen;
+        while (coff < cend) {
+            uint64_t ck;
+            n = decode_varint(buf + coff, cend - coff, &ck);
+            if (!n) return 0;
+            coff += n;
+            uint32_t cf = (uint32_t)(ck >> 3);
+            uint8_t cwt = (uint8_t)(ck & 0x07);
+            if (cwt != WIRE_TYPE_LENGTH_DELIMITED) {
+                uint64_t dummy;
+                coff += decode_varint(buf + coff, cend - coff, &dummy);
+                continue;
+            }
+            uint64_t cflen;
+            n = decode_varint(buf + coff, cend - coff, &cflen);
+            if (!n || coff + n + cflen > cend) return 0;
+            coff += n;
+            if (cf != 5) { /* not ihave */
+                coff += cflen;
+                continue;
+            }
+            /* ControlIHave */
+            size_t ioff = coff, iend = coff + (size_t)cflen;
+            while (ioff < iend) {
+                uint64_t ik;
+                n = decode_varint(buf + ioff, iend - ioff, &ik);
+                if (!n) return 0;
+                ioff += n;
+                uint32_t inf = (uint32_t)(ik >> 3);
+                uint8_t iwt = (uint8_t)(ik & 0x07);
+                if (iwt != WIRE_TYPE_LENGTH_DELIMITED) {
+                    uint64_t dummy;
+                    ioff += decode_varint(buf + ioff, iend - ioff, &dummy);
+                    continue;
+                }
+                uint64_t iflen;
+                n = decode_varint(buf + ioff, iend - ioff, &iflen);
+                if (!n || ioff + n + iflen > iend) return 0;
+                ioff += n;
+                if (inf == 1 && topic != NULL) {
+                    *topic = buf + ioff;
+                    *topic_len = (size_t)iflen;
+                } else if (inf == 2 && *id_count < max_ids) {
+                    ids[*id_count] = buf + ioff;
+                    id_lens[*id_count] = (size_t)iflen;
+                    (*id_count)++;
+                }
+                ioff += iflen;
+            }
+            return *id_count > 0 ? 1 : 0;
+        }
+        off += flen;
+    }
+    return 0;
+}
+
+/* RPC{ control = ControlMessage{ ihave... iwant = field 6 } } */
+int gossipsub_encode_rpc_iwant(const uint8_t **ids, const size_t *id_lens, size_t id_count,
+                               uint8_t *out, size_t cap) {
+    uint8_t inner[2048];
+    size_t off = 0;
+    for (size_t i = 0; i < id_count; i++) {
+        if (off + id_lens[i] + 12 > sizeof(inner)) return -1;
+        off += encode_tag(1, WIRE_TYPE_LENGTH_DELIMITED, inner + off);
+        off += encode_varint(id_lens[i], inner + off);
+        memcpy(inner + off, ids[i], id_lens[i]);
+        off += id_lens[i];
+    }
+    /* ControlMessage.iwant = field 6 */
+    uint8_t ctl[2200];
+    size_t c = 0;
+    c += encode_tag(6, WIRE_TYPE_LENGTH_DELIMITED, ctl + c);
+    c += encode_varint(off, ctl + c);
+    memcpy(ctl + c, inner, off);
+    c += off;
+    /* RPC.control = field 3 */
+    size_t w = 0;
+    if (cap < c + 12) return -1;
+    w += encode_tag(3, WIRE_TYPE_LENGTH_DELIMITED, out + w);
+    w += encode_varint(c, out + w);
+    memcpy(out + w, ctl, c);
+    w += c;
+    return (int)w;
 }

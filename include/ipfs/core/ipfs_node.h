@@ -64,7 +64,14 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node);
 struct Libp2pProtocolHandler* ipfs_ping_build_protocol_handler(void);
 struct Libp2pProtocolHandler* ipfs_pubsub_build_protocol_handler(void);
 int ipfs_pubsub_pub(struct IpfsNode* node, const char* multiaddr, const char* topic, const char* message);
+/* binary-safe publish (IPNS records etc. contain NULs) */
+int ipfs_pubsub_pub_data(struct IpfsNode* node, const char* multiaddr, const char* topic,
+                         const uint8_t* message, size_t message_len);
 int ipfs_pubsub_sub(struct IpfsNode* node, const char* multiaddr, const char* topic, int seconds);
+/* subscribe and deliver verified payloads to cb until cb returns nonzero or
+ * the deadline passes (no process exit — unlike the CLI sub) */
+int ipfs_pubsub_listen(struct IpfsNode* node, const char* multiaddr, const char* topic, int seconds,
+                       int (*cb)(const uint8_t* data, size_t data_len, void* ctx), void* ctx);
 
 /** Build the /ipfs/id/push/1.0.0 receiver handler. */
 struct Libp2pProtocolHandler* ipfs_identify_push_build_protocol_handler(void);

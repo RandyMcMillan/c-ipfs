@@ -115,3 +115,51 @@ int ipfs_pubsub_ipns_on_message(const struct IpnsPubsubMessage *msg) {
 
     return 1;
 }
+
+#include "libp2p/crypto/encoding/base58.h"
+#include "libp2p/crypto/encoding/base32.h"
+
+/* kubo's ipns pubsub topic: "/ipns/" + base32(lower, no padding) of the
+ * name's multihash bytes (spec: ipns/pubsub). name may be a /ipns/<b58>
+ * path, a bare base58 peer id, or raw... we accept the first two. */
+int ipfs_pubsub_ipns_topic_from_name(const char *name, char *out, size_t cap) {
+    if (name == NULL || out == NULL)
+        return 0;
+    const char *b58 = name;
+    if (strncmp(name, "/ipns/", 6) == 0)
+        b58 = name + 6;
+    else if (strncmp(name, "ipns/", 5) == 0)
+        b58 = name + 5;
+    size_t id_len = strlen(b58);
+    if (id_len == 0 || id_len > 128)
+        return 0;
+    size_t raw_cap = libp2p_crypto_encoding_base58_decode_size(id_len);
+    unsigned char raw[96];
+    if (raw_cap == 0 || raw_cap > sizeof(raw))
+        return 0;
+    unsigned char *p = raw;
+    size_t raw_len = raw_cap;
+    if (!libp2p_crypto_encoding_base58_decode((unsigned char*)b58, id_len, &p, &raw_len))
+        return 0;
+    size_t b32_cap = libp2p_crypto_encoding_base32_encode_size(raw_len);
+    unsigned char b32[256];
+    if (b32_cap == 0 || b32_cap > sizeof(b32))
+        return 0;
+    size_t b32_len = b32_cap;
+    if (!libp2p_crypto_encoding_base32_encode(raw, raw_len, b32, &b32_len))
+        return 0;
+    /* kubo: lowercase, strip '=' padding */
+    size_t o = 0;
+    if (cap < 7)
+        return 0;
+    memcpy(out, "/ipns/", 6);
+    o = 6;
+    for (size_t i = 0; i < b32_len && b32[i] != '='; i++) {
+        if (o + 1 >= cap)
+            return 0;
+        unsigned char c = b32[i];
+        out[o++] = (char)((c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c);
+    }
+    out[o] = '\0';
+    return 1;
+}
