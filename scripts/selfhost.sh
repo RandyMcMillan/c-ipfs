@@ -4,17 +4,23 @@
 
 set -e
 
-IPFS_PATH="${1:-${IPFS_PATH:-$HOME/.ipfs}}"
+# NOTE: the default is deliberately NOT ~/.ipfs — that path usually belongs
+# to a kubo/IPFS Desktop install (leveldb/flatfs), which c-ipfs cannot open.
+IPFS_PATH="${1:-${IPFS_PATH:-$HOME/.c-ipfs}}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "=== c-ipfs Self-Host ==="
 echo "IPFS_PATH: $IPFS_PATH"
 echo "Repo root: $REPO_ROOT"
 
-# Init if needed
+# Init if needed; refuse repos c-ipfs cannot open (kubo leveldb/flatfs)
 if [ ! -d "$IPFS_PATH" ]; then
     echo "Initializing IPFS repo..."
     IPFS_PATH="$IPFS_PATH" "$REPO_ROOT/main/ipfs" init
+elif python3 -c "import json,sys; c=json.load(open('$IPFS_PATH/config')); sys.exit(0 if c.get('Datastore',{}).get('type')=='mount' else 1)" 2>/dev/null; then
+    echo "Error: $IPFS_PATH is a kubo repo (mount datastore) — c-ipfs cannot use it." >&2
+    echo "       Pass a c-ipfs repo path as the first argument." >&2
+    exit 1
 fi
 
 # Build a clean tarball of tracked source files (no build artifacts)
@@ -32,12 +38,17 @@ echo "Archive size:    $SIZE bytes"
 
 # Add the archive to IPFS
 echo "Adding archive to IPFS..."
-ADD_OUTPUT=$(IPFS_PATH="$IPFS_PATH" "$REPO_ROOT/main/ipfs" add "$ARCHIVE" 2>&1)
-CID=$(echo "$ADD_OUTPUT" | tail -1 | awk '{print $2}')
+ADD_OUTPUT=$(IPFS_PATH="$IPFS_PATH" "$REPO_ROOT/main/ipfs" add "$ARCHIVE" 2>&1) || {
+    echo "Error: failed to add archive to IPFS:" >&2
+    echo "$ADD_OUTPUT" >&2
+    exit 1
+}
+# c-ipfs prints the root first; chunk lines follow
+CID=$(echo "$ADD_OUTPUT" | head -1 | awk '{print $2}')
 
-if [ -z "$CID" ] || [ "$CID" = "Unable" ] || [ "$CID" = "unable" ]; then
-    echo "Error: failed to add archive to IPFS"
-    echo "$ADD_OUTPUT"
+if [ -z "$CID" ]; then
+    echo "Error: no CID in add output:" >&2
+    echo "$ADD_OUTPUT" >&2
     exit 1
 fi
 
