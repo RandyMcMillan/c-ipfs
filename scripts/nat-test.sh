@@ -99,6 +99,12 @@ relay)
     need_built
     command -v node >/dev/null || die "node >= 22 required for the Helia relay"
     [ -d helia/node_modules ] || { echo "== installing helia deps =="; make helia; }
+    # The relay's git endpoint (/git/repo) serves the source repo from a git
+    # bundle; generate it when absent (gitignored, regenerable).
+    if [ ! -f helia/repo.bundle ]; then
+        echo "== creating helia/repo.bundle for the /git/repo endpoint =="
+        git bundle create helia/repo.bundle --all >/dev/null 2>&1 || echo "WARN: bundle creation failed; /git/repo will 503"
+    fi
     free_port $RELAY_PORT relay
     free_port $((RELAY_PORT+1)) relay-ws
     free_port $((RELAY_PORT+2)) relay-http

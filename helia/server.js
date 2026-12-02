@@ -41,6 +41,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { extname, join, normalize, sep } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import corsProxy from '@isomorphic-git/cors-proxy'
 import { createLibp2p } from 'libp2p'
@@ -145,37 +146,54 @@ async function setupGit () {
   console.log('git endpoint ready: ' + GIT_URL_PATH)
 }
 function handleGit (req, res, pathname, query) {
-  const env = {
-    ...process.env,
-    GIT_PROJECT_ROOT: gitRoot,
-    GIT_HTTP_EXPORT_ALL: '1',
-    PATH_INFO: pathname.slice('/git'.length),
-    QUERY_STRING: query,
-    REQUEST_METHOD: req.method,
-    CONTENT_TYPE: req.headers['content-type'] || '',
-    REMOTE_USER: ''
-  }
-  const c = spawn('git', ['http-backend'], { env })
+  // Buffer the request body: git http-backend is a CGI and sizes the POST
+  // body from CONTENT_LENGTH; node decodes chunked transfer, so the header
+  // is absent by the time we see it and the backend mis-reads the stream
+  // ("fatal: protocol error: bad line length character").
   const chunks = []
-  c.stdout.on('data', (d) => chunks.push(d))
-  c.stderr.on('data', (d) => console.log('git http-backend: ' + d.toString().trim()))
-  c.on('error', () => { if (!res.headersSent) { res.writeHead(500); res.end('git unavailable') } })
-  c.on('close', () => {
-    const raw = Buffer.concat(chunks)
-    const idx = raw.indexOf('\r\n\r\n')
-    if (idx === -1) { res.writeHead(500); res.end('bad cgi response'); return }
-    let status = 200
-    for (const line of raw.slice(0, idx).toString().split('\r\n')) {
-      const i = line.indexOf(':')
-      const k = line.slice(0, i).toLowerCase()
-      const v = line.slice(i + 1).trim()
-      if (k === 'status') status = parseInt(v, 10) || 500
-      else res.setHeader(k, v)
+  req.on('data', (d) => chunks.push(d))
+  req.on('end', () => {
+    let body = Buffer.concat(chunks)
+    if ((req.headers['content-encoding'] || '').toLowerCase() === 'gzip') {
+      try {
+        body = gunzipSync(body)
+      } catch {
+        res.writeHead(400); res.end('bad gzip body'); return
+      }
     }
-    res.writeHead(status)
-    res.end(raw.slice(idx + 4))
+    const env = {
+      ...process.env,
+      GIT_PROJECT_ROOT: gitRoot,
+      GIT_HTTP_EXPORT_ALL: '1',
+      PATH_INFO: pathname.slice('/git'.length),
+      QUERY_STRING: query,
+      REQUEST_METHOD: req.method,
+      CONTENT_TYPE: req.headers['content-type'] || '',
+      CONTENT_LENGTH: String(body.length),
+      REMOTE_USER: ''
+    }
+    const c = spawn('git', ['http-backend'], { env })
+    const out = []
+    c.stdout.on('data', (d) => out.push(d))
+    c.stderr.on('data', (d) => console.log('git http-backend: ' + d.toString().trim()))
+    c.on('error', () => { if (!res.headersSent) { res.writeHead(500); res.end('git unavailable') } })
+    c.on('close', () => {
+      const raw = Buffer.concat(out)
+      const idx = raw.indexOf('\r\n\r\n')
+      if (idx === -1) { res.writeHead(500); res.end('bad cgi response'); return }
+      let status = 200
+      for (const line of raw.slice(0, idx).toString().split('\r\n')) {
+        const i = line.indexOf(':')
+        const k = line.slice(0, i).toLowerCase()
+        const v = line.slice(i + 1).trim()
+        if (k === 'status') status = parseInt(v, 10) || 500
+        else res.setHeader(k, v)
+      }
+      res.writeHead(status)
+      res.end(raw.slice(idx + 4))
+    })
+    c.stdin.end(body)
   })
-  req.pipe(c.stdin)
 }
 await setupGit().catch((err) => console.log('git endpoint disabled: ' + err.message))
 
