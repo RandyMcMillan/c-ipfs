@@ -47,6 +47,26 @@ delete the entry.
   harness control. Used by `test/scripts/test_helia_interop.sh` and
   `make helia-serve`.
 
+### 3. Relaxed TLS certificate checks on the wss dial
+
+- **Where:** `c-libp2p/v2/src/net/ws_dial.c`, `libp2p_net_ws_dial_ex` with
+  `use_tls=1` (`LCCSCF_USE_SSL | LCCSCF_ALLOW_SELFSIGNED |
+  LCCSCF_SKIP_SERVER_CERT_HOSTNAME_CHECK`).
+- **What:** the wss transport does not verify the server certificate chain
+  or hostname.
+- **Why:** libp2p's WebSocket transport does not derive peer authentication
+  from TLS — the noise handshake that runs over the stream authenticates the
+  peer's libp2p identity key, so a wrong TLS cert cannot impersonate a peer.
+  TLS here is only the CDN-friendly carrier. go-libp2p verifies by default
+  (with system roots); we carry no CA bundle in the lws client context, and
+  public pinning providers rotate through CDNs with varying chains.
+- **Cost:** a network attacker can terminate the TLS layer and observe or
+  drop (but not forge) traffic — equivalent to the threat model of plain
+  `/ws`, which is also legal libp2p. Traffic content stays noise-encrypted.
+- **Removal criteria:** plumb a system CA bundle into the lws client context
+  (`client_ssl_ca_filepath`) and verify by default, keeping the relaxed
+  flags behind an env/config opt-out for exotic provider setups.
+
 ## Known cross-implementation limitations
 
 ### kubo registers /libp2p/dcutr only with a public address

@@ -27,6 +27,7 @@ extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...
 extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ...);
 /* v2_listen.h drags in QUIC headers not on this module's include path. */
 extern struct YamuxSession* ipfs_v2_listen_session_find(const char *peer_id);
+extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
 #include "varint.h"
 
 static int bitswap_v2_negotiate(struct Libp2pV2Stream* stream) {
@@ -104,6 +105,36 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 		size_t pid_len = peer->id_size < sizeof(pid) - 1 ? peer->id_size : sizeof(pid) - 1;
 		memcpy(pid, peer->id, pid_len);
 		pid[pid_len] = 0;
+
+		/* WebSocket multiaddr (/ws or /wss, ip or dns4 host): dial with the
+		 * ws transport, run the standard v2 pipeline over it, and send on a
+		 * bitswap stream. Public pinning providers advertise
+		 * /dns4/<host>/tcp/443/wss — without this branch their records are
+		 * undialable and the public fetch stalls (#8a/#16). */
+		if (strstr(peer_ma, "/ws") != NULL) {
+			char whost[256] = "";
+			unsigned int wport = 0;
+			int tls = strstr(peer_ma, "/wss") != NULL;
+			if (sscanf(peer_ma, "/ip4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
+			    sscanf(peer_ma, "/dns4/%255[^/]/tcp/%u", whost, &wport) != 2 &&
+			    sscanf(peer_ma, "/dns/%255[^/]/tcp/%u", whost, &wport) != 2 &&
+			    sscanf(peer_ma, "/ip6/%255[^/]/tcp/%u", whost, &wport) != 2)
+				whost[0] = 0;
+			if (whost[0] != 0 && wport > 0) {
+				libp2p_v2_logger_info("bitswap_network", "send: %s branch for peer=%s host=%s port=%u\n",
+				                      tls ? "wss" : "ws", pid, whost, wport);
+				struct Libp2pV2Stream* ws = libp2p_net_ws_dial_ex(whost, (uint16_t)wport, tls);
+				if (ws != NULL) {
+					struct YamuxSession* wsession = NULL;
+					if (ipfs_v2_session_over_stream(ws, pid,
+					                                &context->ipfsNode->identity->private_key,
+					                                context->ipfsNode, &wsession) == 0 && wsession != NULL) {
+						if (bitswap_v2_send_on_session(wsession, message))
+							return 1;
+					}
+				}
+			}
+		}
 
 		/* QUIC multiaddr: the cached-session path only speaks TCP, so dial
 		 * through the QUIC bridge with the bitswap protocol negotiated on a

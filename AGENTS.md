@@ -14,6 +14,8 @@ Dependencies: GCC/Clang, libcurl dev, OpenSSL, autoconf/automake/libtool. On mac
 
 Root `Makefile` builds submodules first, then modules, then creates `build-test-module`. `make prepare` deletes stale foreign-architecture object files, so do not commit `.o`/`.a` files.
 
+The vendored `libwebsockets` submodule must be built with TLS for the wss dial (`/dns4/.../wss` providers): `cmake --fresh -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF -DLWS_OPENSSL_INCLUDE_DIRS=/opt/homebrew/opt/openssl@3/include -DLWS_OPENSSL_LIBRARIES="/opt/homebrew/opt/openssl@3/lib/libssl.dylib;/opt/homebrew/opt/openssl@3/lib/libcrypto.dylib" .` in `libwebsockets/build-c-ipfs`, then `make -j8` there. HTTP3 must stay OFF — it force-selects GNUTLS (see `libwebsockets/CMakeLists.txt`), and our TLS stack is OpenSSL. Without `LWS_WITH_SSL`, wss dials fail with "lws not configured for tls".
+
 The `c-libp2p` submodule is a separate repository. Changes inside it require committing and pushing in `c-libp2p`, then updating the submodule pointer in this repo.
 
 ## Test

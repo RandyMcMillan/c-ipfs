@@ -32,6 +32,7 @@ struct YamuxSession;
 extern struct Libp2pV2Stream* libp2p_yamux_stream_open(struct YamuxSession* session);
 extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream* stream, const char* protocol);
 extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, char* buffer, size_t max_len);
+extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
 extern int libp2p_routing_dht_protobuf_message(struct KademliaMessage* message, unsigned char** buffer, size_t *buffer_size);
 
 /**
@@ -51,19 +52,29 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 		return NULL;
 	/* Walk the address list for a TCP multiaddr: public peers usually list
 	 * QUIC first, and bailing on the head entry alone loses most of the
-	 * public DHT (the cached-session path is TCP-only today). */
+	 * public DHT (the cached-session path is TCP-only today). Fall back to
+	 * a /ws or /wss address (pinning providers) via a fresh ws session. */
 	const char* peer_ma = NULL;
+	const char* ws_ma = NULL;
 	for (struct Libp2pLinkedList* cur = peer->addr_head; cur != NULL; cur = cur->next) {
 		struct MultiAddress* ma = (struct MultiAddress*)cur->item;
 		if (ma == NULL || ma->string == NULL)
 			continue;
-		if (strstr(ma->string, "/quic") != NULL || strstr(ma->string, "/ws") != NULL)
-			continue;
 		if (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0) {
-			peer_ma = ma->string;
-			break;
+			if (strstr(ma->string, "/ws") != NULL) {
+				if (ws_ma == NULL)
+					ws_ma = ma->string;
+			} else if (strstr(ma->string, "/quic") == NULL) {
+				peer_ma = ma->string;
+				break;
+			}
+		} else if (strncmp(ma->string, "/dns4/", 6) == 0 || strncmp(ma->string, "/dns/", 5) == 0) {
+			if (strstr(ma->string, "/ws") != NULL && ws_ma == NULL)
+				ws_ma = ma->string;
 		}
 	}
+	if (peer_ma == NULL)
+		peer_ma = ws_ma;
 	if (peer_ma == NULL)
 		return NULL;
 	/* The dialer wants the base58 peer id; kad responses carry raw multihash
@@ -83,8 +94,27 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	}
 
 	struct YamuxSession* session = NULL;
-	if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
-	                        routing->local_node, &session) != 0 || session == NULL)
+	if (strstr(peer_ma, "/ws") != NULL) {
+		/* WebSocket address (e.g. a pinning provider's /dns4/.../wss):
+		 * fresh ws dial + the standard v2 pipeline over it. */
+		char whost[256] = "";
+		unsigned int wport = 0;
+		int tls = strstr(peer_ma, "/wss") != NULL;
+		if (sscanf(peer_ma, "/ip4/%255[^/]/tcp/%u", whost, &wport) == 2 ||
+		    sscanf(peer_ma, "/dns4/%255[^/]/tcp/%u", whost, &wport) == 2 ||
+		    sscanf(peer_ma, "/dns/%255[^/]/tcp/%u", whost, &wport) == 2) {
+			struct Libp2pV2Stream* ws = libp2p_net_ws_dial_ex(whost, (uint16_t)wport, tls);
+			if (ws != NULL &&
+			    ipfs_v2_session_over_stream(ws, pid,
+			                                &routing->local_node->identity->private_key,
+			                                routing->local_node, &session) != 0)
+				session = NULL;
+		}
+	} else if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
+	                        routing->local_node, &session) != 0) {
+		session = NULL;
+	}
+	if (session == NULL)
 		return NULL;
 	struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
 	if (s == NULL)
