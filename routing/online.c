@@ -965,7 +965,35 @@ int ipfs_routing_online_bootstrap(struct IpfsRouting* routing) {
 				return -1; // this should never happen
 			}
 			if (peer->sessionContext == NULL) {
-				if (!libp2p_peer_connect(routing->local_node->dialer, peer, routing->local_node->peerstore, routing->local_node->repo->config->datastore, 2)) {
+				/* Dial via the v2 stack first: the legacy join_swarm dialer
+				 * fails against public peers (#8a). Bootstrap entries are
+				 * /ip4 literals by now (the dnsaddr resolver materializes
+				 * /dns4 records at config load); anything else falls
+				 * through to the legacy attempt. */
+				int connected = 0;
+				char* boot_ip = NULL;
+				int boot_port = multiaddress_get_ip_port(address);
+				if (boot_port > 0 && multiaddress_get_ip_address(address, &boot_ip) && boot_ip != NULL) {
+					char ma_buf[160];
+					snprintf(ma_buf, sizeof(ma_buf),
+					         strncmp(address->string, "/ip6/", 5) == 0 ? "/ip6/%s/tcp/%d" : "/ip4/%s/tcp/%d",
+					         boot_ip, boot_port);
+					char pidbuf[128];
+					size_t pid_len = peer->id_size < sizeof(pidbuf) - 1 ? peer->id_size : sizeof(pidbuf) - 1;
+					memcpy(pidbuf, peer->id, pid_len);
+					pidbuf[pid_len] = 0;
+					struct YamuxSession* vs = NULL;
+					if (ipfs_v2_dial_cached(ma_buf, pidbuf,
+					                        &routing->local_node->identity->private_key,
+					                        routing->local_node, &vs) == 0 && vs != NULL) {
+						peer->connection_type = CONNECTION_TYPE_CONNECTED;
+						connected = 1;
+						DBG_SCOPE("dht_lookup", "bootstrap: v2 connected to %s (%s)\n", pidbuf, ma_buf);
+					}
+					free(boot_ip);
+				}
+				if (!connected &&
+				    !libp2p_peer_connect(routing->local_node->dialer, peer, routing->local_node->peerstore, routing->local_node->repo->config->datastore, 2)) {
 					libp2p_logger_debug("online", "Attempted to bootstrap and connect to %s but failed. Continuing.\n", libp2p_peer_id_to_string(peer));
 				}
 			}
