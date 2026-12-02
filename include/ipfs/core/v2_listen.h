@@ -69,6 +69,12 @@ int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream* stream, char* protocol, 
 void ipfs_v2_listen_send_identify(struct Libp2pV2Stream* stream, struct IpfsNode* local_node,
                                   const char* observed_addr);
 
+/* Handle an inbound /ipfs/id/push/1.0.0 stream: reads the pushed Identify,
+ * records its observedAddr (our address as the peer sees it) for the DCUtR
+ * CONNECT payload, and closes the stream. Used by the listener accept loop
+ * and the outbound-session (bridge) accept loop. */
+void ipfs_v2_listen_handle_identify_push(struct Libp2pV2Stream* stream);
+
 struct YamuxSession;
 
 /**

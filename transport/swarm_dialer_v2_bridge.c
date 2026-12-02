@@ -731,6 +731,15 @@ static void* v2_cached_accept_thread(void* arg) {
             continue;
         }
 
+        if (strcmp(protocol, "/ipfs/id/push/1.0.0") == 0) {
+            /* Identify push on our OUTBOUND session — this is the path a
+             * relay reports our NAT-observed address on (it dials back over
+             * the connection we made to it). Records observedAddr for the
+             * DCUtR CONNECT payload; takes the stream. */
+            ipfs_v2_listen_handle_identify_push(stream);
+            continue;
+        }
+
         /* Takes ownership of the stream (closes in all paths). The peer
          * identity lets handlers (e.g. bitswap) attribute the message. */
         ipfs_v2_dispatch_stream(stream, protocol, a->node,
