@@ -202,15 +202,23 @@ int gossipsub_encode_signable(const uint8_t *from, size_t from_len,
                               const uint8_t seqno[8],
                               const char *topic,
                               uint8_t *out, size_t cap) {
+    /* go-libp2p-pubsub signs "libp2p-pubsub:" + marshaled(from,data,seqno,
+     * topic) (sign.go SignPrefix + withSignPrefix) — the prefix is part of
+     * the signed bytes, so it leads the buffer here. */
+    static const char sign_prefix[] = "libp2p-pubsub:";
     size_t off = 0;
     size_t tlen = strlen(topic);
-    if (cap < from_len + data_len + tlen + 64) return -1;
+    if (cap < sizeof(sign_prefix) - 1 + from_len + data_len + tlen + 64) return -1;
+    memcpy(out + off, sign_prefix, sizeof(sign_prefix) - 1);
+    off += sizeof(sign_prefix) - 1;
     off += encode_tag(1, WIRE_TYPE_LENGTH_DELIMITED, out + off);
     off += encode_varint(from_len, out + off);
     memcpy(out + off, from, from_len); off += from_len;
     off += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, out + off);
     off += encode_varint(data_len, out + off);
     memcpy(out + off, data, data_len); off += data_len;
+    /* seqno is BYTES in the modern go-libp2p-pubsub proto (rpc.pb.go:
+     * Seqno []byte `protobuf:"bytes,3"`), so length-delimited 8 bytes. */
     off += encode_tag(3, WIRE_TYPE_LENGTH_DELIMITED, out + off);
     off += encode_varint(8, out + off);
     memcpy(out + off, seqno, 8); off += 8;
@@ -236,6 +244,7 @@ int gossipsub_encode_message(const uint8_t *from, size_t from_len,
     off += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, out + off);
     off += encode_varint(data_len, out + off);
     memcpy(out + off, data, data_len); off += data_len;
+    /* seqno is BYTES — see gossipsub_encode_signable. */
     off += encode_tag(3, WIRE_TYPE_LENGTH_DELIMITED, out + off);
     off += encode_varint(8, out + off);
     memcpy(out + off, seqno, 8); off += 8;
@@ -267,6 +276,10 @@ int gossipsub_encode_rpc_subscribe(const char *topic, uint8_t *out, size_t cap) 
     uint8_t sub[300];
     size_t so = 0;
     if (cap < tlen + 32 || tlen > 250) return -1;
+    /* RPC_SubOpts in modern go-libp2p-pubsub: subscribe = 1 (bool varint),
+     * topicid = 2 (string). (The pre-2020 Subscription proto had these
+     * swapped; encoding that layout lands both fields in kubo's
+     * unknownFields and the subscription is silently ignored.) */
     so += encode_tag(1, WIRE_TYPE_VARINT, sub + so);
     so += encode_varint(1, sub + so); /* subscribe = true */
     so += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, sub + so);

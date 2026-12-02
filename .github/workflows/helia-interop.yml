@@ -13,7 +13,10 @@ name: Helia Interoperability
 #   kubo-relay-interop  test_kubo_relay.sh (c-ipfs as relay server, kubo
 #                       reserves + dials through) and
 #                       test_cipfs_relay_client.sh (c-ipfs as reserver on a
-#                       c-ipfs relay, kubo dials through the circuit).
+#                       c-ipfs relay, kubo dials through the circuit), plus
+#                       the kubo WS / dag / CID-parity / gossipsub-pubsub
+#                       gates (test_kubo_ws.sh, test_kubo_dag.sh,
+#                       test_cid_parity.sh, test_kubo_pubsub.sh).
 
 on:
   workflow_dispatch:
@@ -129,6 +132,8 @@ jobs:
           chmod +x test/scripts/test_kubo_dag.sh test/scripts/test_cid_parity.sh
           ./test/scripts/test_kubo_dag.sh ./main/ipfs "$KUBO_BIN"
           ./test/scripts/test_cid_parity.sh ./main/ipfs "$KUBO_BIN"
+          chmod +x test/scripts/test_kubo_pubsub.sh
+          ./test/scripts/test_kubo_pubsub.sh ./main/ipfs "$KUBO_BIN"
 
       - name: Upload daemon logs on failure
         if: failure()

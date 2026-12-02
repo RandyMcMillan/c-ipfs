@@ -72,7 +72,7 @@ Major areas: `blocks`, `cid`, `core`, `exchange`, `importer`, `merkledag`, `name
 - Naming: `ipfs_<module>_<action>_<target>()`, structs are `PascalCase`.
 - Repo version target is `18`; older repos may require migration.
 - Keep debug prints. Gate them with `DBG_SCOPE(scope, fmt, ...)` from `libp2p/utils/debug.h` and enable with `DEBUG=1` or `DEBUG_<SCOPE>=true`. Do not strip debug prints when a phase is "done".
-  - Existing scopes include: `tls`, `quic`, `quic-listen`, `tls_verify`, `v2_bridge`, `noise`, `yamux`, `identify`, `crypto_ed25519`, `bitswap_network`, `v2_dispatch`, `dht_serve`, `ping`, `yamux_read`, `relay`, `dcutr`.
+  - Existing scopes include: `tls`, `quic`, `quic-listen`, `tls_verify`, `v2_bridge`, `noise`, `yamux`, `identify`, `crypto_ed25519`, `bitswap_network`, `v2_dispatch`, `dht_serve`, `ping`, `yamux_read`, `relay`, `dcutr`, `pubsub`.
   - Example: `DEBUG_V2_BRIDGE=true ./test/test_v2_kubo ...`
   - The v2 listener also emits CI-visible milestones via `libp2p_v2_logger_info("v2-dispatch", ...)` (no env var needed).
   - When adding a new scope, document it here so it is not mistaken for dead code and removed.

@@ -21,6 +21,7 @@
 #include <arpa/inet.h>
 
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/v2_listen.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
 #include "libp2p/conn/multistream.h"
 #include "libp2p/conn/yamux.h"
@@ -29,6 +30,7 @@
 #include "libp2p/net/protocol.h"
 #include "libp2p/net/connectionstream.h"
 #include "libp2p/utils/logger.h"
+#include "libp2p/utils/debug.h"
 #include "multiaddr/base58.h"
 
 extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...);
@@ -36,7 +38,6 @@ extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ..
 extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream *stream, const char *protocol);
 extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream *stream, char *buffer, size_t max_len);
 extern int libp2p_v2_net_multistream_connect(struct Libp2pV2Stream *stream);
-extern struct Libp2pV2Stream *libp2p_noise_handshake_raw(struct Libp2pV2Stream *stream, void *private_key, void *peer_id, void *cbs);
 extern void *ipfs_noise_rsa_callbacks(void);
 extern struct YamuxSession *libp2p_yamux_session_new(struct Libp2pV2Stream *stream, int is_server);
 extern struct Libp2pV2Stream *libp2p_yamux_stream_open(struct YamuxSession *session);
@@ -123,6 +124,12 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
             const uint8_t *topic = NULL, *data = NULL, *from = NULL;
             size_t tl = 0, dl = 0, fl = 0;
             int kind = gossipsub_parse_rpc(cur->data, cur->data_size, &topic, &tl, &data, &dl, &from, &fl);
+            if (libp2p_debug_scope_enabled("pubsub")) {
+                char hex[97]; size_t hn = cur->data_size > 48 ? 48 : cur->data_size;
+                for (size_t i = 0; i < hn; i++) snprintf(hex + 2*i, 3, "%02x", cur->data[i]);
+                libp2p_v2_logger_info("pubsub", "frame %zu bytes kind=%d tl=%zu dl=%zu fl=%zu hex=%s\n",
+                                      cur->data_size, kind, tl, dl, fl, hex);
+            }
             if (kind == 1)
                 libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
                                       (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
@@ -258,6 +265,12 @@ int ipfs_pubsub_pub(struct IpfsNode *node, const char *multiaddr, const char *to
         libp2p_yamux_session_free(session);
         return 0;
     }
+    if (getenv("PUBSUB_DUMP")) { /* interop debug: verify the signature out of band */
+        FILE *f = fopen("/tmp/pubsub-signable.bin", "wb"); if (f) { fwrite(signable, 1, (size_t)sl, f); fclose(f); }
+        f = fopen("/tmp/pubsub-sig.bin", "wb"); if (f) { fwrite(sig, 1, sig_len, f); fclose(f); }
+        f = fopen("/tmp/pubsub-pub.der", "wb");
+        if (f) { fwrite(node->identity->private_key.public_key_der, 1, node->identity->private_key.public_key_length, f); fclose(f); }
+    }
 
     /* key = libp2p public key protobuf */
     struct PublicKey pubkey;
@@ -306,8 +319,15 @@ int ipfs_pubsub_pub(struct IpfsNode *node, const char *multiaddr, const char *to
 /* Accept loop for the sub client: kubo delivers mesh traffic on ITS OWN
  * outbound streams, so we must accept and read them (the yamux layer
  * already SYN-ACKs; without a reader the delivery never lands). */
+struct pubsub_accept_arg {
+    struct YamuxSession *session;
+    struct IpfsNode *node;
+};
+
 static void *pubsub_accept_thread(void *arg) {
-    struct YamuxSession *session = (struct YamuxSession *)arg;
+    struct pubsub_accept_arg *pa = (struct pubsub_accept_arg *)arg;
+    struct YamuxSession *session = pa->session;
+    struct IpfsNode *node = pa->node;
     for (;;) {
         struct Libp2pV2Stream *st = libp2p_yamux_stream_accept(session);
         if (st == NULL)
@@ -322,8 +342,20 @@ static void *pubsub_accept_thread(void *arg) {
             continue;
         }
         proto[0] = 0;
-        if (!libp2p_net_multistream_read_protocol(st, proto, sizeof(proto)) ||
-            strstr(proto, "meshsub") == NULL ||
+        if (!libp2p_net_multistream_read_protocol(st, proto, sizeof(proto))) {
+            st->close(st);
+            continue;
+        }
+        /* Identify pull: go-pubsub only treats a peer as pubsub-capable once
+         * identify COMPLETES with /meshsub/1.1.0 in the protocol list, so
+         * answering this is what makes kubo mesh with us at all. */
+        if (strstr(proto, "/ipfs/id/1.0.0") != NULL) {
+            if (libp2p_net_multistream_write_protocol(st, proto))
+                ipfs_v2_listen_send_identify(st, node, NULL);
+            st->close(st);
+            continue;
+        }
+        if (strstr(proto, "meshsub") == NULL ||
             !libp2p_net_multistream_write_protocol(st, proto)) {
             st->close(st);
             continue;
@@ -343,6 +375,26 @@ static void *pubsub_accept_thread(void *arg) {
         }
         st->close(st);
     }
+}
+
+/* Periodic subscription re-announce for the sub client (see the call site
+ * for why). Exits when the deadline passes; writes race-free with the read
+ * loop (yamux serializes whole frames). */
+struct pubsub_resend_arg {
+    struct Libp2pV2Stream *s;
+    const uint8_t *buf;
+    int len;
+    int secs;
+};
+
+static void *ipfs_pubsub_resend_thread(void *arg) {
+    struct pubsub_resend_arg *ra = (struct pubsub_resend_arg *)arg;
+    for (int waited = 0; waited < ra->secs; waited += 3) {
+        sleep(3);
+        if (!pubsub_write_frame(ra->s, ra->buf, (size_t)ra->len))
+            return NULL;
+    }
+    return NULL;
 }
 
 int ipfs_pubsub_sub(struct IpfsNode *node, const char *multiaddr, const char *topic, int seconds) {
@@ -366,8 +418,20 @@ int ipfs_pubsub_sub(struct IpfsNode *node, const char *multiaddr, const char *to
     }
     libp2p_v2_logger_info("pubsub", "subscribed to %s via %s (listening %ds)\n", topic, multiaddr, seconds);
 
+    /* Re-announce periodically, mirroring go-pubsub's resend-on-reconnect:
+     * when successive clients reuse one peer identity, the peer's OLD
+     * connection teardown can wipe the fresh subscription on the remote
+     * (observed: kubo clearPeerFromTopicsState fired 1ms after our
+     * subscribe, and the publish then found an empty topic map). */
+    static struct pubsub_resend_arg ra;
+    ra.s = s; ra.buf = subbuf; ra.len = subl; ra.secs = seconds;
+    pthread_t rtid;
+    if (pthread_create(&rtid, NULL, ipfs_pubsub_resend_thread, &ra) == 0)
+        pthread_detach(rtid);
+
     pthread_t atid;
-    if (pthread_create(&atid, NULL, pubsub_accept_thread, session) == 0)
+    struct pubsub_accept_arg pa = { session, node };
+    if (pthread_create(&atid, NULL, pubsub_accept_thread, &pa) == 0)
         pthread_detach(atid);
 
     /* Also read RPCs that arrive on our own stream, until the deadline. */

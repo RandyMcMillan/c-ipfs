@@ -67,7 +67,7 @@ echo "== Test B: kubo pub -> c-ipfs sub =="
 IPFS_PATH="$ROOT_C" "$CIPFS" pubsub sub "$K_ADDR" /cipfs-e2e-b 20 >"$ROOT_C/sub_b.out" 2>&1 &
 SUB_B=$!
 sleep 4
-IPFS_PATH="$ROOT_K" "$KUBO" pubsub pub --api=/ip4/127.0.0.1/tcp/5651 /cipfs-e2e-b "hello-from-kubo" >/dev/null 2>&1 \
+echo "hello-from-kubo" | IPFS_PATH="$ROOT_K" "$KUBO" pubsub pub --api=/ip4/127.0.0.1/tcp/5651 /cipfs-e2e-b >/dev/null 2>&1 \
     || fail "kubo pubsub pub failed"
 GOT=""
 for i in $(seq 1 24); do
