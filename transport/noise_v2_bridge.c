@@ -9,6 +9,13 @@
 #include "libp2p/crypto/rsa.h"
 #include "libp2p/crypto/key.h"
 #include "ipfs/crypto/verify.h"
+/* v2 crypto module (c-libp2p/v2/src/crypto/verify.c, linked before -lp2p). */
+extern int libp2p_crypto_verify_secp256k1(const uint8_t *pubkey, size_t pubkey_len,
+                                          const uint8_t *msg, size_t msg_len,
+                                          const uint8_t *sig, size_t sig_len);
+extern int libp2p_crypto_verify_ecdsa_p256(const uint8_t *pubkey, size_t pubkey_len,
+                                           const uint8_t *msg, size_t msg_len,
+                                           const uint8_t *sig, size_t sig_len);
 #include "ipfs/transport/stream.h"
 #include "ipfs/transport/stream_bridge.h"
 #include "ipfs/transport/v2_stream_wrapper.h"
@@ -96,6 +103,28 @@ static int noise_rsa_verify(const uint8_t *identity_key, size_t identity_key_len
         memcpy(to_verify, NOISE_SIG_PREFIX, NOISE_SIG_PREFIX_LEN);
         memcpy(to_verify + NOISE_SIG_PREFIX_LEN, data, data_len);
         int ret = ipfs_crypto_verify_ed25519(pubkey->data, pubkey->data_size,
+                                              to_verify, NOISE_SIG_PREFIX_LEN + data_len,
+                                              sig, sig_len);
+        free(to_verify);
+        libp2p_crypto_public_key_free(pubkey);
+        return ret;
+    }
+
+    /* libp2p key types 2 (secp256k1) and 3 (ecdsa/P-256): DER ECDSA over
+     * SHA-256 of the prefixed payload; verified via the v2 crypto module. */
+    if (pubkey->type == KEYTYPE_SECP256K1 || pubkey->type == KEYTYPE_ECDSA) {
+        unsigned char *to_verify = (unsigned char *)malloc(NOISE_SIG_PREFIX_LEN + data_len);
+        if (!to_verify) {
+            libp2p_crypto_public_key_free(pubkey);
+            return 0;
+        }
+        memcpy(to_verify, NOISE_SIG_PREFIX, NOISE_SIG_PREFIX_LEN);
+        memcpy(to_verify + NOISE_SIG_PREFIX_LEN, data, data_len);
+        int ret = (pubkey->type == KEYTYPE_SECP256K1)
+            ? libp2p_crypto_verify_secp256k1(pubkey->data, pubkey->data_size,
+                                             to_verify, NOISE_SIG_PREFIX_LEN + data_len,
+                                             sig, sig_len)
+            : libp2p_crypto_verify_ecdsa_p256(pubkey->data, pubkey->data_size,
                                               to_verify, NOISE_SIG_PREFIX_LEN + data_len,
                                               sig, sig_len);
         free(to_verify);
