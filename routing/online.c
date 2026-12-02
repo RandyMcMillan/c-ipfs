@@ -47,12 +47,25 @@ extern int libp2p_routing_dht_protobuf_message(struct KademliaMessage* message, 
  * peers where the legacy dialer fails. */
 static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message) {
 	if (routing == NULL || routing->local_node == NULL || peer == NULL ||
-	    peer->id == NULL || peer->id_size == 0 ||
-	    peer->addr_head == NULL || peer->addr_head->item == NULL)
+	    peer->id == NULL || peer->id_size == 0 || peer->addr_head == NULL)
 		return NULL;
-	const char* peer_ma = ((struct MultiAddress*)peer->addr_head->item)->string;
-	if (peer_ma == NULL || strstr(peer_ma, "/quic") != NULL)
-		return NULL; /* the cached-session path is TCP-only today */
+	/* Walk the address list for a TCP multiaddr: public peers usually list
+	 * QUIC first, and bailing on the head entry alone loses most of the
+	 * public DHT (the cached-session path is TCP-only today). */
+	const char* peer_ma = NULL;
+	for (struct Libp2pLinkedList* cur = peer->addr_head; cur != NULL; cur = cur->next) {
+		struct MultiAddress* ma = (struct MultiAddress*)cur->item;
+		if (ma == NULL || ma->string == NULL)
+			continue;
+		if (strstr(ma->string, "/quic") != NULL || strstr(ma->string, "/ws") != NULL)
+			continue;
+		if (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0) {
+			peer_ma = ma->string;
+			break;
+		}
+	}
+	if (peer_ma == NULL)
+		return NULL;
 	/* The dialer wants the base58 peer id; kad responses carry raw multihash
 	 * bytes, the peerstore carries base58 text — handle both. */
 	char pid[128];
@@ -965,12 +978,12 @@ int ipfs_routing_online_bootstrap(struct IpfsRouting* routing) {
 				return -1; // this should never happen
 			}
 			if (peer->sessionContext == NULL) {
-				/* Dial via the v2 stack first: the legacy join_swarm dialer
-				 * fails against public peers (#8a). Bootstrap entries are
-				 * /ip4 literals by now (the dnsaddr resolver materializes
-				 * /dns4 records at config load); anything else falls
-				 * through to the legacy attempt. */
-				int connected = 0;
+				/* Dial via the v2 stack ONLY: the legacy join_swarm dialer
+				 * fails against public peers AND leaves half-broken sessions
+				 * whose teardown crashes unrelated threads (observed:
+				 * multistream_peek NULL-deref). Unresolvable entries are
+				 * skipped; the dnsaddr resolver materializes /dns4 at
+				 * config load, so healthy configs are all /ip4 literals. */
 				char* boot_ip = NULL;
 				int boot_port = multiaddress_get_ip_port(address);
 				if (boot_port > 0 && multiaddress_get_ip_address(address, &boot_ip) && boot_ip != NULL) {
@@ -987,14 +1000,11 @@ int ipfs_routing_online_bootstrap(struct IpfsRouting* routing) {
 					                        &routing->local_node->identity->private_key,
 					                        routing->local_node, &vs) == 0 && vs != NULL) {
 						peer->connection_type = CONNECTION_TYPE_CONNECTED;
-						connected = 1;
 						DBG_SCOPE("dht_lookup", "bootstrap: v2 connected to %s (%s)\n", pidbuf, ma_buf);
+					} else {
+						libp2p_logger_debug("online", "bootstrap: v2 dial to %s failed; skipping.\n", pidbuf);
 					}
 					free(boot_ip);
-				}
-				if (!connected &&
-				    !libp2p_peer_connect(routing->local_node->dialer, peer, routing->local_node->peerstore, routing->local_node->repo->config->datastore, 2)) {
-					libp2p_logger_debug("online", "Attempted to bootstrap and connect to %s but failed. Continuing.\n", libp2p_peer_id_to_string(peer));
 				}
 			}
 		}
