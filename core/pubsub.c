@@ -53,6 +53,8 @@ int gossipsub_encode_message(const uint8_t *from, size_t from_len, const uint8_t
                              const uint8_t seqno[8], const char *topic, const uint8_t *sig, size_t sig_len,
                              const uint8_t *key, size_t key_len, uint8_t *out, size_t cap);
 int gossipsub_encode_rpc_publish(const uint8_t *msg, size_t msg_len, uint8_t *out, size_t cap);
+int gossipsub_verify_message_bytes(const uint8_t *m, size_t mlen);
+int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len, const uint8_t **msg, size_t *msg_len);
 int gossipsub_encode_rpc_subscribe(const char *topic, uint8_t *out, size_t cap);
 int gossipsub_parse_rpc(const uint8_t *buf, size_t len, const uint8_t **topic, size_t *topic_len,
                         const uint8_t **data, size_t *data_len, const uint8_t **from, size_t *from_len);
@@ -130,9 +132,19 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 libp2p_v2_logger_info("pubsub", "frame %zu bytes kind=%d tl=%zu dl=%zu fl=%zu hex=%s\n",
                                       cur->data_size, kind, tl, dl, fl, hex);
             }
-            if (kind == 1)
-                libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
-                                      (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
+            if (kind == 1) {
+                /* strict signature policy (#17): drop unverifiable publishes */
+                const uint8_t *mbytes = NULL;
+                size_t mlen = 0;
+                if (!gossipsub_parse_rpc_first_message(cur->data, cur->data_size, &mbytes, &mlen) ||
+                    !gossipsub_verify_message_bytes(mbytes, mlen)) {
+                    libp2p_v2_logger_info("pubsub", "DROPPED message on %.*s via %s: signature invalid\n",
+                                          (int)tl, topic, peer);
+                } else {
+                    libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
+                                          (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
+                }
+            }
             else if (kind == 2)
                 libp2p_v2_logger_info("pubsub", "subscription update from %s\n", peer);
         }
@@ -369,8 +381,16 @@ static void *pubsub_accept_thread(void *arg) {
             const uint8_t *t = NULL, *d = NULL, *f = NULL;
             size_t tl = 0, dl = 0, fx = 0;
             if (gossipsub_parse_rpc(frame, fl, &t, &tl, &d, &dl, &f, &fx) == 1) {
-                printf("%.*s\n", (int)dl, d);
-                fflush(stdout);
+                /* strict signature policy: print verified publishes only */
+                const uint8_t *mbytes = NULL;
+                size_t mlen = 0;
+                if (gossipsub_parse_rpc_first_message(frame, fl, &mbytes, &mlen) &&
+                    gossipsub_verify_message_bytes(mbytes, mlen)) {
+                    printf("%.*s\n", (int)dl, d);
+                    fflush(stdout);
+                } else {
+                    libp2p_v2_logger_info("pubsub", "sub: dropped message with invalid signature\n");
+                }
             }
         }
         st->close(st);
@@ -443,8 +463,16 @@ int ipfs_pubsub_sub(struct IpfsNode *node, const char *multiaddr, const char *to
             const uint8_t *t = NULL, *d = NULL, *f = NULL;
             size_t tl = 0, dl = 0, fx = 0;
             if (gossipsub_parse_rpc(frame, fl, &t, &tl, &d, &dl, &f, &fx) == 1) {
-                printf("%.*s\n", (int)dl, d);
-                fflush(stdout);
+                /* strict signature policy: print verified publishes only */
+                const uint8_t *mbytes = NULL;
+                size_t mlen = 0;
+                if (gossipsub_parse_rpc_first_message(frame, fl, &mbytes, &mlen) &&
+                    gossipsub_verify_message_bytes(mbytes, mlen)) {
+                    printf("%.*s\n", (int)dl, d);
+                    fflush(stdout);
+                } else {
+                    libp2p_v2_logger_info("pubsub", "sub: dropped message with invalid signature\n");
+                }
             }
         } else {
             break;

@@ -47,4 +47,145 @@ int test_gossipsub_prune_roundtrip(void) {
     return type == 2 && strcmp(recv.topic_id, send.topic_id) == 0 && recv.backoff_seconds == 60;
 }
 
+/* ---- #17a: strict signature verification ---------------------------- */
+
+#include "../test_helper.h"
+#include "ipfs/core/ipfs_node.h"
+#include "ipfs/repo/fsrepo/fs_repo.h"
+#include "libp2p/crypto/key.h"
+#include "libp2p/crypto/encoding/base58.h"
+
+int gossipsub_encode_signable(const uint8_t *from, size_t from_len, const uint8_t *data, size_t data_len,
+                              const uint8_t seqno[8], const char *topic, uint8_t *out, size_t cap);
+int gossipsub_encode_message(const uint8_t *from, size_t from_len, const uint8_t *data, size_t data_len,
+                             const uint8_t seqno[8], const char *topic,
+                             const uint8_t *sig, size_t sig_len,
+                             const uint8_t *key, size_t key_len, uint8_t *out, size_t cap);
+int gossipsub_encode_rpc_publish(const uint8_t *msg, size_t msg_len, uint8_t *out, size_t cap);
+int gossipsub_verify_message_bytes(const uint8_t *m, size_t mlen);
+int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len, const uint8_t **msg, size_t *msg_len);
+int libp2p_crypto_rsa_sign(struct RsaPrivateKey* private_key, const char* message, size_t message_length,
+                           unsigned char** result, size_t* result_size);
+
+int test_gossipsub_signature_verify() {
+    const char* repo_dir = "./tmp/gossipsub_verify_repo";
+    struct IpfsNode* node = NULL;
+    int retVal = 0;
+    unsigned char* sig = NULL;
+    uint8_t* from = NULL;
+    uint8_t* key_proto = NULL;
+
+    if (!drop_and_build_repository(repo_dir, 4191, NULL, NULL))
+        goto exit;
+    if (!ipfs_node_offline_new(repo_dir, &node))
+        goto exit;
+
+    /* from = our peer id bytes */
+    size_t from_cap = libp2p_crypto_encoding_base58_decode_size(strlen((char*)node->identity->peer->id));
+    from = (uint8_t*)malloc(from_cap);
+    if (from == NULL)
+        goto exit;
+    size_t from_len = from_cap;
+    if (!libp2p_crypto_encoding_base58_decode((unsigned char*)node->identity->peer->id,
+                                              strlen((char*)node->identity->peer->id), &from, &from_len))
+        goto exit;
+
+    /* pubkey proto (RSA) */
+    struct PublicKey pub;
+    pub.type = KEYTYPE_RSA;
+    pub.data = node->identity->private_key.public_key_der;
+    pub.data_size = node->identity->private_key.public_key_length;
+    size_t key_cap = libp2p_crypto_public_key_protobuf_encode_size(&pub);
+    key_proto = (uint8_t*)malloc(key_cap);
+    if (key_proto == NULL)
+        goto exit;
+    size_t key_len = 0;
+    if (!libp2p_crypto_public_key_protobuf_encode(&pub, key_proto, key_cap, &key_len)) {
+        free(key_proto);
+        goto exit;
+    }
+
+    /* sign the canonical signable */
+    const char* payload = "sig-verify-payload";
+    uint8_t seqno[8] = { 0, 0, 0, 0, 0, 0, 0x12, 0x34 };
+    uint8_t signable[1024];
+    int sl = gossipsub_encode_signable(from, from_len, (const uint8_t*)payload, strlen(payload),
+                                       seqno, "test-topic", signable, sizeof(signable));
+    if (sl <= 0)
+        goto exit;
+    size_t sig_len = 0;
+    if (!libp2p_crypto_rsa_sign(&node->identity->private_key, (const char*)signable, (size_t)sl,
+                                &sig, &sig_len))
+        goto exit;
+
+    /* assemble message + rpc */
+    uint8_t msg[4096];
+    int ml = gossipsub_encode_message(from, from_len, (const uint8_t*)payload, strlen(payload),
+                                      seqno, "test-topic", sig, sig_len, key_proto, key_len,
+                                      msg, sizeof(msg));
+    if (ml <= 0)
+        goto exit;
+    uint8_t rpc[8192];
+    int rl = gossipsub_encode_rpc_publish(msg, (size_t)ml, rpc, sizeof(rpc));
+    if (rl <= 0)
+        goto exit;
+
+    /* 1. valid message verifies */
+    const uint8_t* mbytes = NULL;
+    size_t mlen = 0;
+    if (!gossipsub_parse_rpc_first_message(rpc, (size_t)rl, &mbytes, &mlen))
+        goto exit;
+    if (!gossipsub_verify_message_bytes(mbytes, mlen)) {
+        fprintf(stderr, "test_gossipsub_signature_verify: valid message rejected\n");
+        goto exit;
+    }
+
+    /* 2. tampered payload must fail: rebuild with different data, same sig */
+    uint8_t msg2[4096];
+    int ml2 = gossipsub_encode_message(from, from_len, (const uint8_t*)"tampered-payload!", strlen("tampered-payload!"),
+                                       seqno, "test-topic", sig, sig_len, key_proto, key_len,
+                                       msg2, sizeof(msg2));
+    if (ml2 <= 0)
+        goto exit;
+    if (gossipsub_verify_message_bytes(msg2, (size_t)ml2)) {
+        fprintf(stderr, "test_gossipsub_signature_verify: tampered payload accepted\n");
+        goto exit;
+    }
+
+    /* 3. corrupted signature must fail */
+    sig[10] ^= 0xff;
+    uint8_t msg3[4096];
+    int ml3 = gossipsub_encode_message(from, from_len, (const uint8_t*)payload, strlen(payload),
+                                       seqno, "test-topic", sig, sig_len, key_proto, key_len,
+                                       msg3, sizeof(msg3));
+    sig[10] ^= 0xff;
+    if (ml3 <= 0)
+        goto exit;
+    if (gossipsub_verify_message_bytes(msg3, (size_t)ml3)) {
+        fprintf(stderr, "test_gossipsub_signature_verify: corrupted signature accepted\n");
+        goto exit;
+    }
+
+    /* 4. unsigned message must fail (strict policy) */
+    uint8_t msg4[4096];
+    int ml4 = gossipsub_encode_message(from, from_len, (const uint8_t*)payload, strlen(payload),
+                                       seqno, "test-topic", NULL, 0, key_proto, key_len,
+                                       msg4, sizeof(msg4));
+    if (ml4 <= 0)
+        goto exit;
+    if (gossipsub_verify_message_bytes(msg4, (size_t)ml4)) {
+        fprintf(stderr, "test_gossipsub_signature_verify: unsigned message accepted\n");
+        goto exit;
+    }
+
+    retVal = 1;
+exit:
+    free(key_proto);
+    free(sig);
+    free(from);
+    if (node != NULL)
+        ipfs_node_free(node);
+    return retVal;
+}
+
 #endif

@@ -352,3 +352,190 @@ int gossipsub_parse_rpc(const uint8_t *buf, size_t len,
     }
     return saw_sub ? 2 : 0;
 }
+
+/* ------------------------------------------------------------------ */
+/* Strict signature verification (#17). Kubo runs WithStrictSignature  */
+/* Policy: every publish must carry a valid signature over             */
+/* "libp2p-pubsub:" + Message{from,data,seqno,topic}, made by the key  */
+/* that hashes to `from`.                                              */
+/* ------------------------------------------------------------------ */
+
+#include "libp2p/crypto/key.h"
+#include "libp2p/crypto/rsa.h"
+#include "libp2p/crypto/sha256.h"
+#include "libp2p/crypto/verify.h"
+
+struct gossipsub_msg_fields {
+    const uint8_t *from;  size_t from_len;
+    const uint8_t *data;  size_t data_len;
+    const uint8_t *seqno; size_t seqno_len;
+    const uint8_t *topic; size_t topic_len;
+    const uint8_t *sig;   size_t sig_len;
+    const uint8_t *key;   size_t key_len;
+};
+
+static int gossipsub_parse_message_fields(const uint8_t *m, size_t mlen, struct gossipsub_msg_fields *f) {
+    size_t off = 0;
+    memset(f, 0, sizeof(*f));
+    while (off < mlen) {
+        uint64_t k;
+        size_t n = decode_varint(m + off, mlen - off, &k);
+        if (!n) return 0;
+        off += n;
+        uint32_t field = (uint32_t)(k >> 3);
+        uint8_t wt = (uint8_t)(k & 0x07);
+        if (wt != WIRE_TYPE_LENGTH_DELIMITED) {
+            uint64_t dummy;
+            size_t dn = decode_varint(m + off, mlen - off, &dummy);
+            if (!dn) return 0;
+            off += dn;
+            continue;
+        }
+        uint64_t flen;
+        n = decode_varint(m + off, mlen - off, &flen);
+        if (!n || off + n + flen > mlen) return 0;
+        off += n;
+        const uint8_t *v = m + off;
+        switch (field) {
+            case 1: f->from = v;  f->from_len = (size_t)flen; break;
+            case 2: f->data = v;  f->data_len = (size_t)flen; break;
+            case 3: f->seqno = v; f->seqno_len = (size_t)flen; break;
+            case 4: f->topic = v; f->topic_len = (size_t)flen; break;
+            case 5: f->sig = v;   f->sig_len = (size_t)flen; break;
+            case 6: f->key = v;   f->key_len = (size_t)flen; break;
+        }
+        off += flen;
+    }
+    return 1;
+}
+
+/* peer id bytes for a serialized PublicKey proto: identity multihash when
+ * small, sha2-256 otherwise (go peer.IDFromPublicKey). */
+static size_t gossipsub_peer_id_from_key(const uint8_t *key_proto, size_t key_len,
+                                         uint8_t *out, size_t cap) {
+    if (key_len <= 42) {
+        if (cap < key_len + 2 || key_len > 127) return 0;
+        out[0] = 0x00;
+        out[1] = (uint8_t)key_len;
+        memcpy(out + 2, key_proto, key_len);
+        return key_len + 2;
+    }
+    if (cap < 34) return 0;
+    out[0] = 0x12;
+    out[1] = 0x20;
+    libp2p_crypto_hashing_sha256(key_proto, key_len, out + 2);
+    return 34;
+}
+
+int gossipsub_verify_message_bytes(const uint8_t *m, size_t mlen) {
+    struct gossipsub_msg_fields f;
+    if (!gossipsub_parse_message_fields(m, mlen, &f))
+        return 0;
+    if (f.from == NULL || f.from_len == 0 || f.sig == NULL || f.sig_len == 0)
+        return 0; /* strict policy: signed messages only */
+
+    /* resolve the verifying key: explicit `key` field, else an
+     * identity-multihash peer id carries the (ed25519) pubkey itself */
+    const uint8_t *key_proto = f.key;
+    size_t key_proto_len = f.key_len;
+    uint8_t embedded[64];
+    if (key_proto == NULL) {
+        if (f.from_len >= 2 && f.from[0] == 0x00 && f.from[1] == f.from_len - 2 &&
+            f.from_len - 2 <= sizeof(embedded)) {
+            memcpy(embedded, f.from + 2, f.from_len - 2);
+            key_proto = embedded;
+            key_proto_len = f.from_len - 2;
+        } else {
+            return 0; /* no key and none derivable */
+        }
+    } else {
+        /* key substitution guard: key must hash to `from` */
+        uint8_t expect[64];
+        size_t el = gossipsub_peer_id_from_key(f.key, f.key_len, expect, sizeof(expect));
+        if (el == 0 || el != f.from_len || memcmp(expect, f.from, el) != 0)
+            return 0;
+    }
+
+    struct PublicKey *pub = NULL;
+    if (!libp2p_crypto_public_key_protobuf_decode((unsigned char*)key_proto,
+                                                  key_proto_len, &pub) || pub == NULL)
+        return 0;
+
+    /* the signed bytes */
+    uint8_t seqno8[8] = {0};
+    if (f.seqno != NULL) {
+        if (f.seqno_len != 8) { libp2p_crypto_public_key_free(pub); return 0; }
+        memcpy(seqno8, f.seqno, 8);
+    }
+    char topic_str[512];
+    if (f.topic_len >= sizeof(topic_str)) { libp2p_crypto_public_key_free(pub); return 0; }
+    memcpy(topic_str, f.topic ? f.topic : (const uint8_t*)"", f.topic_len);
+    topic_str[f.topic_len] = '\0';
+
+    size_t cap = 14 + f.from_len + f.data_len + f.topic_len + 64;
+    uint8_t *signable = (uint8_t *)malloc(cap);
+    if (signable == NULL) { libp2p_crypto_public_key_free(pub); return 0; }
+    int sl = gossipsub_encode_signable(f.from, f.from_len,
+                                       f.data ? f.data : (const uint8_t*)"", f.data_len,
+                                       seqno8, topic_str, signable, cap);
+    int ok = 0;
+    if (sl > 0) {
+        switch (pub->type) {
+            case KEYTYPE_RSA: {
+                struct RsaPublicKey rk;
+                rk.der = pub->data;
+                rk.der_length = pub->data_size;
+                ok = libp2p_crypto_rsa_verify(&rk, (const unsigned char*)signable,
+                                              (size_t)sl, f.sig);
+                break;
+            }
+            case KEYTYPE_ED25519:
+                ok = libp2p_crypto_verify_ed25519(pub->data, pub->data_size,
+                                                  signable, (size_t)sl, f.sig, f.sig_len);
+                break;
+            case KEYTYPE_SECP256K1:
+                ok = libp2p_crypto_verify_secp256k1(pub->data, pub->data_size,
+                                                    signable, (size_t)sl, f.sig, f.sig_len);
+                break;
+            case KEYTYPE_ECDSA:
+                ok = libp2p_crypto_verify_ecdsa_p256(pub->data, pub->data_size,
+                                                     signable, (size_t)sl, f.sig, f.sig_len);
+                break;
+            default:
+                ok = 0;
+        }
+    }
+    free(signable);
+    libp2p_crypto_public_key_free(pub);
+    return ok;
+}
+
+/* extract the first publish Message's raw bytes from an RPC */
+int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len,
+                                      const uint8_t **msg, size_t *msg_len) {
+    size_t off = 0;
+    while (off < len) {
+        uint64_t key;
+        size_t n = decode_varint(buf + off, len - off, &key);
+        if (!n) break;
+        off += n;
+        uint32_t field = (uint32_t)(key >> 3);
+        uint8_t wt = (uint8_t)(key & 0x07);
+        if (wt != WIRE_TYPE_LENGTH_DELIMITED) {
+            uint64_t dummy;
+            off += decode_varint(buf + off, len - off, &dummy);
+            continue;
+        }
+        uint64_t flen;
+        n = decode_varint(buf + off, len - off, &flen);
+        if (!n || off + n + flen > len) break;
+        off += n;
+        if (field == 2) {
+            *msg = buf + off;
+            *msg_len = (size_t)flen;
+            return 1;
+        }
+        off += flen;
+    }
+    return 0;
+}

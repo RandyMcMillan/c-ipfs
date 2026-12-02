@@ -169,6 +169,7 @@
 - **Complexity:** Medium
 
 ### 17. GossipSub / PubSub
+- **Update 2026-12-02 (#17a done):** strict signature verification on ALL inbound publishes (daemon handler + sub client): "libp2p-pubsub:" signable rebuilt and verified per key type (RSA via mbedTLS, Ed25519/secp256k1/ECDSA-P256 via the v2 verifiers), key-substitution guard (explicit key field must hash to `from`), Ed25519 keys derived from identity-multihash peer ids when the key field is absent. Invalid/unsigned messages are dropped and logged. Gate: test_gossipsub_signature_verify (valid/tampered/corrupt/unsigned cases) + test_kubo_pubsub.sh still green (kubo's default Ed25519 identity exercises the derived-key path). Remaining: #17b mesh management (GRAFT/IHAVE/IWANT heartbeat), #17c IPNS-over-pubsub, then the pubsub API routes.
 - **Status update (2026-11-27):** `scaffold` — with concrete wire defects that must be fixed before any wiring work:
   1. GRAFT/PRUNE encoders use ControlMessage field numbers 4/5 (`pubsub/gossipsub.c:70,101`); the spec numbers graft=3, prune=4. Encoded messages are unreadable by conforming peers.
   2. Topic string is `/meshsub/1.0.0` (`pubsub/gossipsub.c:6`); Kubo v0.43 speaks `/meshsub/1.1.0`.
