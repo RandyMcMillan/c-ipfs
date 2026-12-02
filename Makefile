@@ -37,7 +37,9 @@ clean-all: clean
 rebuild: clean all
 
 selfhost: all
-	./scripts/selfhost.sh
+	@# DEBUG=true is exported for the build; strip it so debug scopes do not
+	@# pollute the CLI output the script parses.
+	env -u DEBUG ./scripts/selfhost.sh
 
 # ---------------------------------------------------------------------------
 # Install

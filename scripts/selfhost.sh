@@ -43,8 +43,10 @@ ADD_OUTPUT=$(IPFS_PATH="$IPFS_PATH" "$REPO_ROOT/main/ipfs" add "$ARCHIVE" 2>&1) 
     echo "$ADD_OUTPUT" >&2
     exit 1
 }
-# c-ipfs prints the root first; chunk lines follow
-CID=$(echo "$ADD_OUTPUT" | head -1 | awk '{print $2}')
+# c-ipfs prints the root first; chunk lines follow. Match the 'added <cid>'
+# shape explicitly — debug scopes (DEBUG in the environment) may interleave
+# other lines on stdout.
+CID=$(echo "$ADD_OUTPUT" | awk '$1=="added" && $2 ~ /^Qm/ {print $2; exit}')
 
 if [ -z "$CID" ]; then
     echo "Error: no CID in add output:" >&2
