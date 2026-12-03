@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
+#include <errno.h>
+#include <sys/stat.h>
 
 #include "ipfs/cid/cid.h"
 #include "ipfs/core/http_request.h"
@@ -660,6 +662,160 @@ int ipfs_exporter_ls_path(struct IpfsNode* local_node, const char* path, FILE* o
 	fprintf(out, "]}]}");
 	ipfs_hashtable_node_free(n);
 	return 1;
+}
+
+/* ---- recursive disk export (`ipfs get`, #45 follow-up) ------------------
+ * get.c historically wrote to a file literally named "-o" (its arg scan
+ * took argv[hash+2] as the outfile) and could only export single files;
+ * a directory root produced a 0-byte file. This exports the tree: file
+ * targets write one file, directory targets are recreated under <out>. */
+
+static int exporter_safe_name(const char* name) {
+	/* link names come from the DAG — refuse anything that could escape
+	 * the target directory */
+	return name != NULL && name[0] != 0 && strcmp(name, ".") != 0 &&
+		strcmp(name, "..") != 0 && strchr(name, '/') == NULL;
+}
+
+static int exporter_export_dir(struct IpfsNode* node, struct HashtableNode* dir, const char* outdir);
+
+static int exporter_export_child(struct IpfsNode* node, struct NodeLink* link, const char* outpath) {
+	/* raw leaves go straight to the blockstore — the dag-pb fetch path
+	 * treats them as misses and attempts provider discovery (seconds of
+	 * network timeout PER FILE; a 419-block webui CAR took 7+ minutes
+	 * before this ordering) */
+	if (link->codec == CID_RAW) {
+		struct BlockstoreContext bsc;
+		bsc.fs_repo = node->repo;
+		struct Cid lookup;
+		lookup.version = 1;
+		lookup.codec = CID_RAW;
+		lookup.hash = link->hash;
+		lookup.hash_length = link->hash_size;
+		struct Block* block = NULL;
+		if (!ipfs_blockstore_get(&bsc, &lookup, &block) || block == NULL)
+			return 0;
+		FILE* f = fopen(outpath, "wb");
+		if (f == NULL) {
+			ipfs_block_free(block);
+			return 0;
+		}
+		if (block->data_length > 0)
+			fwrite(block->data, 1, block->data_length, f);
+		fclose(f);
+		ipfs_block_free(block);
+		return 1;
+	}
+	struct HashtableNode* child = NULL;
+	if (!ipfs_exporter_get_node(node, link->hash, link->hash_size, &child) || child == NULL) {
+		return 0;
+	}
+	int ret = 0;
+	struct UnixFS* ufs = NULL;
+	if (ipfs_unixfs_protobuf_decode(child->data, child->data_size, &ufs) && ufs != NULL) {
+		if (ufs->data_type == UNIXFS_DIRECTORY || ufs->data_type == UNIXFS_HAMT_SHARD) {
+			ipfs_unixfs_free(ufs);
+			ret = exporter_export_dir(node, child, outpath);
+		} else if (ufs->data_type == UNIXFS_SYMLINK) {
+			fprintf(stderr, "get: skipping symlink %s\n", outpath);
+			ipfs_unixfs_free(ufs);
+			ret = 1;
+		} else {
+			ipfs_unixfs_free(ufs);
+			FILE* f = fopen(outpath, "wb");
+			if (f != NULL) {
+				ret = ipfs_exporter_cat_node(child, node, f);
+				fclose(f);
+			}
+		}
+	} else {
+		/* non-unixfs leaf (dag-cbor etc.): raw block bytes */
+		FILE* f = fopen(outpath, "wb");
+		if (f != NULL) {
+			if (child->data_size > 0)
+				fwrite(child->data, 1, child->data_size, f);
+			fclose(f);
+			ret = 1;
+		}
+	}
+	ipfs_hashtable_node_free(child);
+	return ret;
+}
+
+static int exporter_export_dir(struct IpfsNode* node, struct HashtableNode* dir, const char* outdir) {
+	if (mkdir(outdir, 0755) != 0 && errno != EEXIST) {
+		fprintf(stderr, "get: cannot create %s\n", outdir);
+		return 0;
+	}
+	int ret = 1;
+	for (struct NodeLink* link = dir->head_link; link != NULL; link = link->next) {
+		if (!exporter_safe_name(link->name)) {
+			fprintf(stderr, "get: refusing unsafe link name '%s'\n", link->name ? link->name : "(null)");
+			ret = 0;
+			continue;
+		}
+		char child_path[1200];
+		snprintf(child_path, sizeof(child_path), "%s/%s", outdir, link->name);
+		if (!exporter_export_child(node, link, child_path))
+			ret = 0;
+	}
+	return ret;
+}
+
+/* `ipfs get <cid>[/path] [-o out]`: file target -> one file at <out>;
+ * directory target -> tree recreated under <out>. */
+int ipfs_exporter_get_path(struct IpfsNode* local_node, const char* path, const char* out) {
+	struct HashtableNode* n = NULL;
+	unsigned char raw_hash[64];
+	size_t raw_len = 0;
+	int rc = exporter_walk_path(local_node, path, &n, raw_hash, &raw_len);
+	if (rc == 0)
+		return 0;
+	if (rc == 2) {
+		/* target is a raw leaf: single file from the blockstore */
+		struct BlockstoreContext bsc;
+		bsc.fs_repo = local_node->repo;
+		struct Cid lookup;
+		lookup.version = 1;
+		lookup.codec = CID_RAW;
+		lookup.hash = raw_hash;
+		lookup.hash_length = raw_len;
+		struct Block* block = NULL;
+		if (!ipfs_blockstore_get(&bsc, &lookup, &block) || block == NULL) {
+			ipfs_hashtable_node_free(n);
+			return 0;
+		}
+		FILE* f = fopen(out, "wb");
+		if (f == NULL) {
+			ipfs_block_free(block);
+			ipfs_hashtable_node_free(n);
+			return 0;
+		}
+		if (block->data_length > 0)
+			fwrite(block->data, 1, block->data_length, f);
+		fclose(f);
+		ipfs_block_free(block);
+		ipfs_hashtable_node_free(n);
+		return 1;
+	}
+	int is_dir = 0;
+	struct UnixFS* ufs = NULL;
+	if (ipfs_unixfs_protobuf_decode(n->data, n->data_size, &ufs) && ufs != NULL) {
+		is_dir = (ufs->data_type == UNIXFS_DIRECTORY || ufs->data_type == UNIXFS_HAMT_SHARD);
+		ipfs_unixfs_free(ufs);
+	}
+	int ret = 0;
+	if (is_dir) {
+		ret = exporter_export_dir(local_node, n, out);
+	} else {
+		FILE* f = fopen(out, "wb");
+		if (f != NULL) {
+			ret = ipfs_exporter_cat_node(n, local_node, f);
+			fclose(f);
+		}
+	}
+	ipfs_hashtable_node_free(n);
+	return ret;
 }
 
 /* `ipfs ls <cid>[/path]` (#40): kubo-shaped link listing via the API when a

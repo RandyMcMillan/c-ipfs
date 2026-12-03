@@ -67,6 +67,9 @@ int ipfs_exporter_to_filestream(const unsigned char* hash, FILE* file_descriptor
  */
 int ipfs_exporter_cat_path(struct IpfsNode* local_node, const char* path, FILE* out);
 int ipfs_exporter_ls_path(struct IpfsNode* local_node, const char* path, FILE* out);
+/* recursive disk export: file target -> one file at <out>, directory target
+ * -> tree recreated under <out> (kubo `ipfs get -o` semantics) */
+int ipfs_exporter_get_path(struct IpfsNode* local_node, const char* path, const char* out);
 
 /** `ipfs ls <cid>[/path]` CLI entry (API when a daemon is up, else local). */
 int ipfs_cli_ls(struct CliArguments* args, FILE* output_file);

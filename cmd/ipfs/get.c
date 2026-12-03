@@ -20,24 +20,41 @@ int ipfs_get(int argc, char** argv) {
         return 0;
     }
 
-    /* Find hash argument (skip switches) */
-    int hash_index = -1;
+    /* Parse: skip the verb (first non-flag token), then <cid>[/path],
+     * optional -o/--output <path> or a positional output. The old scan
+     * took argv[hash+2] verbatim, so `get <cid> -o dir` wrote to a file
+     * literally named "-o". */
+    const char* hash = NULL;
+    const char* outfile = NULL;
+    int seen_verb = 0;
     for (int i = 1; i < argc; i++) {
-        if (argv[i][0] != '-') {
-            hash_index = i;
-            break;
+        if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) {
+            if (i + 1 < argc)
+                outfile = argv[++i];
+            continue;
         }
+        if (argv[i][0] == '-')
+            continue;
+        if (!seen_verb) {
+            seen_verb = 1;
+            continue;
+        }
+        if (hash == NULL) {
+            hash = argv[i];
+            continue;
+        }
+        if (outfile == NULL)
+            outfile = argv[i];
     }
-    if (hash_index < 0 || hash_index + 1 >= argc) {
-        fprintf(stderr, "Usage: ipfs get <hash> [<output-file>]\n");
+    if (hash == NULL) {
+        fprintf(stderr, "Usage: ipfs get <cid>[/path] [-o <out>]\n");
         ipfs_node_free(local_node);
         return 0;
     }
+    if (outfile == NULL)
+        outfile = hash;
 
-    const char* hash = argv[hash_index + 1];
-    const char* outfile = (hash_index + 2 < argc) ? argv[hash_index + 2] : hash;
-
-    int ret = ipfs_exporter_to_file((const unsigned char*)hash, outfile, local_node);
+    int ret = ipfs_exporter_get_path(local_node, hash, outfile);
     if (!ret) {
         fprintf(stderr, "Error: failed to get %s\n", hash);
     } else {
