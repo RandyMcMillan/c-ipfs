@@ -34,3 +34,6 @@
 [submodule "c-ipld"]
 	path = c-ipld
 	url = git@github.com:RandyMcMillan/c-ipld.git
+[submodule "thirdparty/tuibox"]
+	path = thirdparty/tuibox
+	url = https://github.com/RandyMcMillan/tuibox.git
