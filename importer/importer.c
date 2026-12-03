@@ -62,6 +62,62 @@ int ipfs_importer_add_filesize_to_data_section(struct HashtableNode* node, size_
 
 /* kubo adds directory entries in lexicographic name order, which fixes the
  * dir node's link order (and therefore its CID); readdir order does not. */
+
+#include "ipfs/importer/ignore.h"
+
+/* #35: ignore rules for the current recursive add. Process-global by
+ * design: the CLI adds one tree at a time; library callers that never set
+ * rules see NULL and no filtering. */
+static struct {
+	struct IpfsIgnoreRules* rules;
+	char root[512];
+} import_ignore_ctx;
+
+/* load global + flag-file + root .ipfsignore rules for this walk */
+static void ipfs_import_ignore_begin(const char* walk_root, const char* rules_path) {
+	memset(&import_ignore_ctx, 0, sizeof(import_ignore_ctx));
+	import_ignore_ctx.rules = ipfs_ignore_rules_new();
+	if (import_ignore_ctx.rules == NULL)
+		return;
+	snprintf(import_ignore_ctx.root, sizeof(import_ignore_ctx.root), "%s", walk_root != NULL ? walk_root : "");
+	/* global rules first (lowest precedence: first in last-match-wins);
+	 * $HOME wins over getpwuid here so users (and tests) can relocate the
+	 * config the way every other dotfile-consuming tool allows */
+	const char* home = getenv("HOME");
+	if (home == NULL || home[0] == '\0')
+		home = os_utils_get_homedir();
+	if (home != NULL) {
+		char global_path[600];
+		snprintf(global_path, sizeof(global_path), "%s/.config/c-ipfs/ignore", home);
+		ipfs_ignore_rules_load_file(import_ignore_ctx.rules, global_path, "");
+	}
+	if (rules_path != NULL)
+		ipfs_ignore_rules_load_file(import_ignore_ctx.rules, rules_path, "");
+	if (walk_root != NULL) {
+		char root_ignore[600];
+		snprintf(root_ignore, sizeof(root_ignore), "%s/.ipfsignore", walk_root);
+		ipfs_ignore_rules_load_file(import_ignore_ctx.rules, root_ignore, "");
+	}
+}
+
+static void ipfs_import_ignore_end(void) {
+	ipfs_ignore_rules_free(import_ignore_ctx.rules);
+	memset(&import_ignore_ctx, 0, sizeof(import_ignore_ctx));
+}
+
+/* 1 when full_path (under the walk root) is ignored */
+static int ipfs_import_ignored(const char* full_path, int is_dir) {
+	if (ipfs_ignore_rules_empty(import_ignore_ctx.rules))
+		return 0;
+	size_t rl = strlen(import_ignore_ctx.root);
+	const char* rel = full_path;
+	if (rl > 0 && strncmp(full_path, import_ignore_ctx.root, rl) == 0 && full_path[rl] == '/')
+		rel = full_path + rl + 1;
+	if (rel == full_path)
+		return 0; /* outside the walk root */
+	return ipfs_ignore_match(import_ignore_ctx.rules, rel, is_dir);
+}
+
 static struct FileList* ipfs_import_sort_filelist(struct FileList* head) {
 	struct FileList* sorted = NULL;
 	while (head != NULL) {
@@ -598,6 +654,26 @@ int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, str
 		}
 		// get list of files (name-sorted: dir link order is CID-significant)
 		struct FileList* first = ipfs_import_sort_filelist(os_utils_list_directory(fileName));
+		/* #35: .ipfsignore itself is never added (kubo special-cases it the
+		 * way git treats .git), and ignore rules filter the rest */
+		{
+			struct FileList** pp = &first;
+			while (*pp != NULL) {
+				size_t fl = strlen(fileName) + strlen((*pp)->file_name) + 2;
+				char full[fl];
+				snprintf(full, fl, "%s/%s", fileName, (*pp)->file_name);
+				int skip = strcmp((*pp)->file_name, ".ipfsignore") == 0 ||
+					ipfs_import_ignored(full, os_utils_is_directory(full));
+				if (skip) {
+					struct FileList* dead = *pp;
+					*pp = dead->next;
+					free(dead->file_name);
+					free(dead);
+				} else {
+					pp = &(*pp)->next;
+				}
+			}
+		}
 		struct FileList* next = first;
 		if (recursive) {
 			while (next != NULL) {
@@ -707,6 +783,13 @@ struct FileList* ipfs_import_get_filelist(struct CliArguments* args) {
 		if (strcmp(args->argv[i], "add") == 0) {
 			continue;
 		}
+		if (strcmp(args->argv[i], "--ignore-rules-path") == 0) {
+			i++; /* skip the value too */
+			continue;
+		}
+		if (args->argv[i][0] == '-' && args->argv[i][1] != '\0') {
+			continue; /* -r, -q, --flags are not paths */
+		}
 		struct FileList* current = (struct FileList*)malloc(sizeof(struct FileList));
 		if (current == NULL) {
 			return NULL;
@@ -763,6 +846,14 @@ int ipfs_import_files(struct CliArguments* args) {
 
 	int recursive = ipfs_import_is_recursive(args->argc, args->argv);
 
+	const char* ignore_rules_path = NULL;
+	for (int i = args->verb_index + 1; i < args->argc; i++) {
+		if (strcmp(args->argv[i], "--ignore-rules-path") == 0 && i + 1 < args->argc)
+			ignore_rules_path = args->argv[i + 1];
+		else if (strncmp(args->argv[i], "--ignore-rules-path=", 20) == 0)
+			ignore_rules_path = args->argv[i] + 20;
+	}
+
 	// parse the command line
 	first = ipfs_import_get_filelist(args);
 
@@ -801,6 +892,7 @@ int ipfs_import_files(struct CliArguments* args) {
 		// No daemon is running. Do this without using the API
 		// import the file(s)
 		current = first;
+		ipfs_import_ignore_begin(current != NULL ? current->file_name : NULL, ignore_rules_path);
 		while (current != NULL) {
 			if (current->file_name[0] != '-') { // not a switch
 				os_utils_split_filename(current->file_name, &path, &filename);
@@ -828,6 +920,7 @@ int ipfs_import_files(struct CliArguments* args) {
 
 	retVal = 1;
 	exit:
+	ipfs_import_ignore_end();
 	if (local_node != NULL)
 		ipfs_node_free(local_node);
 	// free file list

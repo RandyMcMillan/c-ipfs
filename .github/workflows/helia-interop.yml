@@ -142,6 +142,8 @@ jobs:
           ./test/scripts/test_api_routes.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_kubo_ipns_pubsub.sh
           ./test/scripts/test_kubo_ipns_pubsub.sh ./main/ipfs "$KUBO_BIN"
+          chmod +x test/scripts/test_ipfsignore.sh
+          ./test/scripts/test_ipfsignore.sh ./main/ipfs "$KUBO_BIN"
 
       - name: Upload daemon logs on failure
         if: failure()

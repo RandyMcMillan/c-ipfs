@@ -44,7 +44,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../dnslink/dnslink.o ../dnslink/dns_cache.o \
 	../exchange/bitswap/*.o \
 	../flatfs/flatfs.o \
-	../importer/importer.o ../importer/exporter.o ../importer/resolver.o ../importer/recursive.o ../importer/progress.o \
+	../importer/importer.o ../importer/exporter.o ../importer/resolver.o ../importer/ignore.o ../importer/recursive.o ../importer/progress.o \
 	../ipld/dag_cbor.o \
 	../journal/*.o \
 	../merkledag/merkledag.o ../merkledag/node.o ../merkledag/node_copy.o \

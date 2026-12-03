@@ -56,7 +56,7 @@ OBJS = main.o \
 	../dnslink/*.o \
 	../exchange/bitswap/*.o \
 	../flatfs/flatfs.o \
-	../importer/importer.o ../importer/exporter.o ../importer/resolver.o \
+	../importer/importer.o ../importer/exporter.o ../importer/resolver.o ../importer/ignore.o \
 	../journal/*.o \
 	../path/path.o \
 	../path/resolver.o \
