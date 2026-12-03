@@ -11,6 +11,7 @@
 #include "ipfs/blocks/block.h"
 #include "ipfs/core/relay.h"
 #include "libp2p/net/ws.h"
+#include "ipfs/core/v2_listen.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/blocks/blockstore.h"
 #include "ipfs/cid/cid.h"
@@ -30,6 +31,7 @@
 #include "ipfs/pin/pin.h"
 #include "ipfs/thirdparty/ipfsaddr/ipfs_addr.h"
 #include "ipfs/routing/routing.h"
+#include "ipfs/core/v2_listen.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
 
 #ifndef C_IPFS_VERSION
@@ -685,8 +687,18 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 		return 0;
 	response->content_type = "application/json";
 
+	/* Live v2 sessions (inbound listener + dialed cache) are the
+	 * authoritative connection list; the peerstore's connection_type flag
+	 * only tracks legacy sessions reliably (#42b). Merge: peerstore-
+	 * CONNECTED entries (with their addrs) plus any v2 session peer id not
+	 * already emitted. */
+	char v2_ids[64][128];
+	int n_v2 = 0;
+	n_v2 += ipfs_v2_listen_sessions_snapshot(v2_ids + n_v2, 64 - n_v2);
+	n_v2 += ipfs_v2_dial_sessions_snapshot(v2_ids + n_v2, 64 - n_v2);
+
 	// Count connected peers and calculate buffer size
-	size_t buf_size = 32; // {"Peers":[]}
+	size_t buf_size = 32 + (size_t)n_v2 * 256; // {"Peers":[]} + v2 entries
 	struct Libp2pLinkedList* curr = local_node->peerstore->head_entry;
 	while (curr) {
 		struct PeerEntry* entry = (struct PeerEntry*)curr->item;
@@ -712,6 +724,9 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 	char* ptr = (char*)response->bytes;
 	ptr += sprintf(ptr, "{\"Peers\":[");
 	int first_peer = 1;
+	/* ids emitted from the peerstore pass, so the v2 pass can dedupe */
+	char emitted[64][128];
+	int n_emitted = 0;
 	curr = local_node->peerstore->head_entry;
 	while (curr) {
 		struct PeerEntry* entry = (struct PeerEntry*)curr->item;
@@ -725,11 +740,29 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 					first_peer = 0;
 					ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"\",\"Muxer\":\"\",\"Direction\":0}",
 						ma->string, entry->peer->id);
+					if (n_emitted < 64 && entry->peer->id != NULL) {
+						snprintf(emitted[n_emitted], 128, "%s", entry->peer->id);
+						n_emitted++;
+					}
 				}
 				addr_curr = addr_curr->next;
 			}
 		}
 		curr = curr->next;
+	}
+	/* v2 sessions not already listed (addr unknown here; peer id is what
+	 * matters to consumers like the TUI) */
+	for (int i = 0; i < n_v2; i++) {
+		int dup = 0;
+		for (int j = 0; j < n_emitted; j++)
+			if (strcmp(emitted[j], v2_ids[i]) == 0) { dup = 1; break; }
+		if (dup)
+			continue;
+		if (!first_peer)
+			ptr += sprintf(ptr, ",");
+		first_peer = 0;
+		ptr += sprintf(ptr, "{\"Addr\":\"\",\"Peer\":\"%s\",\"Latency\":\"\",\"Muxer\":\"\",\"Direction\":0}",
+			v2_ids[i]);
 	}
 	ptr += sprintf(ptr, "]}");
 	response->bytes_size = strlen((char*)response->bytes);
@@ -1806,13 +1839,21 @@ static int ipfs_core_http_process_diag_sys(struct IpfsNode* local_node, struct H
 }
 
 static int ipfs_core_http_process_stats_repo(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
 	if (!*response) return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
-	const char* msg = "{\"RepoSize\":0,\"StorageMax\":0,\"NumObjects\":0,\"RepoPath\":\"\",\"Version\":\"18\"}";
+	long long size_bytes = 0, num_objects = 0;
+	const char* repo_path = "";
+	if (local_node != NULL && local_node->repo != NULL && local_node->repo->path != NULL) {
+		repo_path = local_node->repo->path;
+		ipfs_repo_fsrepo_stat_path(repo_path, &size_bytes, &num_objects);
+	}
+	char msg[900];
+	snprintf(msg, sizeof(msg),
+		"{\"RepoSize\":%lld,\"StorageMax\":0,\"NumObjects\":%lld,\"RepoPath\":\"%s\",\"Version\":\"18\"}",
+		size_bytes, num_objects, repo_path);
 	res->bytes = (uint8_t*)malloc(strlen(msg) + 1);
 	if (!res->bytes) {
 		ipfs_core_http_response_free(res);
@@ -1831,7 +1872,22 @@ static int ipfs_core_http_process_stats_bw(struct IpfsNode* local_node, struct H
 	if (!*response) return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
-	const char* msg = "{\"TotalIn\":0,\"TotalOut\":0,\"RateIn\":0,\"RateOut\":0}";
+	/* totals from the v2 yamux payload counters; rates are deltas between
+	 * successive calls (kubo shape). Static state is fine: one API server. */
+	static unsigned long long last_in = 0, last_out = 0;
+	static time_t last_ts = 0;
+	unsigned long long total_in = 0, total_out = 0;
+	libp2p_yamux_bw_totals(&total_in, &total_out);
+	time_t now = time(NULL);
+	double elapsed = (last_ts != 0 && now > last_ts) ? (double)(now - last_ts) : 0.0;
+	double rate_in = elapsed > 0 ? (double)(total_in - last_in) / elapsed : 0.0;
+	double rate_out = elapsed > 0 ? (double)(total_out - last_out) / elapsed : 0.0;
+	last_in = total_in;
+	last_out = total_out;
+	last_ts = now;
+	char msg[160];
+	snprintf(msg, sizeof(msg), "{\"TotalIn\":%llu,\"TotalOut\":%llu,\"RateIn\":%.0f,\"RateOut\":%.0f}",
+		total_in, total_out, rate_in, rate_out);
 	res->bytes = (uint8_t*)malloc(strlen(msg) + 1);
 	if (!res->bytes) {
 		ipfs_core_http_response_free(res);

@@ -7,6 +7,7 @@
 #include <sys/file.h>
 #include <unistd.h>
 #include <errno.h>
+#include <dirent.h>
 
 #include "libp2p/utils/logger.h"
 #include "libp2p/crypto/encoding/base64.h"
@@ -1304,4 +1305,48 @@ int ipfs_repo_fsrepo_unixfs_read(const unsigned char* hash, size_t hash_length, 
 	// now get the block from the blockstore
 	retVal = ipfs_blockstore_get_unixfs(hash, hash_length, unix_fs, fs_repo);
 	return retVal;
+}
+
+/* Walk <repo_path>/blockstore summing *.data file sizes and counts.
+ * Shared by the stats/repo API endpoint and the TUI's offline fallback
+ * (c-ipfs layout: blockstore/<shard>/<shard>/*.data; depth-capped). */
+static void fsrepo_stat_walk(const char* dir, int depth, long long* size_bytes, long long* num_objects) {
+	if (depth > 4)
+		return;
+	DIR* d = opendir(dir);
+	if (d == NULL)
+		return;
+	struct dirent* e;
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.')
+			continue;
+		char p[700];
+		snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+		struct stat st;
+		if (stat(p, &st) != 0)
+			continue;
+		if (S_ISDIR(st.st_mode)) {
+			fsrepo_stat_walk(p, depth + 1, size_bytes, num_objects);
+		} else {
+			size_t nl = strlen(e->d_name);
+			if (nl >= 6 && strcmp(e->d_name + nl - 5, ".data") == 0) {
+				*size_bytes += (long long)st.st_size;
+				(*num_objects)++;
+			}
+		}
+	}
+	closedir(d);
+}
+
+int ipfs_repo_fsrepo_stat_path(const char* repo_path, long long* size_bytes, long long* num_objects) {
+	if (size_bytes != NULL)
+		*size_bytes = 0;
+	if (num_objects != NULL)
+		*num_objects = 0;
+	if (repo_path == NULL || size_bytes == NULL || num_objects == NULL)
+		return 0;
+	char blocks[600];
+	snprintf(blocks, sizeof(blocks), "%s/blockstore", repo_path);
+	fsrepo_stat_walk(blocks, 0, size_bytes, num_objects);
+	return 1;
 }

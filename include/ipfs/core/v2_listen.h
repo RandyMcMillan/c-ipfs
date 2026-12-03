@@ -85,3 +85,7 @@ struct YamuxSession;
  * stream_open failure.
  */
 struct YamuxSession* ipfs_v2_listen_session_find(const char *peer_id);
+
+/* Copy live inbound session peer ids into ids (each >=128 bytes); returns
+ * the count. Lets swarm/peers reflect v2 listener state. */
+int ipfs_v2_listen_sessions_snapshot(char ids[][128], int max);

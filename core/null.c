@@ -141,7 +141,11 @@ int ipfs_null_do_maintenance(struct IpfsNode* local_node, struct Libp2pPeer* pee
 		libp2p_logger_debug("null", "Sync message sent. Maintenance complete for node %s.\n", libp2p_peer_id_to_string(peer));
 	} else {
 		unsigned long long last_comm = libp2p_peer_last_comm(peer);
-		if (os_utils_gmtime() - last_comm > 180) {
+		/* last_comm==0 means no LEGACY session context — v2-connected peers
+		 * never have one, so the legacy ping below would instantly (and
+		 * wrongly) unmark them. Only legacy-measurable peers get this
+		 * liveness check; v2 liveness needs a v2-native check (#42). */
+		if (last_comm != 0 && os_utils_gmtime() - last_comm > 180) {
 			// try a ping, but only if we're connected
 			libp2p_logger_debug("null", "Attempting ping of %s.\n", libp2p_peer_id_to_string(peer));
 			if (peer->connection_type == CONNECTION_TYPE_CONNECTED && !local_node->routing->Ping(local_node->routing, peer)) {

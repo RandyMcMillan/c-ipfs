@@ -705,6 +705,20 @@ struct v2_session_entry {
 static struct v2_session_entry* g_v2_sessions;
 static pthread_mutex_t g_v2_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* Copy cached dialed-session peer ids into ids (each >=128 bytes); returns
+ * the count. Lets swarm/peers reflect v2 dialed state. */
+int ipfs_v2_dial_sessions_snapshot(char ids[][128], int max)
+{
+    int n = 0;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    for (struct v2_session_entry* e = g_v2_sessions; e != NULL && n < max; e = e->next) {
+        snprintf(ids[n], 128, "%s", e->peer_id);
+        n++;
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+    return n;
+}
+
 struct v2_accept_args {
     struct YamuxSession* session;
     struct IpfsNode* node;

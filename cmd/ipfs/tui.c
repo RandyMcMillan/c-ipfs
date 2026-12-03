@@ -17,6 +17,7 @@
 #include "tuibox.h"
 #include "ipfs/cmd/ipfs/tui.h"
 #include "ipfs/repo/init.h"
+#include "ipfs/repo/fsrepo/fs_repo.h"
 
 #define BW_HISTORY 96
 
@@ -138,49 +139,19 @@ static int tui_probe_api(void) {
 	return 0;
 }
 
-/* offline fallback: count blocks + bytes straight from <repo>/blockstore
- * (c-ipfs layout: blockstore/<shard>/<shard>/*.data — recurse, depth-capped) */
-static void tui_walk_blocks(const char *dir, int depth) {
-	if (depth > 4)
-		return;
-	DIR *d = opendir(dir);
-	if (d == NULL)
-		return;
-	struct dirent *e;
-	while ((e = readdir(d)) != NULL) {
-		if (e->d_name[0] == '.')
-			continue;
-		char p[700];
-		snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
-		struct stat st;
-		if (stat(p, &st) != 0)
-			continue;
-		if (S_ISDIR(st.st_mode)) {
-			tui_walk_blocks(p, depth + 1);
-		} else {
-			size_t nl = strlen(e->d_name);
-			if (nl >= 6 && strcmp(e->d_name + nl - 5, ".data") == 0) {
-				S.repo_size += (long long)st.st_size;
-				S.repo_objects++;
-			}
-		}
-	}
-	closedir(d);
-}
-
+/* offline fallback: real repo numbers via the shared fsrepo walk (10s
+ * cache — thousands of stats per refresh is wasteful) */
 static void tui_disk_repo_stats(void) {
 	static time_t last_walk = 0;
 	time_t now = time(NULL);
 	if (now - last_walk < 10)
-		return; /* 2690+ stats per refresh is wasteful; 10s cache */
+		return;
 	last_walk = now;
 	S.repo_size = 0;
 	S.repo_objects = 0;
 	if (S_repo_dir[0] == '\0')
 		return;
-	char blocks[600];
-	snprintf(blocks, sizeof(blocks), "%s/blockstore", S_repo_dir);
-	tui_walk_blocks(blocks, 0);
+	ipfs_repo_fsrepo_stat_path(S_repo_dir, &S.repo_size, &S.repo_objects);
 }
 
 static void tui_refresh(void) {
@@ -253,10 +224,33 @@ static void tui_refresh(void) {
 	if (tui_api("stats/dht", &b))
 		S.dht_peers = tui_json_ll(b.data, "Peers", 0);
 
-	if (tui_api("pubsub/ls", &b))
-		snprintf(S.pubsub, sizeof(S.pubsub), "%s", b.data);
-	else
+	if (tui_api("pubsub/ls", &b)) {
+		/* {"Topics":["a","b"]} -> "a, b"; empty -> "(no topics)" */
+		const char *p = strstr(b.data, "\"Topics\":[");
 		S.pubsub[0] = '\0';
+		if (p != NULL) {
+			p += 11;
+			size_t off = 0;
+			while (*p != '\0' && *p != ']' && off < sizeof(S.pubsub) - 4) {
+				if (*p == '"') {
+					const char *end = strchr(p + 1, '"');
+					if (end == NULL)
+						break;
+					if (off > 0)
+						off += snprintf(S.pubsub + off, sizeof(S.pubsub) - off, ", ");
+					off += snprintf(S.pubsub + off, sizeof(S.pubsub) - off, "%.*s",
+						(int)(end - p - 1), p + 1);
+					p = end + 1;
+				} else {
+					p++;
+				}
+			}
+		}
+		if (S.pubsub[0] == '\0')
+			snprintf(S.pubsub, sizeof(S.pubsub), "(no topics)");
+	} else {
+		S.pubsub[0] = '\0';
+	}
 }
 
 /* ---- rendering ---------------------------------------------------------- */

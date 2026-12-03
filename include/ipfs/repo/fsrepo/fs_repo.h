@@ -44,6 +44,13 @@ int fs_repo_open_config(struct FSRepo* repo);
  */
 int fs_repo_is_initialized(char* repo_path);
 
+/***
+ * Walk <repo_path>/blockstore for real size + object counts (shared by the
+ * stats/repo API endpoint and the TUI offline fallback).
+ * @returns 1 on success
+ */
+int ipfs_repo_fsrepo_stat_path(const char* repo_path, long long* size_bytes, long long* num_objects);
+
 /**
  * write the config file to disk
  * @param path the path to the file

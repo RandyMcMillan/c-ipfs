@@ -99,6 +99,20 @@ struct YamuxSession *ipfs_v2_listen_session_find(const char *peer_id)
     return session;
 }
 
+/* Copy live inbound session peer ids into ids (each >=128 bytes).
+ * Returns the number written. Used by swarm/peers to reflect v2 state. */
+int ipfs_v2_listen_sessions_snapshot(char ids[][128], int max)
+{
+    int n = 0;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    for (struct v2_listen_session_entry *e = g_v2_sessions; e && n < max; e = e->next) {
+        snprintf(ids[n], 128, "%s", e->peer_id);
+        n++;
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+    return n;
+}
+
 int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
 {
     if (!stream || !protocol || maxlen == 0)

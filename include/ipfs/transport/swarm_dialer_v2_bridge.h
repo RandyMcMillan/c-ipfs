@@ -60,6 +60,10 @@ struct YamuxSession* ipfs_v2_stream_session(ipfs_v2_stream_bridge_t *bridge);
 int ipfs_v2_dial_cached(const char *multiaddr_str, const char *peer_id, void *private_key,
                         struct IpfsNode *node, struct YamuxSession **out_session);
 
+/* Copy cached dialed-session peer ids into ids (each >=128 bytes); returns
+ * the count. Lets swarm/peers reflect v2 dialed state. */
+int ipfs_v2_dial_sessions_snapshot(char ids[][128], int max);
+
 /* Run the v2 client pipeline (multistream/noise/yamux/accept-loop/Identify)
  * over an already-established transport stream and cache the session under
  * peer_id. Used by ipfs_v2_dial_cached (TCP) and the circuit relay dial (the
