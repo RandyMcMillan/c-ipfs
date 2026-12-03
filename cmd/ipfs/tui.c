@@ -44,6 +44,9 @@ struct tui_state {
 	/* lifecycle (#43 phase 4): daemon start/stop from the TUI */
 	time_t starting_since; /* nonzero while a TUI-spawned daemon boots */
 	int confirm_stop;      /* x pressed; awaiting y/n */
+	/* continuous layout (#43 phase 5): eased column count for the dashboard */
+	int cols_cur;
+	int cols_target;
 	/* repo / dht */
 	long long repo_size;
 	long long repo_objects;
@@ -696,11 +699,22 @@ static void on_sel_prev(void) {
 		ui_redraw(G_U);
 }
 
-/* (Re)build all boxes for the current tab + terminal size (#43). Dashboard
- * breakpoints: >=140 cols three columns, 100-139 two, narrower stacked.
- * Called at startup, on resize, and on tab switch. */
+/* ReLU-gated continuous layout (#43 phase 5, ratatui-relu pattern):
+ * relu01 is the soft 0→1 gate; mix() multiplexes sizes through it. The
+ * dashboard's third column slides in as the terminal widens past ~115 cols
+ * instead of popping at a hard breakpoint, and resizes ease via
+ * S.cols_cur → S.cols_target on the 100ms tick. */
+static double relu01(double x) {
+	return x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x);
+}
+
+static int mixi(int a, int b, double g) {
+	return (int)((double)a + ((double)b - (double)a) * g + 0.5);
+}
+
+/* (Re)build all boxes for the current tab + eased terminal size (#43). */
 static void tui_layout(ui_t *u) {
-	int cols = u->ws.ws_col;
+	int cols = S.cols_cur > 0 ? S.cols_cur : u->ws.ws_col;
 	int rows = u->ws.ws_row;
 	ui_add(2, 1, 60, 1, 0, NULL, 0, draw_tabbar, NULL, NULL, NULL, NULL, u);
 	ui_add(UI_CENTER_X, 2, 60, 1, 0, NULL, 0, draw_header, NULL, NULL, NULL, NULL, u);
@@ -722,20 +736,24 @@ static void tui_layout(ui_t *u) {
 	} else if (S.tab == 3) { /* Node */
 		ui_add(2, 3, cols > 80 ? cols - 4 : 76, rows - 6, 0, NULL, 0, draw_node, NULL, NULL, NULL, NULL, u);
 		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · s/x node · q quit", 0, NULL, NULL, u);
-	} else if (cols >= 140) {
-		int w = (cols - 8) / 3;
-		ui_add(2, 3, w, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
-		ui_add(4 + w, 3, w, 10, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
-		ui_add(6 + 2 * w, 3, w, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
-		ui_add(6 + 2 * w, 6, w, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, 14, "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
 	} else if (cols >= 100) {
-		int w2 = cols - 54;
-		ui_add(2, 3, 48, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
-		ui_add(52, 3, w2, 10, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
-		ui_add(2, 14, 48, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
-		ui_add(2, 17, 48, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, 19, "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
+		/* continuous 2→3 column morph (#43 phase 5): the third column's
+		 * width and position are ReLU-gated on the width past ~115 cols,
+		 * so widening the terminal slides repo/pubsub from under the
+		 * bandwidth panel into their own column instead of popping */
+		double g3 = relu01(((double)cols - 115.0) / 30.0);
+		int w3 = (int)(((double)(cols - 8) / 3.0) * g3 + 0.5);
+		if (w3 < 24)
+			w3 = 0;
+		int w12 = (cols - 8 - (w3 > 0 ? w3 + 4 : 0)) / 2;
+		ui_add(2, 3, w12, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
+		ui_add(4 + w12, 3, w12, 10, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
+		int x3 = mixi(2, 6 + 2 * w12, g3);
+		int y3 = mixi(14, 3, g3);
+		int w3eff = w3 > 0 ? w3 : w12;
+		ui_add(x3, y3, w3eff, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
+		ui_add(x3, y3 + 3, w3eff, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
+		ui_text(UI_CENTER_X, mixi(19, 14, g3), "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
 	} else {
 		ui_add(2, 3, 78, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 6, 78, 8, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
@@ -758,7 +776,9 @@ static void tui_layout(ui_t *u) {
 	ui_key("n", on_confirm_no, u);
 }
 
-/* fresh winsize; 1 when it changed (0x0 ptys clamped to 80x24) */
+/* fresh winsize; on change updates u->ws and the eased-layout target.
+ * Rows apply immediately (returns 1 → caller rebuilds); column changes
+ * ease through S.cols_cur on the tick. */
 static int tui_check_resize(ui_t *u) {
 	struct winsize ws;
 	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0)
@@ -767,8 +787,12 @@ static int tui_check_resize(ui_t *u) {
 	if (ws.ws_row == 0) ws.ws_row = 24;
 	if (ws.ws_col == u->ws.ws_col && ws.ws_row == u->ws.ws_row)
 		return 0;
+	int rows_changed = ws.ws_row != u->ws.ws_row;
 	u->ws = ws;
-	return 1;
+	S.cols_target = ws.ws_col;
+	if (S.cols_cur == 0)
+		S.cols_cur = ws.ws_col;
+	return rows_changed;
 }
 
 /* tear down + rebuild the UI in place (resize, tab switch) */
@@ -822,6 +846,7 @@ int ipfs_tui(int argc, char** argv) {
 	if (u.ws.ws_col == 0) u.ws.ws_col = 80;
 	if (u.ws.ws_row == 0) u.ws.ws_row = 24;
 	G_U = &u;
+	S.cols_cur = S.cols_target = u.ws.ws_col;
 	tui_layout(&u);
 	ui_draw(&u);
 
@@ -845,6 +870,17 @@ int ipfs_tui(int argc, char** argv) {
 			break;
 		}
 		tui_pump();
+		/* eased column resize: step cols_cur toward the target (~4 ticks
+		 * for a typical drag), rebuilding as it moves — the ReLU-gated
+		 * dashboard geometry turns this into a slide */
+		if (S.cols_target > 0 && S.cols_cur != S.cols_target) {
+			int d = S.cols_target - S.cols_cur;
+			int step = d / 4;
+			if (step == 0)
+				step = d > 0 ? 1 : -1;
+			S.cols_cur += step;
+			tui_rebuild(&u);
+		}
 		time_t now = time(NULL);
 		if (now - last_cycle >= 2 && !g_cycle_active && !g_probe.active) {
 			tui_fetch_start();
