@@ -14,7 +14,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <dirent.h>
 
 #include "ipfs/cmd/cli.h"
@@ -184,6 +186,23 @@ int ipfs_cli_sync(struct CliArguments* args) {
 	sync_state_path(repo_dir, absdir, state, sizeof(state));
 	char last_root[160];
 	sync_state_load(state, last_root, sizeof(last_root));
+
+	/* One watch per directory per repo: a second instance would republish
+	 * the SAME identity-key IPNS name on every change and the two would
+	 * fight (all watches on one repo share the node identity until per-dir
+	 * keys land — #44 phase 2). flock is released by the kernel on death,
+	 * so stale locks cannot occur. */
+	char syncdir[600];
+	snprintf(syncdir, sizeof(syncdir), "%s/sync", repo_dir);
+	mkdir(syncdir, 0755);
+	char lockpath[640];
+	snprintf(lockpath, sizeof(lockpath), "%s.lock", state);
+	int lockfd = open(lockpath, O_CREAT | O_RDWR, 0644);
+	if (lockfd < 0 || flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
+		fprintf(stderr, "sync: %s is already watched by another instance (lock %s)\n",
+			absdir, lockpath);
+		return 0; /* process exits; no frees — same idiom as the early exits above */
+	}
 
 	printf("sync: watching %s every %ds%s\n", absdir, interval,
 		node->mode == MODE_API_AVAILABLE ? "" : " (no daemon — IPNS record stays local)");
