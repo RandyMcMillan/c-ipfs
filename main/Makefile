@@ -46,7 +46,7 @@ OBJS = main.o \
 	../cmd/ipfs/id.o \
 	../cmd/ipfs/get.o \
 	../cmd/ipfs/dag.o \
-	../cmd/ipfs/tui.o \
+	../cmd/ipfs/tui.o ../cmd/ipfs/verbs.o ../cmd/ipfs/sync.o \
 	../cmd/ipfs/nostr.o \
 	../cmd/*.o \
 	../commands/argument.o ../commands/command_option.o ../commands/command.o ../commands/cli/parse.o \

@@ -36,6 +36,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  stats         Operational stats (bw, repo, dht)\n");
 	fprintf(out, "  bootstrap     List configured bootstrap peers\n");
 	fprintf(out, "  shutdown      Stop the running daemon\n");
+	fprintf(out, "  sync <dir>    Keep a folder's IPNS name pointing at its freshest tree (alias: watch)\n");
 	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
 	fprintf(out, "  tui           Live node dashboard (ipfswatch-style)\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
@@ -127,6 +128,7 @@ void strip_quotes(int argc, char** argv) {
 #define BOOTSTRAP 20
 #define REFS 21
 #define BLOCK 22
+#define SYNC 23
 
 /**
  * Find out if this command line argument is part of a switch
@@ -277,6 +279,12 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("block", argv[index]) == 0) {
 		return BLOCK;
 	}
+	if (strcmp("sync", argv[index]) == 0) {
+		return SYNC;
+	}
+	if (strcmp("watch", argv[index]) == 0) {
+		return SYNC;
+	}
 	if (strcmp("dns", argv[index]) == 0) {
 		return DNS;
 	}
@@ -364,6 +372,9 @@ int main(int argc, char** argv) {
 				break;
 			case (BLOCK):
 				retVal = ipfs_cli_block(args);
+				break;
+			case (SYNC):
+				retVal = ipfs_cli_sync(args);
 				break;
 			case (DNS):
 				retVal = ipfs_dns(argc, argv);

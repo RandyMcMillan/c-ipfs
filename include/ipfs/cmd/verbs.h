@@ -10,3 +10,6 @@ int ipfs_cli_stats(struct CliArguments* args);
 int ipfs_cli_bootstrap(struct CliArguments* args);
 int ipfs_cli_refs(struct CliArguments* args);
 int ipfs_cli_block(struct CliArguments* args);
+
+/* c-ipfs sync <dir> — watch-mode auto-sync (#44 phase 1). */
+int ipfs_cli_sync(struct CliArguments* args);
