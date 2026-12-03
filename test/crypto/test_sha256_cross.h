@@ -70,8 +70,10 @@ int test_sha256_cross_impls() {
 		}
 		if (vectors[v].len == 0)
 			sha256_update(&ctx, (const unsigned char *)"", 0);
+		struct sha256 d2s;
+		sha256_done(&ctx, &d2s);
 		unsigned char d2[32];
-		sha256_done(&ctx, d2);
+		memcpy(d2, d2s.u.u8, 32);
 
 		if (memcmp(d1, d2, 32) != 0) {
 			printf("sha256 cross: IMPLEMENTATIONS DISAGREE on vector %zu\n", v);

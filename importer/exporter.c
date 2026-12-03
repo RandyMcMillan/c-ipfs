@@ -449,7 +449,7 @@ int ipfs_exporter_object_cat(struct CliArguments* args, FILE* output_file) {
 		const char ipns_prefix[] = "/ipns/";
 		const char ipfs_prefix[] = "/ipfs/";
 		char* hash = args->argv[args->verb_index + 1];
-		libp2p_logger_debug("exporter", "We're attempting to use the API for this object get of %s.\n", hash);
+		libp2p_logger_debug("exporter", "We're attempting to use the API for this cat of %s.\n", hash);
 		if (memcmp(hash, ipfs_prefix, sizeof(ipfs_prefix)-1) == 0) {
 			// skip ipfs_prefix;
 			hash += sizeof(ipfs_prefix)-1;
@@ -465,8 +465,10 @@ int ipfs_exporter_object_cat(struct CliArguments* args, FILE* output_file) {
 		}
 		struct HttpRequest* request = ipfs_core_http_request_new();
 		char* response = NULL;
-		request->command = "object";
-		request->sub_command = "get";
+		/* the cat endpoint traverses files (multi-chunk) and CID/path
+		 * arguments (#40); object/get returned only the root block */
+		request->command = "cat";
+		request->sub_command = NULL;
 		request->arguments = libp2p_utils_vector_new(1);
 		libp2p_utils_vector_add(request->arguments, hash);
 		size_t response_size = 0;
@@ -481,9 +483,17 @@ int ipfs_exporter_object_cat(struct CliArguments* args, FILE* output_file) {
 		return retVal;
 	} else {
 		libp2p_logger_debug("exporter", "API not available, using direct access.\n");
+		const char* arg = args->argv[args->verb_index+1];
+		if (strchr(arg, '/') != NULL && strncmp(arg, "/ipfs/", 6) != 0) {
+			/* CID/path offline (#40) */
+			return ipfs_exporter_cat_path(local_node, arg, output_file);
+		}
+		if (strncmp(arg, "/ipfs/", 6) == 0 && strchr(arg + 6, '/') != NULL) {
+			return ipfs_exporter_cat_path(local_node, arg + 6, output_file);
+		}
 		struct Cid* cid = NULL;
-		if ( ipfs_cid_decode_hash_from_base58((unsigned char*)args->argv[args->verb_index+1], strlen(args->argv[args->verb_index+1]), &cid) == 0) {
-			libp2p_logger_error("exporter", "Unable to decode hash from base58 [%s]\n", args->argv[args->verb_index+1]);
+		if ( ipfs_cid_decode_hash_from_base58((unsigned char*)arg, strlen(arg), &cid) == 0) {
+			libp2p_logger_error("exporter", "Unable to decode hash from base58 [%s]\n", arg);
 			return 0;
 		}
 
@@ -520,4 +530,180 @@ int ipfs_exporter_object_cat(struct CliArguments* args, FILE* output_file) {
 
 	return 0;
 
+}
+
+/* ---- CID/path resolution (#40) ------------------------------------------
+ * Shared walker for "CID/seg/seg..." arguments: decodes the head as a CID
+ * (the decode helper is multibase-aware — Qm… and bafy…/bafk… both work)
+ * and matches each segment against dag-pb link names. A final segment that
+ * names a raw leaf (no dag-pb node) is returned as a hash for the caller
+ * to serve from the blockstore. */
+
+/* returns 1 (final dag-pb node in *out_node), 2 (final segment is a raw
+ * leaf: hash in raw_hash/raw_hash_len, *out_node is the PARENT — caller
+ * frees either way), 0 on failure */
+static int exporter_walk_path(struct IpfsNode* node, const char* path,
+                              struct HashtableNode** out_node,
+                              unsigned char* raw_hash, size_t* raw_hash_len) {
+	char* copy = strdup(path);
+	if (copy == NULL)
+		return 0;
+	char* segs[64];
+	int nsegs = 0;
+	for (char* s = strtok(copy, "/"); s != NULL && nsegs < 64; s = strtok(NULL, "/"))
+		segs[nsegs++] = s;
+	if (nsegs == 0) {
+		free(copy);
+		return 0;
+	}
+	struct Cid* cid = NULL;
+	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)segs[0], strlen(segs[0]), &cid)) {
+		free(copy);
+		return 0;
+	}
+	struct HashtableNode* cur = NULL;
+	if (!ipfs_exporter_get_node(node, cid->hash, cid->hash_length, &cur) || cur == NULL) {
+		ipfs_cid_free(cid);
+		free(copy);
+		return 0;
+	}
+	ipfs_cid_free(cid);
+	for (int i = 1; i < nsegs; i++) {
+		struct NodeLink* link = cur->head_link;
+		while (link != NULL && (link->name == NULL || strcmp(link->name, segs[i]) != 0))
+			link = link->next;
+		if (link == NULL) {
+			ipfs_hashtable_node_free(cur);
+			free(copy);
+			return 0;
+		}
+		struct HashtableNode* child = NULL;
+		if (ipfs_exporter_get_node(node, link->hash, link->hash_size, &child) && child != NULL) {
+			ipfs_hashtable_node_free(cur);
+			cur = child;
+			continue;
+		}
+		if (i == nsegs - 1) {
+			/* final segment names a raw leaf */
+			size_t n = link->hash_size < 64 ? link->hash_size : 64;
+			memcpy(raw_hash, link->hash, n);
+			*raw_hash_len = n;
+			*out_node = cur;
+			free(copy);
+			return 2;
+		}
+		ipfs_hashtable_node_free(cur);
+		free(copy);
+		return 0;
+	}
+	free(copy);
+	*out_node = cur;
+	return 1;
+}
+
+/* cat "CID/path": traverse to the target and write its bytes to out. */
+int ipfs_exporter_cat_path(struct IpfsNode* local_node, const char* path, FILE* out) {
+	struct HashtableNode* n = NULL;
+	unsigned char raw_hash[64];
+	size_t raw_len = 0;
+	int rc = exporter_walk_path(local_node, path, &n, raw_hash, &raw_len);
+	if (rc == 0)
+		return 0;
+	int ok = 0;
+	if (rc == 2) {
+		/* raw leaf: CIDv1(raw, sha256=digest) — same fast path the gateway uses */
+		struct BlockstoreContext bsc;
+		bsc.fs_repo = local_node->repo;
+		struct Cid lookup;
+		lookup.version = 1;
+		lookup.codec = CID_RAW;
+		lookup.hash = raw_hash;
+		lookup.hash_length = raw_len;
+		struct Block* block = NULL;
+		if (ipfs_blockstore_get(&bsc, &lookup, &block) && block != NULL) {
+			fwrite(block->data, 1, block->data_length, out);
+			ipfs_block_free(block);
+			ok = 1;
+		}
+	} else {
+		ok = ipfs_exporter_cat_node(n, local_node, out);
+	}
+	ipfs_hashtable_node_free(n);
+	return ok;
+}
+
+/* ls "CID[/path]": kubo-shaped {"Objects":[{Hash,Links:[{Name,Hash,Size}]}]} */
+int ipfs_exporter_ls_path(struct IpfsNode* local_node, const char* path, FILE* out) {
+	struct HashtableNode* n = NULL;
+	unsigned char raw_hash[64];
+	size_t raw_len = 0;
+	int rc = exporter_walk_path(local_node, path, &n, raw_hash, &raw_len);
+	if (rc != 1) {
+		if (n != NULL)
+			ipfs_hashtable_node_free(n);
+		return 0;
+	}
+	unsigned char b58[128];
+	b58[0] = 0;
+	ipfs_cid_hash_to_base58(n->hash, n->hash_size, b58, sizeof(b58));
+	fprintf(out, "{\"Objects\":[{\"Hash\":\"%s\",\"Links\":[", b58);
+	int first = 1;
+	for (struct NodeLink* link = n->head_link; link != NULL; link = link->next) {
+		unsigned char lb[128];
+		lb[0] = 0;
+		ipfs_cid_hash_to_base58(link->hash, link->hash_size, lb, sizeof(lb));
+		fprintf(out, "%s{\"Name\":\"%s\",\"Hash\":\"%s\",\"Size\":%llu}",
+			first ? "" : ",", link->name ? link->name : "", lb,
+			(unsigned long long)link->t_size);
+		first = 0;
+	}
+	fprintf(out, "]}]}");
+	ipfs_hashtable_node_free(n);
+	return 1;
+}
+
+/* `ipfs ls <cid>[/path]` (#40): kubo-shaped link listing via the API when a
+ * daemon is up, otherwise straight from the local repo. */
+int ipfs_cli_ls(struct CliArguments* args, FILE* output_file) {
+	const char* arg = args->argv[args->verb_index + 1];
+	if (arg == NULL) {
+		fprintf(stderr, "usage: ipfs ls <cid>[/path]\n");
+		return 0;
+	}
+	if (strncmp(arg, "/ipfs/", 6) == 0)
+		arg += 6;
+	char* repo_dir = NULL;
+	if (!ipfs_repo_get_directory(args->argc, args->argv, &repo_dir)) {
+		libp2p_logger_error("exporter", "Unable to open repo: %s\n", repo_dir);
+		return 0;
+	}
+	struct IpfsNode* local_node = NULL;
+	if (!ipfs_node_offline_new(repo_dir, &local_node)) {
+		libp2p_logger_error("exporter", "Unable to create node for repo %s.\n", repo_dir);
+		return 0;
+	}
+	int retVal = 0;
+	if (local_node->mode == MODE_API_AVAILABLE) {
+		struct HttpRequest* request = ipfs_core_http_request_new();
+		char* response = NULL;
+		size_t response_size = 0;
+		request->command = "ls";
+		request->sub_command = NULL;
+		request->arguments = libp2p_utils_vector_new(1);
+		libp2p_utils_vector_add(request->arguments, (void*)arg);
+		if (ipfs_core_http_request_post(local_node, request, &response, &response_size, "", 0) &&
+		    response != NULL && response_size > 0) {
+			fwrite(response, 1, response_size, output_file);
+			fputc('\n', output_file);
+			free(response);
+			retVal = 1;
+		}
+		ipfs_core_http_request_free(request);
+	} else {
+		retVal = ipfs_exporter_ls_path(local_node, arg, output_file);
+		if (retVal)
+			fputc('\n', output_file);
+	}
+	ipfs_node_free(local_node);
+	return retVal;
 }

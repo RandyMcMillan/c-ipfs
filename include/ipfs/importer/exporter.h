@@ -60,6 +60,18 @@ int ipfs_exporter_object_cat_to_file(struct IpfsNode *local_node, unsigned char*
 int ipfs_exporter_to_filestream(const unsigned char* hash, FILE* file_descriptor, struct IpfsNode* local_node);
 
 /**
+ * cat/ls with "CID/path" arguments (#40): traverses dag-pb link names from
+ * the head CID (multibase-aware); a final raw-leaf segment is served
+ * straight from the blockstore. ls emits kubo-shaped
+ * {"Objects":[{Hash,Links:[{Name,Hash,Size}]}]}.
+ */
+int ipfs_exporter_cat_path(struct IpfsNode* local_node, const char* path, FILE* out);
+int ipfs_exporter_ls_path(struct IpfsNode* local_node, const char* path, FILE* out);
+
+/** `ipfs ls <cid>[/path]` CLI entry (API when a daemon is up, else local). */
+int ipfs_cli_ls(struct CliArguments* args, FILE* output_file);
+
+/**
  * rebuild a file based on this HashtableNode, traversing links
  * @param node the HashtableNode to start with
  * @param local_node the context

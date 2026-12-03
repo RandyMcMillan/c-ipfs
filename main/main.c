@@ -28,7 +28,8 @@ static void print_help(FILE* out) {
 	fprintf(out, "COMMANDS:\n");
 	fprintf(out, "  init          Initialize IPFS repo and generate a new keypair\n");
 	fprintf(out, "  add <path>    Add a file to IPFS\n");
-	fprintf(out, "  cat <hash>    Display the contents of an IPFS object\n");
+	fprintf(out, "  cat <hash>    Display the contents of an IPFS object (CID/path works)\n");
+	fprintf(out, "  ls <hash>     List links from an object (CID/path works)\n");
 	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
 	fprintf(out, "  tui           Live node dashboard (ipfswatch-style)\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
@@ -114,6 +115,7 @@ void strip_quotes(int argc, char** argv) {
 #define VERSION 14
 #define DAG 15
 #define TUI 16
+#define LS 17
 
 /**
  * Find out if this command line argument is part of a switch
@@ -246,6 +248,9 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("cat", argv[index]) == 0) {
 		return CAT;
 	}
+	if (strcmp("ls", argv[index]) == 0) {
+		return LS;
+	}
 	if (strcmp("dns", argv[index]) == 0) {
 		return DNS;
 	}
@@ -315,6 +320,9 @@ int main(int argc, char** argv) {
 				break;
 			case (CAT):
 				retVal = ipfs_exporter_object_cat(args, stdout);
+				break;
+			case (LS):
+				retVal = ipfs_cli_ls(args, stdout);
 				break;
 			case (DNS):
 				retVal = ipfs_dns(argc, argv);

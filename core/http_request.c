@@ -1036,6 +1036,22 @@ static int ipfs_core_http_process_block_put(struct IpfsNode* local_node, struct 
 static int ipfs_core_http_process_cat(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	if (!request->arguments || request->arguments->total < 1) return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
+	/* CID/path arguments traverse link names (#40) */
+	if (strchr(hash, '/') != NULL) {
+		*response = ipfs_core_http_response_new();
+		if (!*response) return 0;
+		struct HttpResponse* pres = *response;
+		pres->content_type = "application/octet-stream";
+		FILE* pfile = open_memstream((char**)&pres->bytes, &pres->bytes_size);
+		int pok = ipfs_exporter_cat_path(local_node, hash, pfile);
+		fclose(pfile);
+		if (!pok) {
+			ipfs_core_http_response_free(pres);
+			*response = NULL;
+			return 0;
+		}
+		return 1;
+	}
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
 		return 0;
@@ -1940,6 +1956,21 @@ static int ipfs_core_http_process_stats_bitswap(struct IpfsNode* local_node, str
 static int ipfs_core_http_process_ls(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	if (!request->arguments || request->arguments->total < 1) return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
+	/* CID/path arguments traverse link names (#40); the walker also serves
+	 * plain CIDs, so use it whenever it can */
+	{
+		*response = ipfs_core_http_response_new();
+		if (!*response) return 0;
+		struct HttpResponse* pres = *response;
+		pres->content_type = "application/json";
+		FILE* pfile = open_memstream((char**)&pres->bytes, &pres->bytes_size);
+		int pok = ipfs_exporter_ls_path(local_node, hash, pfile);
+		fclose(pfile);
+		if (pok)
+			return 1;
+		ipfs_core_http_response_free(pres);
+		*response = NULL;
+	}
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
 		return 0;
