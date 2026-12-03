@@ -807,9 +807,47 @@ static void tui_rebuild(ui_t *u) {
 	ui_draw(u);
 }
 
+static int tui_help(void) {
+	printf(
+"c-ipfs tui — live node dashboard (alias: watch) — #43\n"
+"\n"
+"USAGE\n"
+"  c-ipfs tui [--help]\n"
+"\n"
+"  Pure consumer of the local daemon's HTTP API (port from the repo\n"
+"  config, probing 5011/5001 as fallbacks). Fully independent of the\n"
+"  daemon lifecycle: runs with no daemon (on-disk repo stats), recovers\n"
+"  when one starts, and can start/stop the node itself.\n"
+"\n"
+"TABS (h/l or left/right arrows to switch)\n"
+"  Dashboard   bandwidth totals+rates+sparklines, peers, repo, dht, pubsub\n"
+"              (three-column layout slides in as the terminal widens)\n"
+"  Peers       master/detail: peer list with selection + id/addr detail\n"
+"  PubSub      subscribed gossipsub topics\n"
+"  Node        version, api endpoint, repo path, object counts, bw totals\n"
+"\n"
+"KEYS\n"
+"  h/l, <-/->  switch tabs\n"
+"  j/k, dn/up  select a peer (Peers tab)\n"
+"  s           start the daemon (when none is running)\n"
+"  x           stop the daemon (asks y/n)\n"
+"  q           quit (a running daemon is left alone)\n"
+"\n"
+"ENVIRONMENT\n"
+"  IPFS_PATH   repo to watch (default ~/.c-ipfs)\n"
+"\n"
+"EXAMPLES\n"
+"  c-ipfs daemon\n"
+"  c-ipfs tui\n");
+	return 1;
+}
+
 int ipfs_tui(int argc, char** argv) {
 	(void)argc;
 	(void)argv;
+	for (int i = 1; i < argc; i++)
+		if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)
+			return tui_help();
 	memset(&S, 0, sizeof(S));
 
 	/* API port from the repo config (default 5001) */

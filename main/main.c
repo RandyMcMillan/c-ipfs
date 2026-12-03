@@ -158,6 +158,61 @@ int get_cli_verb(int argc, char** argv) {
 /***
  * Basic parsing of command line arguments to figure out where the user wants to go
  */
+/* per-verb --help (kubo-style). Verbs that self-handle --help (tui) are
+ * not intercepted here. Returns 1 when the verb had an entry. */
+static int print_verb_help(const char* verb) {
+	struct { const char* verb; const char* text; } entries[] = {
+		{ "daemon",
+"USAGE\n  c-ipfs daemon\n\n"
+"  Start the long-running node: v2 swarm listener (noise/yamux),\n"
+"  identify/ping/bitswap/kad/gossipsub/relay/autonat/dcutr handlers,\n"
+"  legacy API (Addresses.API) + kubo RPC (:5011), gateway\n"
+"  (Addresses.Gateway), mDNS, autorelay, and the nostr relay when\n"
+"  Nostr.Relay.Enabled. Stop with 'c-ipfs shutdown' or the TUI's x key.\n" },
+		{ "add",
+"USAGE\n  c-ipfs add [-r] [--ignore-rules-path <file>] <path>\n\n"
+"  Add a file or directory; prints kubo-identical CIDs. Honors\n"
+"  .ipfsignore at the walk root plus the global ~/.config/c-ipfs/ignore.\n" },
+		{ "cat",
+"USAGE\n  c-ipfs cat <cid>\n\n"
+"  Print an object's data (raw blocks and dag-pb files; 'cid/path'\n"
+"  resolution is #40). For directory paths use the gateway:\n"
+"  http://127.0.0.1:8080/ipfs/<cid>/<path>\n" },
+		{ "get",
+"USAGE\n  c-ipfs get <cid>\n\n  Download an object (online fetch, directory recursion).\n" },
+		{ "swarm",
+"USAGE\n  c-ipfs swarm connect <multiaddr>\n  c-ipfs swarm peers\n\n"
+"  Manage p2p connections. peers lists live v2 + legacy sessions.\n" },
+		{ "name",
+"USAGE\n  c-ipfs name publish <cid>\n  c-ipfs name resolve <peer|/ipns/...>\n\n"
+"  Signed IPNS v2 records; publish propagates via DHT + pubsub.\n" },
+		{ "ping",
+"USAGE\n  c-ipfs ping <multiaddr|peer>\n\n  Measure latency to a peer (/ipfs/ping/1.0.0).\n" },
+		{ "dag",
+"USAGE\n  c-ipfs dag import <file.car|->\n  c-ipfs dag export <cid>\n\n"
+"  CAR v1 import/export, kubo-compatible both directions.\n" },
+		{ "pubsub",
+"USAGE\n  c-ipfs pubsub pub <peer-multiaddr> <topic> <msg>\n"
+"  c-ipfs pubsub sub <peer-multiaddr> <topic> [secs]\n\n"
+"  Gossipsub publish/subscribe (signed, strictly verified).\n" },
+		{ "nostr",
+"USAGE\n  c-ipfs nostr <publish|repo|patch|issue|sync|...>\n\n"
+"  Nostr hybrid: kind-1064/39078 publishing, NIP-34 git events, PIP\n"
+"  manifests. 'c-ipfs nostr' alone prints its subcommand help.\n" },
+		{ "id",
+"USAGE\n  c-ipfs id\n\n  Show this node's identity and addresses.\n" },
+		{ "version",
+"USAGE\n  c-ipfs version\n\n  Show version and repo-format information.\n" },
+	};
+	for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
+		if (strcmp(verb, entries[i].verb) == 0) {
+			printf("%s — c-ipfs (Kubo-compatible)\n\n%s", verb, entries[i].text);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 int parse_arguments(int argc, char** argv) {
 	int saw_help = 0;
 	for (int i = 1; i < argc; i++) {
@@ -170,8 +225,12 @@ int parse_arguments(int argc, char** argv) {
 		return HELP;
 	}
 	if (strcmp("help", argv[index]) == 0) {
+		if (argc > index + 1 && print_verb_help(argv[index + 1]))
+			exit(0);
 		return HELP;
 	}
+	if (saw_help && print_verb_help(argv[index]))
+		exit(0);
 	if (saw_help && strcmp("swarm", argv[index]) == 0) {
 		return SWARM;
 	}

@@ -65,9 +65,9 @@ static int nostr_resolve_hash_arg(int argc, char** argv, char out_hex[65]) {
     } else {
         sha256_update(&ctx, (const unsigned char *)src, strlen(src));
     }
-    unsigned char digest[32];
-    sha256_done(&ctx, digest);
-    hex_encode(digest, 32, out_hex, 65);
+    struct sha256 digest;
+    sha256_done(&ctx, &digest);
+    hex_encode(digest.u.u8, 32, out_hex, 65);
     out_hex[64] = '\0';
     return 1;
 }
