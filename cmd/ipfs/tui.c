@@ -127,27 +127,54 @@ static int tui_json_str(const char *json, const char *key, char *out, size_t cap
 	return 1;
 }
 
-/* ---- refresh ------------------------------------------------------------ */
+/* ---- refresh: curl_multi fan-out + async.h probe chain (#43 phase 3) ----
+ *
+ * The seven endpoint fetches are a fan-out/fan-in — one CURLM* carries them
+ * in parallel and a pending-mask detects completion. The SEQUENTIAL part
+ * (probe ladder when the daemon is down: config port → 5011 → 5001) is an
+ * async.h stackless coroutine pumped by the same loop. No threads, no
+ * blocking calls; the main loop ticks at ~100ms so keys, resize and the
+ * starting-daemon countdown stay live while fetches are in flight. */
 
-/* probe candidate API ports (config, kubo-RPC 5011, kubo default 5001) and
- * keep the first that answers; runs while the daemon is down so the TUI
- * recovers on its own when a daemon starts */
-static int tui_probe_api(void) {
-	int candidates[4];
-	int n = 0;
-	candidates[n++] = S.api_port;
-	if (S.api_port != 5011) candidates[n++] = 5011;
-	if (S.api_port != 5001) candidates[n++] = 5001;
-	struct http_buf b;
-	for (int i = 0; i < n; i++) {
-		int save = S.api_port;
-		S.api_port = candidates[i];
-		if (tui_api("version", &b)) {
-			return 1; /* keep the working port */
-		}
-		S.api_port = save;
-	}
-	return 0;
+#include "../../async/async.h"
+
+#define EP_ID 0
+#define EP_VERSION 1
+#define EP_BW 2
+#define EP_PEERS 3
+#define EP_REPO 4
+#define EP_DHT 5
+#define EP_PUBSUB 6
+#define EP_COUNT 7
+static const char *EP_CMD[EP_COUNT] = {
+	"id", "version", "stats/bw", "swarm/peers?verbosity=0",
+	"stats/repo", "stats/dht", "pubsub/ls"
+};
+static CURLM *g_multi = NULL;
+static CURL *g_easy[EP_COUNT];
+static struct http_buf g_ebuf[EP_COUNT];
+static int g_ep_ok[EP_COUNT];
+static unsigned g_pending;      /* bit i set while endpoint i is in flight */
+static int g_cycle_active;
+static int g_data_dirty;        /* a cycle applied fresh data — redraw */
+
+static CURL *tui_easy_new(const char *cmd, int port, struct http_buf *buf) {
+	char url[256];
+	snprintf(url, sizeof(url), "http://127.0.0.1:%d/api/v0/%s", port, cmd);
+	CURL *c = curl_easy_init();
+	if (c == NULL)
+		return NULL;
+	buf->len = 0;
+	buf->data[0] = '\0';
+	curl_easy_setopt(c, CURLOPT_URL, url);
+	curl_easy_setopt(c, CURLOPT_POST, 1L);
+	curl_easy_setopt(c, CURLOPT_POSTFIELDS, "");
+	curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, tui_http_cb);
+	curl_easy_setopt(c, CURLOPT_WRITEDATA, buf);
+	curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, 900L);
+	curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 400L);
+	curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+	return c;
 }
 
 /* offline fallback: real repo numbers via the shared fsrepo walk (10s
@@ -165,11 +192,82 @@ static void tui_disk_repo_stats(void) {
 	ipfs_repo_fsrepo_stat_path(S_repo_dir, &S.repo_size, &S.repo_objects);
 }
 
-static void tui_refresh(void) {
-	struct http_buf b;
-	S.daemon_up = tui_api("id", &b);
-	if (!S.daemon_up)
-		S.daemon_up = tui_probe_api();
+static void tui_fetch_start(void) {
+	if (g_multi == NULL || g_pending != 0 || g_cycle_active)
+		return;
+	g_cycle_active = 1;
+	for (int i = 0; i < EP_COUNT; i++) {
+		g_ep_ok[i] = 0;
+		g_easy[i] = tui_easy_new(EP_CMD[i], S.api_port, &g_ebuf[i]);
+		if (g_easy[i] != NULL && curl_multi_add_handle(g_multi, g_easy[i]) == CURLM_OK)
+			g_pending |= 1u << i;
+		else if (g_easy[i] != NULL) {
+			curl_easy_cleanup(g_easy[i]);
+			g_easy[i] = NULL;
+		}
+	}
+	if (g_pending == 0)
+		g_cycle_active = 0;
+}
+
+/* probe ladder coroutine (sequential: only runs while the daemon is down) */
+struct probe_task {
+	async_state; /* expands to the unsigned _async_k continuation field */
+	int active;
+	int idx;
+	int ports[3];
+	int nports;
+	int fetch_done; /* the pump sets this when the probe easy completes */
+	int fetch_ok;
+	CURL *easy;
+	struct http_buf buf;
+};
+static struct probe_task g_probe;
+
+static void probe_fetch_start(struct probe_task *t) {
+	t->fetch_done = 0;
+	t->fetch_ok = 0;
+	t->easy = tui_easy_new("version", t->ports[t->idx], &t->buf);
+	if (t->easy == NULL || curl_multi_add_handle(g_multi, t->easy) != CURLM_OK) {
+		if (t->easy != NULL)
+			curl_easy_cleanup(t->easy);
+		t->easy = NULL;
+		t->fetch_done = 1;
+	}
+}
+
+static async probe_run(struct probe_task *t) {
+	async_begin(t);
+	for (t->idx = 0; t->idx < t->nports; t->idx++) {
+		probe_fetch_start(t);
+		await(t->fetch_done);
+		if (t->fetch_ok) {
+			S.api_port = t->ports[t->idx];
+			t->active = 0;
+			tui_fetch_start(); /* found a live daemon — full cycle now */
+			async_exit;
+		}
+	}
+	t->active = 0;
+	async_end(t);
+}
+
+static void probe_begin(struct probe_task *t) {
+	if (t->active || g_multi == NULL)
+		return;
+	int cur = S.api_port;
+	int n = 0;
+	t->ports[n++] = cur;
+	if (cur != 5011) t->ports[n++] = 5011;
+	if (cur != 5001) t->ports[n++] = 5001;
+	t->nports = n;
+	t->active = 1;
+	async_init(t);
+}
+
+/* parse one completed fan-out cycle into S (the old tui_refresh body) */
+static void tui_apply(void) {
+	S.daemon_up = g_ep_ok[EP_ID];
 	if (S.daemon_up)
 		S.starting_since = 0; /* a starting daemon arrived */
 	if (!S.daemon_up) {
@@ -186,17 +284,18 @@ static void tui_refresh(void) {
 		S.dht_peers = 0;
 		S.pubsub[0] = '\0';
 		tui_disk_repo_stats();
+		probe_begin(&g_probe);
 		return;
 	}
-	tui_json_str(b.data, "ID", S.peer_id, sizeof(S.peer_id));
+	tui_json_str(g_ebuf[EP_ID].data, "ID", S.peer_id, sizeof(S.peer_id));
 
-	if (tui_api("version", &b))
-		tui_json_str(b.data, "Version", S.version, sizeof(S.version));
+	if (g_ep_ok[EP_VERSION])
+		tui_json_str(g_ebuf[EP_VERSION].data, "Version", S.version, sizeof(S.version));
 
 	/* bandwidth: totals from the API, rates from our own deltas */
-	if (tui_api("stats/bw", &b)) {
-		long long in = tui_json_ll(b.data, "TotalIn", 0);
-		long long out = tui_json_ll(b.data, "TotalOut", 0);
+	if (g_ep_ok[EP_BW]) {
+		long long in = tui_json_ll(g_ebuf[EP_BW].data, "TotalIn", 0);
+		long long out = tui_json_ll(g_ebuf[EP_BW].data, "TotalOut", 0);
 		time_t now = time(NULL);
 		if (S.last_bw_poll != 0 && now > S.last_bw_poll) {
 			double dt = (double)(now - S.last_bw_poll);
@@ -216,11 +315,11 @@ static void tui_refresh(void) {
 		S.bw_hist_out[BW_HISTORY - 1] = (double)S.bw_rate_out;
 	}
 
-	if (tui_api("swarm/peers?verbosity=0", &b)) {
+	if (g_ep_ok[EP_PEERS]) {
 		/* entries are {"Addr":"...","Peer":"...",...} — collect id+addr
 		 * pairs (kubo field names) for the master/detail peers tab */
 		S.peer_count = 0;
-		const char *p = b.data;
+		const char *p = g_ebuf[EP_PEERS].data;
 		int slot = 0;
 		while ((p = strstr(p, "\"Addr\":\"")) != NULL && S.peer_count < 100000) {
 			p += 8;
@@ -253,16 +352,16 @@ static void tui_refresh(void) {
 			S.peer_sel = slot > 0 ? slot - 1 : 0;
 	}
 
-	if (tui_api("stats/repo", &b)) {
-		S.repo_size = tui_json_ll(b.data, "RepoSize", 0);
-		S.repo_objects = tui_json_ll(b.data, "NumObjects", 0);
+	if (g_ep_ok[EP_REPO]) {
+		S.repo_size = tui_json_ll(g_ebuf[EP_REPO].data, "RepoSize", 0);
+		S.repo_objects = tui_json_ll(g_ebuf[EP_REPO].data, "NumObjects", 0);
 	}
-	if (tui_api("stats/dht", &b))
-		S.dht_peers = tui_json_ll(b.data, "Peers", 0);
+	if (g_ep_ok[EP_DHT])
+		S.dht_peers = tui_json_ll(g_ebuf[EP_DHT].data, "Peers", 0);
 
-	if (tui_api("pubsub/ls", &b)) {
+	if (g_ep_ok[EP_PUBSUB]) {
 		/* {"Topics":["a","b"]} -> "a, b"; empty -> "(no topics)" */
-		const char *p = strstr(b.data, "\"Topics\":[");
+		const char *p = strstr(g_ebuf[EP_PUBSUB].data, "\"Topics\":[");
 		S.pubsub[0] = '\0';
 		if (p != NULL) {
 			p += 11;
@@ -286,6 +385,48 @@ static void tui_refresh(void) {
 			snprintf(S.pubsub, sizeof(S.pubsub), "(no topics)");
 	} else {
 		S.pubsub[0] = '\0';
+	}
+}
+
+/* drive curl_multi; deliver completions to the endpoint slots or the probe
+ * coroutine; apply the cycle when the fan-in completes */
+static void tui_pump(void) {
+	if (g_multi == NULL)
+		return;
+	int running = 0;
+	curl_multi_perform(g_multi, &running);
+	int msgs = 0;
+	CURLMsg *m;
+	while ((m = curl_multi_info_read(g_multi, &msgs)) != NULL) {
+		if (m->msg != CURLMSG_DONE)
+			continue;
+		CURL *e = m->easy_handle;
+		long code = 0;
+		curl_easy_getinfo(e, CURLINFO_RESPONSE_CODE, &code);
+		int ok = (m->data.result == CURLE_OK && code == 200);
+		curl_multi_remove_handle(g_multi, e);
+		curl_easy_cleanup(e);
+		if (g_probe.active && e == g_probe.easy) {
+			g_probe.easy = NULL;
+			g_probe.fetch_ok = ok;
+			g_probe.fetch_done = 1;
+			continue;
+		}
+		for (int i = 0; i < EP_COUNT; i++) {
+			if (g_easy[i] == e) {
+				g_easy[i] = NULL;
+				g_ep_ok[i] = ok;
+				g_pending &= ~(1u << i);
+				break;
+			}
+		}
+	}
+	if (g_probe.active)
+		probe_run(&g_probe);
+	if (g_cycle_active && g_pending == 0) {
+		g_cycle_active = 0;
+		tui_apply();
+		g_data_dirty = 1;
 	}
 }
 
@@ -370,15 +511,32 @@ static void on_quit() {
 
 /* ---- lifecycle: start/stop the node from the TUI (#43 phase 4) --------- */
 
-#include <mach-o/dyld.h>
 #include <signal.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+/* path of the running binary (for re-exec as "daemon") */
+static int tui_self_exe(char *out, size_t cap) {
+#ifdef __APPLE__
+	uint32_t n = (uint32_t)cap;
+	if (_NSGetExecutablePath(out, &n) != 0)
+		return -1;
+	return 0;
+#else
+	ssize_t r = readlink("/proc/self/exe", out, cap - 1);
+	if (r <= 0)
+		return -1;
+	out[r] = '\0';
+	return 0;
+#endif
+}
 
 static void on_start_daemon(void) {
 	if (S.daemon_up || S.starting_since != 0)
 		return;
 	char exe[1024];
-	uint32_t n = sizeof(exe);
-	if (_NSGetExecutablePath(exe, &n) != 0)
+	if (tui_self_exe(exe, sizeof(exe)) != 0)
 		return;
 	pid_t pid = fork();
 	if (pid == 0) {
@@ -654,7 +812,8 @@ int ipfs_tui(int argc, char** argv) {
 	}
 
 	curl_easy_init();
-	tui_refresh();
+	g_multi = curl_multi_init();
+	tui_fetch_start(); /* first cycle; data lands within ~100-400ms */
 
 	ui_t u;
 	ui_new(0, &u);
@@ -666,11 +825,14 @@ int ipfs_tui(int argc, char** argv) {
 	tui_layout(&u);
 	ui_draw(&u);
 
-	/* poll-based loop: keys handled via tuibox, refresh on a 2s tick,
-	 * layout rebuilt live on resize (tab switches rebuild via callbacks) */
+	/* ~100ms loop: keys + resize stay live while fetches are in flight;
+	 * a new fan-out cycle starts every 2s; redraw only on fresh data, the
+	 * starting-daemon countdown tick, keys, or resize */
+	time_t last_cycle = time(NULL);
+	time_t last_countdown = 0;
 	while (!tui_quit) {
 		struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
-		int pr = poll(&pfd, 1, 2000);
+		int pr = poll(&pfd, 1, 100);
 		if (tui_check_resize(&u))
 			tui_rebuild(&u);
 		if (pr > 0 && (pfd.revents & POLLIN)) {
@@ -679,16 +841,30 @@ int ipfs_tui(int argc, char** argv) {
 			if (n <= 0)
 				break;
 			_ui_update(buf, n, &u);
-		} else if (pr == 0) {
-			tui_refresh();
-			ui_redraw(&u);
-		} else {
+		} else if (pr < 0) {
 			break;
+		}
+		tui_pump();
+		time_t now = time(NULL);
+		if (now - last_cycle >= 2 && !g_cycle_active && !g_probe.active) {
+			tui_fetch_start();
+			last_cycle = now;
+		}
+		/* the starting-daemon countdown text changes every second */
+		if (!S.daemon_up && S.starting_since != 0 && now != last_countdown) {
+			last_countdown = now;
+			g_data_dirty = 1;
+		}
+		if (g_data_dirty) {
+			g_data_dirty = 0;
+			ui_redraw(&u);
 		}
 	}
 
 	G_U = NULL;
 	ui_free(&u);
+	if (g_multi != NULL)
+		curl_multi_cleanup(g_multi);
 	curl_easy_cleanup(NULL);
 	return 1;
 }
