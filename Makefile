@@ -41,6 +41,9 @@ all: prepare $(SUBMODULES) $(MODULES) $(SCRIPTS) build-test-module
 # with the submodule (re)builds and links against half-written archives.
 $(SUBMODULES): prepare
 $(MODULES): $(SUBMODULES)
+# main links every other module's objects and its Makefile globs them at
+# parse time — on a clean tree the globs stay literal unless main runs LAST.
+main: $(filter-out main,$(MODULES))
 $(SCRIPTS): $(MODULES)
 
 clean: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) clean-$(SCRIPTS) clean-build-test-module

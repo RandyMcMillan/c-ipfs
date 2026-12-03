@@ -49,8 +49,9 @@ ubuntu-24.04, IPv6):
 - gateway `http://209.38.92.146:8080` (`/ipfs/`, incl. raw-CID fast path)
 - NIP-01 nostr relay `ws://209.38.92.146:7777` (Nostr.Relay.Enabled)
 - systemd unit `c-ipfs.service` (IPFS_PATH=/root/.c-ipfs, restart=always)
-- deploy cron every 15 min: pull master → serial `make all` (the -j8
-  nostril/sha256.o race) → restart on change; log `/var/log/c-ipfs-deploy.log`
+- deploy cron every 15 min: pull master → `make all` → restart on change;
+  log `/var/log/c-ipfs-deploy.log` (the -j races were fixed in e28cc8b+; the
+  deploy script still builds serially, which is simply safe)
 
 Lifecycle: `scripts/do-public-node.sh` (create/provision/verify/ssh/destroy;
 TOKEN from keychain `digital-ocean-shared-api-key`).
