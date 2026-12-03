@@ -14,6 +14,7 @@
 #include "ipfs/cmd/ipfs/id.h"
 #include "ipfs/cmd/ipfs/get.h"
 #include "ipfs/cmd/ipfs/dag.h"
+#include "ipfs/cmd/ipfs/tui.h"
 #include "ipfs/cmd/ipfs/nostr.h"
 #include "ipfs/namesys/name.h"
 
@@ -29,6 +30,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  add <path>    Add a file to IPFS\n");
 	fprintf(out, "  cat <hash>    Display the contents of an IPFS object\n");
 	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
+	fprintf(out, "  tui           Live node dashboard (ipfswatch-style)\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
 	fprintf(out, "  id            Show IPFS node identity\n");
 	fprintf(out, "  object get    Get a dag object\n");
@@ -111,6 +113,7 @@ void strip_quotes(int argc, char** argv) {
 #define NOSTR 13
 #define VERSION 14
 #define DAG 15
+#define TUI 16
 
 /**
  * Find out if this command line argument is part of a switch
@@ -214,6 +217,9 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("dag", argv[index]) == 0) {
 		return DAG;
 	}
+	if (strcmp("tui", argv[index]) == 0 || strcmp("watch", argv[index]) == 0) {
+		return TUI;
+	}
 	if (strcmp("version", argv[index]) == 0) {
 		return VERSION;
 	}
@@ -314,6 +320,9 @@ int main(int argc, char** argv) {
 				break;
 			case (DAG):
 				retVal = ipfs_dag(argc, argv);
+				break;
+			case (TUI):
+				retVal = ipfs_tui(argc, argv);
 				break;
 			case (VERSION):
 				printf("c-ipfs version %s\n", C_IPFS_VERSION);

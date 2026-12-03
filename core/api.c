@@ -962,10 +962,32 @@ void *api_connection_thread (void *ptr)
 			read_func = read_chunked;
 		}
 
-		if (!read_func(s, &req, body, r - (body - buf))) {
-			libp2p_logger_error("api", "fail read_func.\n");
-			write_cstr (s, HTTP_500);
-			goto quit;
+		/* A bare POST (no Content-Length, not chunked) has NO body: reading
+		 * anyway parked every such request in a 5s select before the
+		 * handler ever ran — the whole API answered in 5.01s flat. */
+		size_t body_expected = 0;
+		{
+			const char *cl = NULL;
+			for (const char *h = req.buf + req.header; h && *h && h < req.buf + req.body; ) {
+				if (strncasecmp(h, "Content-Length:", 15) == 0) {
+					cl = h + 15;
+					break;
+				}
+				const char *nl = strchr(h, '\n');
+				if (nl == NULL || nl >= req.buf + req.body)
+					break;
+				h = nl + 1;
+			}
+			if (cl != NULL)
+				body_expected = (size_t)strtoul(cl, NULL, 10);
+		}
+		size_t body_buffered = (size_t)(r - (body - buf));
+		if (read_func == read_chunked || body_expected > body_buffered) {
+			if (!read_func(s, &req, body, body_buffered)) {
+				libp2p_logger_error("api", "fail read_func.\n");
+				write_cstr (s, HTTP_500);
+				goto quit;
+			}
 		}
 
 		if (strncmp(req.buf + req.method, "GET", 3)==0) {
