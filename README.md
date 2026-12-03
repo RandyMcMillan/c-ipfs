@@ -1,14 +1,85 @@
 # C-IPFS
-IPFS implementation in C, (not just an API client library).
+IPFS implementation in C (not just an API client library) — daemon, CLI, TUI,
+and a nostr+git hybrid protocol, tracking Kubo v0.43 interoperability.
 
-## Quick start for users:
-* **ipfs init** to create an ipfs repository on your machine
-* **ipfs add MyFile.txt** to add a file to the repository, will return with a hash that can be used to retrieve the file.
-* **ipfs cat _hash_** to retrieve a file from the repository
+## Quick start
+
+```bash
+git submodule update --init --recursive
+make all
+./main/ipfs init
+./main/ipfs daemon
+```
+
+Then, from another shell:
+
+```bash
+./main/ipfs add MyFile.txt      # prints a CID
+./main/ipfs cat <cid>           # retrieve it
+./main/ipfs get <cid> -o out/   # recursive export (directories supported)
+./main/ipfs tui                 # live node dashboard
+```
+
+`make install PREFIX=$HOME/.local` installs `c-ipfs` (and libraries) so it can
+be put on PATH; `BIN_NAME=ipfs` if you want the plain name.
+
+## Highlights
+
+- **Official IPFS WebUI works against c-ipfs** — connect, Status (shows
+  `AGENT c-ipfs`), Peers map/table, Settings. One command runs the whole
+  loop (fetches the official webui release CAR, extracts it with c-ipfs
+  itself, serves it same-origin, and runs the API contract gate):
+
+  ```bash
+  make webui-test            # OPEN=1 opens a browser
+  ```
+
+- **Kubo-compatible HTTP API** (`/api/v0`): version, id, add/cat/ls/get,
+  refs, block, dag (CAR import/export), pin, repo/stat, stats/{bw,repo,dht},
+  swarm/{peers,connect}, name (IPNS), dns, dht, config, commands, and more.
+  The webui contract is regression-gated against BOTH c-ipfs and kubo in CI
+  (binary-swap differential).
+
+- **libp2p v2 stack in C** (c-libp2p submodule): noise, yamux, multistream,
+  identify (+ observedAddr), TCP + WebSocket transports, circuit relay v2
+  (client + hop/serve), DCUtR hole punching (verified kubo↔c-ipfs over real
+  NATs in CI), autorelay, mDNS, gossipsub mini-hub.
+
+- **Terminal dashboard**: `c-ipfs tui` — responsive multi-tab UI (bandwidth
+  sparklines, peers master/detail, pubsub, node lifecycle keys), works
+  against a live daemon or offline repo stats.
+
+- **Folder sync**: `c-ipfs sync <dir>` (alias `watch`) keeps a directory's
+  IPNS name pointing at its freshest tree — add on change, pin, republish.
+  Multiple watches per repo supported (one per directory).
+
+- **Blossom server** (BUD-01/04/05/06) on the gateway port: nostr-authed
+  blob upload/serve where small blobs' CIDv1 IS their sha256 — Blossom
+  blobs are ordinary IPFS content.
+
+- **NIP-01 nostr relay** built in, plus `/nostr/1.0.0` (nostr events as a
+  libp2p stream) bridged to a gossipsub topic, all on one verified event
+  store.
+
+## Testing
+
+```bash
+make test-all              # every maintained suite, auto-skipping missing deps
+make test-all NETWORK=1    # + public-network suites
+make nat-test ROLE=relay   # two-machine NAT/relay/DCUtR test (see scripts/nat-test.sh)
+```
+
+`make test-all` runs the C battery (157 tests) plus the sync/tui/nostr/
+blossom/webui gates, kubo-interop suites (noise, swarm, relay, IPNS-pubsub,
+webui contract as the kubo control, NAT triangle), and helia (JS libp2p)
+interop — each suite skips cleanly when its dependency (kubo, node,
+helia deps, lsquic build) is absent. CI runs the same gates on every push,
+plus nightly real-NAT DCUtR over cloud droplets.
 
 ## Nostr Hybrid Protocol
 
-This fork adds a **nostr + ipfs + git** hybrid protocol for decentralized discovery, storage, and versioning.
+This fork adds a **nostr + ipfs + git** hybrid protocol for decentralized
+discovery, storage, and versioning.
 
 ### CLI
 
@@ -42,11 +113,14 @@ ipfs nostr publish --cid Qm... --seckey 0000...0001
 ./scripts/selfhost.sh
 ```
 
-Archives tracked source files, adds the tarball to IPFS, and emits a signed nostr event announcing the CID.
+Archives tracked source files, adds the tarball to IPFS, and emits a signed
+nostr event announcing the CID.
 
 ### RBSR — Range-Based Set Reconciliation
 
-Repo state events carry an RBSR fingerprint instead of raw refs. Two peers can efficiently agree on which refs differ using binary bisection of range fingerprints (count + XOR checksum). See `rbsr/` and `nostr/README.md`.
+Repo state events carry an RBSR fingerprint instead of raw refs. Two peers
+can efficiently agree on which refs differ using binary bisection of range
+fingerprints (count + XOR checksum). See `rbsr/` and `nostr/README.md`.
 
 ## For techies (ipfs spec docs):
 * [getting started](https://github.com/ipfs/specs/blob/master/overviews/implement-ipfs.md)
@@ -61,6 +135,8 @@ versioned interoperability target for this implementation. The corresponding
 [`ipfs-compatibility-matrix.json`](ipfs-compatibility-matrix.json) records the
 current source-backed audit, gaps, and evidence. A feature is conformant only
 after its matrix entry has interoperability test evidence.
+[`PROTOCOL_GAPS.md`](PROTOCOL_GAPS.md) is the living, numbered ledger of what
+works, what's partial, and what's next.
 
 ## Prerequisites: To compile the C version you will need, all included as submodules:
 * [lmdb](https://github.com/jmjatlanta/lmdb)
@@ -79,4 +155,7 @@ make all
 
 ## CI
 
-GitHub Actions builds on Ubuntu (20.04, 22.04, latest) and macOS (13, latest) with smoke tests for init, add/cat, nostr publish/repo/state/patch/issue/grasp/verify, and IPFS sync loops.
+GitHub Actions builds on Ubuntu and macOS with smoke tests (init, add/cat,
+selfhost) and the full battery, plus dedicated workflows: kubo-interop
+(including the webui binary-swap differential), helia-interop (JS libp2p +
+nostr-tools), and a nightly real-NAT DCUtR run against cloud droplets.

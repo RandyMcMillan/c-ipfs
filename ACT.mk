@@ -28,7 +28,13 @@ else
 ACT_ARCH_FLAG := --container-architecture $(ACT_CONTAINER_ARCH)
 endif
 
-ACT_BASE_FLAGS := -v $(ACT_PLATFORM_OVERRIDES) $(ACT_ARCH_FLAG)
+# setup-node extracts Node into RUNNER_TOOL_CACHE; on Apple Silicon hosts
+# that path can land on a macOS bind mount where tar dies with "Cannot open:
+# Function not implemented" (ENOSYS on unsupported fs ops — seen on the M1
+# in the nat-triangle job). Point the tool cache and runner temp at
+# container-local storage so extraction stays off the mount.
+ACT_BASE_FLAGS := -v $(ACT_PLATFORM_OVERRIDES) $(ACT_ARCH_FLAG) \
+	--env RUNNER_TOOL_CACHE=/tmp/act-toolcache --env RUNNER_TEMP=/tmp/act-runner-temp
 ACT_WORKFLOW_FLAGS := -W $(ACT_WORKFLOW)
 ACT_OPTIONAL_FLAGS :=
 ifeq ($(ACT_BIND),true)
