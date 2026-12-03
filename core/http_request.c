@@ -698,17 +698,17 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 	n_v2 += ipfs_v2_dial_sessions_snapshot(v2_ids + n_v2, 64 - n_v2);
 
 	// Count connected peers and calculate buffer size
-	size_t buf_size = 32 + (size_t)n_v2 * 256; // {"Peers":[]} + v2 entries
+	size_t buf_size = 32 + (size_t)n_v2 * 512; // {"Peers":[]} + v2 entries (id + addr twice + JSON)
 	struct Libp2pLinkedList* curr = local_node->peerstore->head_entry;
 	while (curr) {
 		struct PeerEntry* entry = (struct PeerEntry*)curr->item;
 		if (entry && entry->peer && entry->peer->connection_type == CONNECTION_TYPE_CONNECTED) {
-			// Rough estimate: {"Addr":"...","Peer":"...","Latency":"","Muxer":"","Direction":0},
+			// Rough estimate: {"Addr":"...","Peer":"...","Latency":"n/a","Muxer":"","Direction":0},
 			struct Libp2pLinkedList* addr_curr = entry->peer->addr_head;
 			while (addr_curr) {
 				struct MultiAddress* ma = (struct MultiAddress*)addr_curr->item;
 				if (ma && ma->string)
-					buf_size += strlen(ma->string) + strlen(entry->peer->id) + 128;
+					buf_size += strlen(ma->string) * 2 + strlen(entry->peer->id) + 192;
 				addr_curr = addr_curr->next;
 			}
 		}
@@ -738,8 +738,11 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 					if (!first_peer)
 						ptr += sprintf(ptr, ",");
 					first_peer = 0;
-					ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"\",\"Muxer\":\"\",\"Direction\":0}",
-						ma->string, entry->peer->id);
+					/* kubo verbose shape: Address is the identify addr array —
+					 * the webui peers page indexes Address[0] and crashes on
+					 * a missing/null field */
+					ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Address\":[\"%s\"]}",
+						ma->string, entry->peer->id, ma->string);
 					if (n_emitted < 64 && entry->peer->id != NULL) {
 						snprintf(emitted[n_emitted], 128, "%s", entry->peer->id);
 						n_emitted++;
@@ -750,19 +753,36 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 		}
 		curr = curr->next;
 	}
-	/* v2 sessions not already listed (addr unknown here; peer id is what
-	 * matters to consumers like the TUI) */
+	/* v2 sessions not already listed. Addr comes from the peerstore when it
+	 * knows one (bootstrap peers keep their config addrs there even when
+	 * only a v2 session exists); the webui peers table keys rows on
+	 * Address[0]. get_peer returns the peerstore's INTERNAL peer: read-only,
+	 * never free. */
 	for (int i = 0; i < n_v2; i++) {
 		int dup = 0;
 		for (int j = 0; j < n_emitted; j++)
 			if (strcmp(emitted[j], v2_ids[i]) == 0) { dup = 1; break; }
 		if (dup)
 			continue;
+		const char* v2_addr = "";
+		if (local_node->peerstore != NULL) {
+			struct Libp2pPeer* ps = libp2p_peerstore_get_peer(local_node->peerstore,
+				(const unsigned char*)v2_ids[i], strlen(v2_ids[i]));
+			if (ps != NULL && ps->addr_head != NULL) {
+				struct MultiAddress* ma = (struct MultiAddress*)ps->addr_head->item;
+				if (ma != NULL && ma->string != NULL)
+					v2_addr = ma->string;
+			}
+		}
 		if (!first_peer)
 			ptr += sprintf(ptr, ",");
 		first_peer = 0;
-		ptr += sprintf(ptr, "{\"Addr\":\"\",\"Peer\":\"%s\",\"Latency\":\"\",\"Muxer\":\"\",\"Direction\":0}",
-			v2_ids[i]);
+		if (v2_addr[0] != 0)
+			ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Address\":[\"%s\"]}",
+				v2_addr, v2_ids[i], v2_addr);
+		else
+			ptr += sprintf(ptr, "{\"Addr\":\"\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Address\":[]}",
+				v2_ids[i]);
 	}
 	ptr += sprintf(ptr, "]}");
 	response->bytes_size = strlen((char*)response->bytes);
@@ -1868,7 +1888,7 @@ static int ipfs_core_http_process_stats_repo(struct IpfsNode* local_node, struct
 	}
 	char msg[900];
 	snprintf(msg, sizeof(msg),
-		"{\"RepoSize\":%lld,\"StorageMax\":0,\"NumObjects\":%lld,\"RepoPath\":\"%s\",\"Version\":\"18\"}",
+		"{\"RepoSize\":%lld,\"StorageMax\":0,\"NumObjects\":%lld,\"RepoPath\":\"%s\",\"Version\":\"fs-repo@18\"}",
 		size_bytes, num_objects, repo_path);
 	res->bytes = (uint8_t*)malloc(strlen(msg) + 1);
 	if (!res->bytes) {
@@ -2094,6 +2114,9 @@ int ipfs_core_http_request_process(struct IpfsNode* local_node, struct HttpReque
 	} else if (strcmp(request->command, "stats") == 0 && request->sub_command && strcmp(request->sub_command, "bw") == 0) {
 		retVal = ipfs_core_http_process_stats_bw(local_node, request, response);
 	} else if (strcmp(request->command, "stats") == 0 && request->sub_command && strcmp(request->sub_command, "repo") == 0) {
+		retVal = ipfs_core_http_process_stats_repo(local_node, request, response);
+	} else if (strcmp(request->command, "repo") == 0 && request->sub_command && strcmp(request->sub_command, "stat") == 0) {
+		/* kubo name for stats/repo — the webui and kubo-rpc-client call this */
 		retVal = ipfs_core_http_process_stats_repo(local_node, request, response);
 	} else if (strcmp(request->command, "diag") == 0 && request->sub_command && strcmp(request->sub_command, "sys") == 0) {
 		retVal = ipfs_core_http_process_diag_sys(local_node, request, response);

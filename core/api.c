@@ -971,20 +971,25 @@ void *api_connection_thread (void *ptr)
 		}
 		*p++ = '\0'; // End of method.
 		req.path = p - req.buf;
-		if (strchr(p, '?')) {
-			p = strchr(p, '?');
-			*p++ = '\0';
-			req.query = p - req.buf;
-		} else {
-			req.query = 0;
-		}
-		p = strchr(p, ' ');
-		if (!p) {
+		/* Terminate the path token at its space FIRST, then look for '?'
+		 * only inside it: searching the whole buffer hit '?' in header
+		 * values (Chromium's "sec-ch-ua-mobile: ?0") and mangled the
+		 * path into header territory — 404/400 for every browser. */
+		char* sp = strchr(p, ' ');
+		if (!sp) {
 			libp2p_logger_error("api", "fail looking for space on path '%s'.\n", req.buf + req.path);
 			write_cstr (s, HTTP_400);
 			goto quit;
 		}
-		*p++ = '\0'; // End of path.
+		*sp = '\0'; // End of path (or of query, below).
+		char* q = strchr(p, '?');
+		if (q) {
+			*q = '\0';
+			req.query = q + 1 - req.buf;
+		} else {
+			req.query = 0;
+		}
+		p = sp + 1;
 		req.http_ver = p - req.buf;
 		p = strchr(req.buf + req.http_ver, '\r');
 		if (!p) {
