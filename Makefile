@@ -261,6 +261,15 @@ test-run:
 
 test: test-build test-run
 
+# Everything: battery + all maintained gates (sync/tui/nostr/blossom/webui/
+# kubo-interop/helia/nat-triangle), auto-skipping suites whose dependency
+# (kubo, node, helia deps, lsquic build, network) is missing.
+#   make test-all                local suites
+#   make test-all NETWORK=1      + public-network suites
+#   make test-all KUBO=/path     pick the kubo binary
+test-all:
+	./test/scripts/test_all.sh
+
 # ---------------------------------------------------------------------------
 # Helia (JS libp2p) interop harness — see helia/README.md and docs/INTEROP.md
 # ---------------------------------------------------------------------------
@@ -302,6 +311,7 @@ help:
 	@echo "  make rebuild            clean + all"
 	@echo "  make selfhost           Build then run self-host script"
 	@echo "  make webui-test         Official ipfs-webui interop test (OPEN=1 opens a browser)"
+	@echo "  make test-all           Run every maintained suite (NETWORK=1 adds network suites)"
 	@echo "  make install            Install to PREFIX (default /usr/local) as BIN_NAME (default c-ipfs)"
 	@echo "  make uninstall          Remove the installed binary and libs"
 	@echo "  make act-build              Run the CI build job locally (see ACT.mk / make act-help)"
