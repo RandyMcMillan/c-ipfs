@@ -402,6 +402,27 @@ exit:
 	}
 	return retVal;
 }
+/* DHT propagation runs on its own thread: send_message_nearest_x dials
+ * live peers and can block for minutes, which used to hang the HTTP API's
+ * name/publish until the connection died. The record is already signed and
+ * stored locally by build_signed_record, so the publish result does not
+ * depend on propagation. */
+struct ipns_dht_put_args {
+	struct IpfsNode* node;
+	struct KademliaMessage* msg;
+};
+
+static void* ipns_dht_put_thread(void* arg) {
+	struct ipns_dht_put_args* a = (struct ipns_dht_put_args*)arg;
+	if (a != NULL) {
+		libp2p_routing_dht_send_message_nearest_x(a->node->dialer, a->node->peerstore,
+		                                          a->node->repo->config->datastore, a->msg, 10);
+		libp2p_message_free(a->msg);
+		free(a);
+	}
+	return NULL;
+}
+
 int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 	int retVal = 0;
 	unsigned char* pb_buffer = NULL;
@@ -445,10 +466,21 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 		goto exit;
 	}
 
-	libp2p_routing_dht_send_message_nearest_x(local_node->dialer, local_node->peerstore, local_node->repo->config->datastore, msg, 10);
-
-	libp2p_message_free(msg);
-	msg = NULL;
+	/* propagate to the DHT in the background — the record is signed and
+	 * stored locally; a live-network send can block for minutes and must
+	 * not hold the caller (HTTP API) hostage */
+	struct ipns_dht_put_args* put_args = (struct ipns_dht_put_args*)calloc(1, sizeof(*put_args));
+	if (put_args != NULL) {
+		put_args->node = local_node;
+		put_args->msg = msg;
+		pthread_t tid;
+		if (pthread_create(&tid, NULL, ipns_dht_put_thread, put_args) == 0) {
+			pthread_detach(tid);
+			msg = NULL; /* owned by the thread now */
+		} else {
+			free(put_args);
+		}
+	}
 
 
 exit:
