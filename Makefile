@@ -36,6 +36,13 @@ prepare:
 # ---------------------------------------------------------------------------
 all: prepare $(SUBMODULES) $(MODULES) $(SCRIPTS) build-test-module
 
+# -j ordering: modules link against submodule artifacts (libp2p, secp256k1,
+# lmdb, lws, libnostr) — without these edges make -j runs them concurrently
+# with the submodule (re)builds and links against half-written archives.
+$(SUBMODULES): prepare
+$(MODULES): $(SUBMODULES)
+$(SCRIPTS): $(MODULES)
+
 clean: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) clean-$(SCRIPTS) clean-build-test-module
 
 clean-all: clean
@@ -123,7 +130,9 @@ nostril:
 			rm -rf nostril/deps/secp256k1/config.log nostril/deps/secp256k1/config.status nostril/deps/secp256k1/Makefile nostril/deps/secp256k1/src/*.lo nostril/deps/secp256k1/src/.libs; \
 		fi; \
 	fi
-	cd nostril && $(MAKE) config.h libsecp256k1.a
+	@# -j1: secp256k1's libtool build races under inherited -j (ar runs before
+	@# precomputed_ecmult_gen.o exists — bitten on M1 twice).
+	cd nostril && $(MAKE) -j1 config.h libsecp256k1.a
 
 libwebsockets:
 	@if [ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ]; then \
@@ -210,7 +219,10 @@ clean-scripts:
 $(addprefix clean-,$(MODULES)):
 	-cd $(@:clean-%=%) && $(MAKE) clean
 
-build-test-module:
+# Ordered after main: both link lists compile ../nostril/sha256.o via their
+# own pattern rules — running them in parallel under -j races the shared .o
+# (observed as "Unknown endian"/missing-object failures on clean builds).
+build-test-module: main
 	cd test && $(MAKE) all
 
 clean-build-test-module:

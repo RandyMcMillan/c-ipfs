@@ -37,6 +37,11 @@ endif
 ifneq ($(wildcard ../libwebsockets/include/libwebsockets.h),)
 HAS_LIBWEBSOCKETS = 1
 CFLAGS += -DHAS_LIBWEBSOCKETS $(LWS_INC)
+# lws's public header includes <openssl/ssl.h>; Homebrew's openssl is not on
+# the default include path
+ifeq ($(shell uname -s),Darwin)
+CFLAGS += -I/opt/homebrew/opt/openssl/include
+endif
 LFLAGS += $(LWS_LIB)
 endif
 
