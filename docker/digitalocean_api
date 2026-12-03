@@ -1,0 +1,15 @@
+curl -X POST -H 'Content-Type: application/json' \
+    -H 'Authorization: Bearer '$TOKEN'' \
+    -d '{"region":"syd1",
+        "size":"s-1vcpu-512mb-10gb",
+        "image":"ubuntu-24-04-x64",
+        "ssh_keys":[61345287],
+        "backups":false,
+        "ipv6":true,
+        "monitoring":true,
+        "tags":["c-ipfs"],
+        "user_data":"",
+        "vpc_uuid":"",
+        "names":["ubuntu-s-1vcpu-512mb-10gb-syd1",
+        "ubuntu-s-1vcpu-512mb-10gb-syd1-02"]}' \
+    https://api.digitalocean.com/v2/droplets
