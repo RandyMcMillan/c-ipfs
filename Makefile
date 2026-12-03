@@ -16,6 +16,12 @@ SCRIPTS := scripts
 include ACT.mk
 
 prepare:
+	@# Header-only submodules (tuibox) have no build step; make sure new
+	@# ones are checked out after a pull so compiles never see empty dirs.
+	@if [ -f .gitmodules ] && [ ! -f thirdparty/tuibox/tuibox.h ]; then \
+		echo "  INIT thirdparty/tuibox"; \
+		git submodule update --init thirdparty/tuibox; \
+	fi
 	@case "$$(uname -s)" in \
 		Darwin) bad_fmt='Mach-O' ;; \
 		*) bad_fmt='ELF' ;; \
