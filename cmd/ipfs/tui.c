@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <poll.h>
 #include <time.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <curl/curl.h>
 
 #include "tuibox.h"
@@ -43,6 +45,7 @@ struct tui_state {
 
 static struct tui_state S;
 static volatile int tui_quit = 0;
+static char S_repo_dir[560];
 
 /* ---- tiny HTTP + JSON helpers ----------------------------------------- */
 
@@ -114,12 +117,85 @@ static int tui_json_str(const char *json, const char *key, char *out, size_t cap
 
 /* ---- refresh ------------------------------------------------------------ */
 
+/* probe candidate API ports (config, kubo-RPC 5011, kubo default 5001) and
+ * keep the first that answers; runs while the daemon is down so the TUI
+ * recovers on its own when a daemon starts */
+static int tui_probe_api(void) {
+	int candidates[4];
+	int n = 0;
+	candidates[n++] = S.api_port;
+	if (S.api_port != 5011) candidates[n++] = 5011;
+	if (S.api_port != 5001) candidates[n++] = 5001;
+	struct http_buf b;
+	for (int i = 0; i < n; i++) {
+		int save = S.api_port;
+		S.api_port = candidates[i];
+		if (tui_api("version", &b)) {
+			return 1; /* keep the working port */
+		}
+		S.api_port = save;
+	}
+	return 0;
+}
+
+/* offline fallback: count blocks + bytes straight from <repo>/blockstore
+ * (c-ipfs layout: blockstore/<shard>/<shard>/*.data — recurse, depth-capped) */
+static void tui_walk_blocks(const char *dir, int depth) {
+	if (depth > 4)
+		return;
+	DIR *d = opendir(dir);
+	if (d == NULL)
+		return;
+	struct dirent *e;
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.')
+			continue;
+		char p[700];
+		snprintf(p, sizeof(p), "%s/%s", dir, e->d_name);
+		struct stat st;
+		if (stat(p, &st) != 0)
+			continue;
+		if (S_ISDIR(st.st_mode)) {
+			tui_walk_blocks(p, depth + 1);
+		} else {
+			size_t nl = strlen(e->d_name);
+			if (nl >= 6 && strcmp(e->d_name + nl - 5, ".data") == 0) {
+				S.repo_size += (long long)st.st_size;
+				S.repo_objects++;
+			}
+		}
+	}
+	closedir(d);
+}
+
+static void tui_disk_repo_stats(void) {
+	static time_t last_walk = 0;
+	time_t now = time(NULL);
+	if (now - last_walk < 10)
+		return; /* 2690+ stats per refresh is wasteful; 10s cache */
+	last_walk = now;
+	S.repo_size = 0;
+	S.repo_objects = 0;
+	if (S_repo_dir[0] == '\0')
+		return;
+	char blocks[600];
+	snprintf(blocks, sizeof(blocks), "%s/blockstore", S_repo_dir);
+	tui_walk_blocks(blocks, 0);
+}
+
 static void tui_refresh(void) {
 	struct http_buf b;
 	S.daemon_up = tui_api("id", &b);
+	if (!S.daemon_up)
+		S.daemon_up = tui_probe_api();
 	if (!S.daemon_up) {
-		snprintf(S.version, sizeof(S.version), "daemon unreachable (api :%d)", S.api_port);
+		snprintf(S.version, sizeof(S.version),
+			"no daemon on :%d — start one: c-ipfs daemon", S.api_port);
 		S.peer_id[0] = '\0';
+		S.peer_count = 0;
+		S.dht_peers = 0;
+		S.pubsub[0] = '\0';
+		tui_disk_repo_stats();
 		return;
 	}
 	tui_json_str(b.data, "ID", S.peer_id, sizeof(S.peer_id));
@@ -269,8 +345,10 @@ int ipfs_tui(int argc, char** argv) {
 
 	/* API port from the repo config (default 5001) */
 	S.api_port = 5001;
+	S_repo_dir[0] = '\0';
 	char *repo_dir = NULL;
 	if (ipfs_repo_get_directory(argc, argv, &repo_dir) && repo_dir != NULL) {
+		snprintf(S_repo_dir, sizeof(S_repo_dir), "%s", repo_dir);
 		char cfg_path[600];
 		snprintf(cfg_path, sizeof(cfg_path), "%s/config", repo_dir);
 		FILE *f = fopen(cfg_path, "rb");
