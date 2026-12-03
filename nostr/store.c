@@ -140,7 +140,7 @@ static int span_is_hex(const char* json, const jsmntok_t* tok, int want_len) {
  * serialization, and schnorr-verify the signature against it.
  * On success fills id/pubkey (hex), kind, created_at and returns 1.
  */
-static int validate_event(struct NostrStore* s, const char* json,
+static int validate_event(secp256k1_context* schnorr, const char* json,
                           char* id_hex, char* pubkey_hex, int* kind_out, long long* created_out) {
 	size_t jlen = strlen(json);
 	if (jlen == 0 || jlen > NOSTR_STORE_MAX_EVENT)
@@ -257,8 +257,8 @@ static int validate_event(struct NostrStore* s, const char* json,
 					if (hex_decode(pub_lc, 64, pub_bin, sizeof(pub_bin)) != 0 &&
 					    hex_decode(sig_lc, 128, sig_bin, sizeof(sig_bin)) != 0) {
 						secp256k1_xonly_pubkey xpub;
-						if (secp256k1_xonly_pubkey_parse(s->schnorr, &xpub, pub_bin) &&
-						    secp256k1_schnorrsig_verify(s->schnorr, sig_bin, id_bin, 32, &xpub)) {
+						if (secp256k1_xonly_pubkey_parse(schnorr, &xpub, pub_bin) &&
+						    secp256k1_schnorrsig_verify(schnorr, sig_bin, id_bin, 32, &xpub)) {
 							memcpy(id_hex, recomputed, 65);
 							memcpy(pubkey_hex, pub_lc, 65);
 							{
@@ -463,7 +463,7 @@ int ipfs_nostr_store_put(struct NostrStore* s, const char* event_json) {
 	char id[65], pubkey[65];
 	int kind;
 	long long created;
-	if (!validate_event(s, event_json, id, pubkey, &kind, &created))
+	if (!validate_event(s->schnorr, event_json, id, pubkey, &kind, &created))
 		return 0;
 
 	pthread_mutex_lock(&s->lock);
@@ -490,6 +490,22 @@ int ipfs_nostr_store_put(struct NostrStore* s, const char* event_json) {
 	int ok = index_append(s, id, pubkey, kind, created, offset, (long long)len);
 	pthread_mutex_unlock(&s->lock);
 	return ok ? 1 : 0;
+}
+
+int ipfs_nostr_event_verify_only(const char* event_json, char* pubkey_hex) {
+	if (event_json == NULL)
+		return 0;
+	secp256k1_context* ctx = secp256k1_context_create(SECP256K1_CONTEXT_VERIFY);
+	if (ctx == NULL)
+		return 0;
+	char id[65], pub[65];
+	int kind;
+	long long created;
+	int ok = validate_event(ctx, event_json, id, pub, &kind, &created);
+	secp256k1_context_destroy(ctx);
+	if (ok && pubkey_hex != NULL)
+		memcpy(pubkey_hex, pub, 65);
+	return ok;
 }
 
 static int prefix_match(const char* full, const char* prefix) {

@@ -50,3 +50,11 @@ size_t ipfs_nostr_store_count(struct NostrStore* store);
  */
 int ipfs_nostr_event_scan(const char* event_json, char* id_hex, char* pubkey_hex,
                           int* kind, long long* created);
+
+/**
+ * Validate an event (id recompute + schnorr) WITHOUT storing it — for
+ * consumers of signed JSON that isn't relay traffic (Blossom BUD-01 auth
+ * events, etc). pubkey_hex (65 bytes) receives the verified author.
+ * @returns 1 valid, 0 invalid
+ */
+int ipfs_nostr_event_verify_only(const char* event_json, char* pubkey_hex);

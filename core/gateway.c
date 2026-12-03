@@ -19,6 +19,7 @@
 
 #include "ipfs/core/gateway.h"
 #include "ipfs/core/api.h"
+#include "ipfs/core/blossom.h"
 
 struct gateway_conn_param {
 	int socket;
@@ -64,6 +65,23 @@ static void *gateway_connection_thread(void *arg) {
 		return NULL;
 	}
 	int is_head = (strcmp(method, "HEAD") == 0);
+
+	/* Blossom routes (#39): PUT /upload, GET|HEAD|DELETE /<sha256>,
+	 * GET /list/<pubkey>. Handles its own body reads + responses. */
+	{
+		char btarget[4096];
+		snprintf(btarget, sizeof(btarget), "%s", target);
+		char* q = strchr(btarget, '?');
+		if (q != NULL)
+			*q = 0;
+		const char* hdr_end = strstr(head, "\r\n\r\n");
+		long body_start = hdr_end != NULL ? (long)(hdr_end - head) + 4 : -1;
+		if (ipfs_blossom_try_handle(fd, method, btarget, head, body_start, got, node)) {
+			close(fd);
+			return NULL;
+		}
+	}
+
 	if (strcmp(method, "GET") != 0 && !is_head) {
 		const char* na = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\n\r\n";
 		(void)!write(fd, na, strlen(na));
@@ -161,13 +179,20 @@ void *ipfs_gateway_listen_thread(void *arg) {
 		}
 		params->socket = fd;
 		params->this_node = local_node;
+		/* Blossom PUTs run the unixfs importer on this thread; its chunk
+		 * frames (256KB) overflow the default 512KB secondary-thread
+		 * stack on macOS. Give gateway connections room. */
+		pthread_attr_t attr;
+		pthread_attr_init(&attr);
+		pthread_attr_setstacksize(&attr, 8L * 1024L * 1024L);
 		pthread_t tid;
-		if (pthread_create(&tid, NULL, gateway_connection_thread, params) == 0)
+		if (pthread_create(&tid, &attr, gateway_connection_thread, params) == 0)
 			pthread_detach(tid);
 		else {
 			free(params);
 			close(fd);
 		}
+		pthread_attr_destroy(&attr);
 	}
 	close(s);
 	return NULL;

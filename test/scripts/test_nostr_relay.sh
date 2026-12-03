@@ -22,7 +22,9 @@ make -C test test_nostr_event_gen >/dev/null 2>&1 || fail "build test_nostr_even
 EVENT_JSON="$(test/test_nostr_event_gen)" || fail "event generation"
 [ -n "$EVENT_JSON" ] || fail "empty event json"
 
-pkill -9 -f "IPFS_PATH=$REPO" 2>/dev/null
+# stale daemons hold ports across runs (env vars are not in cmdlines, so
+# pkill -f IPFS_PATH=... never matches — kill by port instead)
+for p in $PORT_WS $PORT_API $PORT_SWARM; do lsof -ti tcp:$p 2>/dev/null | xargs kill -9 2>/dev/null; done
 rm -rf "$REPO"
 
 IPFS_PATH=$REPO main/ipfs init >/dev/null 2>&1 || fail "init"

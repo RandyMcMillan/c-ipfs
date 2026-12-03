@@ -51,6 +51,15 @@ int ipfs_exporter_object_cat(struct CliArguments* args, FILE* output_file);
 int ipfs_exporter_object_cat_to_file(struct IpfsNode *local_node, unsigned char* hash, int hash_size, FILE* file);
 
 /**
+ * rebuild a file from a base58 CID string into an open filestream
+ * @param hash the base58-encoded CID (as produced by ipfs_cid_hash_to_base58)
+ * @param file_descriptor the filestream to fill
+ * @param local_node the context
+ * @returns true(1) on success, false(0) otherwise
+ */
+int ipfs_exporter_to_filestream(const unsigned char* hash, FILE* file_descriptor, struct IpfsNode* local_node);
+
+/**
  * rebuild a file based on this HashtableNode, traversing links
  * @param node the HashtableNode to start with
  * @param local_node the context

@@ -146,6 +146,14 @@ jobs:
           ./test/scripts/test_ipfsignore.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_tui.sh
           ./test/scripts/test_tui.sh ./main/ipfs
+          # nostr hybrid gates (#37/#38/#39): NIP-01 relay, /nostr/1.0.0
+          # stream + gossipsub bridge, Blossom server — c-ipfs only, no kubo
+          chmod +x test/scripts/test_nostr_relay.sh
+          ./test/scripts/test_nostr_relay.sh
+          chmod +x test/scripts/test_nostr_stream.sh
+          ./test/scripts/test_nostr_stream.sh
+          chmod +x test/scripts/test_blossom.sh
+          ./test/scripts/test_blossom.sh
 
       - name: Upload daemon logs on failure
         if: failure()

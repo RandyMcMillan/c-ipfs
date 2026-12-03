@@ -446,6 +446,37 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 	while (*extra_path == '/')
 		extra_path++;
 
+	/* Raw-leaf CIDs (bafk…): serve the block directly — dag-pb traversal
+	 * would misread raw bytes as protobuf links and crash. */
+	if (root_cid->codec == CID_RAW && *extra_path == '\0') {
+		struct Block* raw_block = NULL;
+		if (local_node && local_node->blockstore &&
+		    ipfs_blockstore_get(local_node->blockstore->blockstoreContext, root_cid, &raw_block) &&
+		    raw_block != NULL) {
+			char header[512];
+			snprintf(header, sizeof(header),
+			  "HTTP/1.1 200 OK\r\n"
+			  "Content-Type: application/vnd.ipld.raw\r\n"
+			  "Content-Length: %zu\r\n"
+			  "Accept-Ranges: bytes\r\n"
+			  "Access-Control-Allow-Origin: *\r\n"
+			  "Connection: close\r\n"
+			  "\r\n", raw_block->data_length);
+			write_str(fd, header);
+			if (!is_head && raw_block->data_length > 0)
+				write(fd, raw_block->data, raw_block->data_length);
+			ipfs_block_free(raw_block);
+			ipfs_cid_free(root_cid);
+			if (resolved)
+				free(resolved);
+			return 1;
+		}
+		ipfs_cid_free(root_cid);
+		if (resolved)
+			free(resolved);
+		return 0;
+	}
+
 	struct HashtableNode* node = NULL;
 	if (!ipfs_exporter_get_node(local_node, root_cid->hash, root_cid->hash_length, &node)) {
 		ipfs_cid_free(root_cid);

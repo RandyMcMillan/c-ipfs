@@ -18,7 +18,7 @@ REPO_B=/tmp/nostr_stream_gate_b
 REPO_C=/tmp/nostr_stream_gate_c
 LOG_A=/tmp/nostr_stream_gate_a.log
 
-fail() { echo "FAIL: $1"; pkill -9 -f "IPFS_PATH=$REPO_A" 2>/dev/null; exit 1; }
+fail() { echo "FAIL: $1"; [ -n "${DAEMON_PID:-}" ] && kill -9 "$DAEMON_PID" 2>/dev/null; exit 1; }
 
 echo "== building gates =="
 make -C test test_nostr_stream_client test_nostr_event_gen >/dev/null 2>&1 || fail "build gates"
@@ -26,7 +26,9 @@ make -C test test_nostr_stream_client test_nostr_event_gen >/dev/null 2>&1 || fa
 EVENT1="$(test/test_nostr_event_gen)" || fail "event1 gen"
 EVENT2="$(test/test_nostr_event_gen)" || fail "event2 gen"
 
-pkill -9 -f "IPFS_PATH=$REPO_A" 2>/dev/null
+# stale daemons hold ports across runs (env vars are not in cmdlines, so
+# pkill -f IPFS_PATH=... never matches — kill by port instead)
+for p in $PORT_WS $PORT_API $PORT_SWARM; do lsof -ti tcp:$p 2>/dev/null | xargs kill -9 2>/dev/null; done
 rm -rf "$REPO_A" "$REPO_B" "$REPO_C"
 
 IPFS_PATH=$REPO_A main/ipfs init >/dev/null 2>&1 || fail "init A"
