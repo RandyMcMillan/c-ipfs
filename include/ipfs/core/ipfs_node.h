@@ -13,6 +13,7 @@
 #include "ipfs/transport/registry.h"
 
 struct Libp2pDiscovery;
+struct NostrStore;
 
 /***
  * Holds information about the local node
@@ -47,6 +48,10 @@ struct IpfsNode {
 	struct SwarmContext* swarm;
 	struct Libp2pDiscovery* discovery;
 	transport_registry_t transport_registry;
+	/* shared nostr event store (#37/#38/#39); opened lazily via
+	 * ipfs_node_nostr_store() — never touch these directly */
+	struct NostrStore* nostr_store;
+	pthread_mutex_t nostr_store_lock;
 	//struct Pinner pinning; // an interface
 	//struct Mount** mounts;
 	// Additional fields (routing, exchange, blockstore) are attached at runtime

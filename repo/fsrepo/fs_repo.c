@@ -222,6 +222,12 @@ int repo_config_write_config_file(char* full_filename, struct RepoConfig* config
 	if (write_ok)
 		write_ok = (fprintf(out_file, "   \"Interval\": %d\n  }\n },\n", config->discovery.mdns.interval) > 0);
 	if (write_ok)
+		write_ok = (fprintf(out_file, " \"Nostr\": {\n  \"Relay\": {\n") > 0);
+	if (write_ok)
+		write_ok = (fprintf(out_file, "   \"Enabled\": %s,\n", config->nostr_relay.enabled ? "true" : "false") > 0);
+	if (write_ok)
+		write_ok = (fprintf(out_file, "   \"Port\": %d\n  }\n },\n", config->nostr_relay.port > 0 ? config->nostr_relay.port : 7777) > 0);
+	if (write_ok)
 		write_ok = (fprintf(out_file, " \"Ipns\": {\n") > 0);
 	if (write_ok)
 		write_ok = (fprintf(out_file, "  \"RepublishedPeriod\": \"\",\n") > 0);
@@ -747,6 +753,21 @@ int fs_repo_open_config(struct FSRepo* repo) {
 		int mdns_enabled = 0;
 		if (_get_json_int_value(data, tokens, num_tokens, mdns_pos, "Enabled", &mdns_enabled))
 			repo->config->discovery.mdns.enabled = mdns_enabled;
+	}
+
+	// Nostr.Relay.{Enabled,Port} (NIP-01 relay server, #38). "Relay" alone is
+	// ambiguous (Discovery.Relay, Swarm.RelayClient), so anchor on "Nostr".
+	int nostr_pos = _find_token(data, tokens, num_tokens, 0, "Nostr");
+	if (nostr_pos >= 0) {
+		int nrelay_pos = _find_token(data, tokens, num_tokens, nostr_pos, "Relay");
+		if (nrelay_pos >= 0) {
+			int nval = 0;
+			if (_get_json_int_value(data, tokens, num_tokens, nrelay_pos, "Enabled", &nval))
+				repo->config->nostr_relay.enabled = nval;
+			nval = 0;
+			if (_get_json_int_value(data, tokens, num_tokens, nrelay_pos, "Port", &nval))
+				repo->config->nostr_relay.port = nval;
+		}
 	}
 
 	// Swarm.RelayClient.StaticRelays (relay client autorelay targets).

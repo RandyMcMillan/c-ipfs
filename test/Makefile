@@ -78,7 +78,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../routing/nostr_hybrid_routing.o ../routing/dht_server_api.o \
 	../unixfs/unixfs.o ../unixfs/hamt.o \
 	../util/thread_pool.o ../util/time.o ../util/errs.o ../util/errs_impl.o \
-	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o \
+	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o \
 	../rbsr/rbsr.o \
 	../nostril/sha256.o \
 	../c-libp2p/c-protobuf/protobuf.o ../c-libp2p/c-protobuf/varint.o
@@ -100,23 +100,26 @@ $(V2_OBJS):
 %.o: %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-test_ipfs: $(OBJS) $(V2_OBJS)
-	$(CC) -o $@ $(OBJS) $(V2_OBJS) $(LFLAGS) ../lmdb/libraries/liblmdb/liblmdb.a
+test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB)
+	$(CC) -o $@ $(OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
+
+$(NOSTR_LIB):
+	$(MAKE) -C ../c-libnostr build
 
 # Standalone v2-stack dialer used by Kubo interop tests (avoids testit.o main).
 test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_v2_kubo.o
 
-test_v2_kubo: $(test_v2_kubo_OBJS) $(V2_OBJS)
-	$(CC) -o $@ $(test_v2_kubo_OBJS) $(V2_OBJS) $(LFLAGS) ../lmdb/libraries/liblmdb/liblmdb.a
+test_v2_kubo: $(test_v2_kubo_OBJS) $(V2_OBJS) $(NOSTR_LIB)
+	$(CC) -o $@ $(test_v2_kubo_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 # Relay v2 hop client: verifies a c-ipfs daemon's hop RESERVE handler.
 test_relay_client_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_relay_client.o
 
-test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS)
-	$(CC) -o $@ $(test_relay_client_OBJS) $(V2_OBJS) $(LFLAGS) ../lmdb/libraries/liblmdb/liblmdb.a
+test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS) $(NOSTR_LIB)
+	$(CC) -o $@ $(test_relay_client_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
-# c-libnostr standalone smoke test (separate binary to avoid symbol collisions
-# with the legacy internal nostr/event.o symbols: nostr_event_sign, etc.)
+# c-libnostr standalone smoke test (separate binary; legacy symbols were
+# renamed to ipfs_nostr_* so libnostr.a links cleanly everywhere now)
 NOSTR_LIB = ../c-libnostr/build/libnostr.a
 
 test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB)
@@ -127,7 +130,12 @@ test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB)
 test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB)
 	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../nostril/deps/secp256k1/.libs -lsecp256k1 -lpthread
 
-all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe
+# signed kind-1 event generator (legacy event API) for the relay gate;
+# driven by test/scripts/test_nostr_relay.sh
+test_nostr_event_gen: nostr/test_nostr_event_gen.c
+	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../nostril/sha256.o ../nostril/libsecp256k1.a -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -lpthread
+
+all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen
 
 # secp256k1 cross-verification: libsecp256k1 vs linked SSL library
 OPENSSL_LDFLAGS =
@@ -156,6 +164,7 @@ clean:
 	rm -f test_ipfs
 	rm -f test_c_libnostr_standalone
 	rm -f test_nostr_interop_probe
+	rm -f test_nostr_event_gen
 	rm -f test_secp256k1_cross_openssl test_secp256k1_cross_boringssl
 	
 rebuild: clean all

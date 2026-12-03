@@ -9,6 +9,7 @@
 #include "ipfs/core/daemon.h"
 #include "ipfs/core/gateway.h"
 #include "ipfs/core/mdns_discovery.h"
+#include "ipfs/core/nostr_relay.h"
 #include "ipfs/core/relay.h"
 #include "ipfs/core/null.h" // for ipfs_null_shutdown
 #include "ipfs/core/api.h"
@@ -91,6 +92,10 @@ int ipfs_daemon_start(char* repo_path) {
      * announces us on 224.0.0.251:5353 and dials discovered peers. */
     ipfs_mdns_discovery_start(local_node, listen_param.port);
 
+    /* NIP-01 nostr relay server (Nostr.Relay.Enabled, default off):
+     * websocket EVENT/REQ/CLOSE over the shared node event store. */
+    ipfs_nostr_relay_start(local_node);
+
     pthread_t reprovide_tid;
     if (pthread_create(&reprovide_tid, NULL, reprovide_thread_wrapper, (void*)local_node) == 0) {
         pthread_detach(reprovide_tid);
@@ -137,6 +142,7 @@ int ipfs_daemon (int argc, char **argv)
 
 	libp2p_logger_add_class("daemon");
 	libp2p_logger_add_class("mdns");
+	libp2p_logger_add_class("nostr-relay");
 	if (!ipfs_repo_get_directory(argc, argv, &repo_path)) {
 		libp2p_logger_error("daemon", "Unable to open repo: %s\n", repo_path);
 		return 0;

@@ -79,7 +79,7 @@ OBJS = main.o \
 	../util/errs.o \
 	../util/time.o \
 	../util/thread_pool.o \
-	../nostr/event.o ../nostr/tag.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/nostr_client.o \
+	../nostr/event.o ../nostr/tag.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/nostr_client.o ../nostr/store.o \
 	../rbsr/rbsr.o \
 	../nostril/sha256.o
 

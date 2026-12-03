@@ -47,6 +47,11 @@ struct Reprovider {
 	char* interval;
 };
 
+struct NostrRelay {
+	int enabled;
+	int port; /* 0 = default 7777 */
+};
+
 struct RepoConfig {
 	struct Identity* identity;
 	struct Datastore* datastore;
@@ -63,6 +68,7 @@ struct RepoConfig {
 	//struct api api;
 	struct Reprovider reprovider;
 	struct Replication* replication;
+	struct NostrRelay nostr_relay; /* Nostr.Relay.{Enabled,Port} — NIP-01 relay server (#38) */
 };
 
 /**

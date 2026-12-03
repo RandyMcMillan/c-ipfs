@@ -20,6 +20,7 @@
 #include "ipfs/core/dcutr.h"
 #include "ipfs/exchange/bitswap/bitswap.h"
 #include "ipfs/journal/journal.h"
+#include "ipfs/nostr/store.h"
 #include "ipfs/transport/noise_v2_bridge.h"
 #include "ipfs/transport/transport.h"
 
@@ -37,6 +38,8 @@ struct IpfsNode* ipfs_node_new() {
 		node->routing = NULL;
 		node->api_context = NULL;
 		node->discovery = NULL;
+		node->nostr_store = NULL;
+		pthread_mutex_init(&node->nostr_store_lock, NULL);
 		transport_registry_init(&node->transport_registry);
 	}
 	return node;
@@ -330,6 +333,10 @@ int ipfs_node_free(struct IpfsNode* node) {
 		if (node->discovery != NULL) {
 			libp2p_discovery_free(node->discovery);
 		}
+		if (node->nostr_store != NULL) {
+			ipfs_nostr_store_free(node->nostr_store);
+		}
+		pthread_mutex_destroy(&node->nostr_store_lock);
 		transport_registry_free(&node->transport_registry);
 		free(node);
 	}
