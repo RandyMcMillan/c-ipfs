@@ -31,12 +31,12 @@ struct NostrKey {
 };
 
 /* Context lifecycle */
-void* nostr_context_new(void);
-void  nostr_context_free(void *ctx);
+void* ipfs_nostr_context_new(void);
+void  ipfs_nostr_context_free(void *ctx);
 
 /* Key management */
-int nostr_key_generate(void *ctx, struct NostrKey *key);
-int nostr_key_from_hex(void *ctx, const char *hex, struct NostrKey *key);
+int ipfs_nostr_key_generate(void *ctx, struct NostrKey *key);
+int ipfs_nostr_key_from_hex(void *ctx, const char *hex, struct NostrKey *key);
 
 /* Event lifecycle */
 void ipfs_nostr_event_init(struct NostrEvent *ev);

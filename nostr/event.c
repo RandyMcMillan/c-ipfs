@@ -58,7 +58,7 @@ static int push_hex(char **p, char *end, unsigned char *data, size_t len)
     return 1;
 }
 
-void* nostr_context_new(void)
+void* ipfs_nostr_context_new(void)
 {
     unsigned char randomize[32];
     secp256k1_context *ctx = secp256k1_context_create(
@@ -72,12 +72,12 @@ void* nostr_context_new(void)
     return ctx;
 }
 
-void nostr_context_free(void *ctx)
+void ipfs_nostr_context_free(void *ctx)
 {
     if (ctx) secp256k1_context_destroy((secp256k1_context*)ctx);
 }
 
-int nostr_key_generate(void *ctx, struct NostrKey *key)
+int ipfs_nostr_key_generate(void *ctx, struct NostrKey *key)
 {
     secp256k1_keypair pair;
     secp256k1_xonly_pubkey pubkey;
@@ -89,7 +89,7 @@ int nostr_key_generate(void *ctx, struct NostrKey *key)
     return secp256k1_xonly_pubkey_serialize((secp256k1_context*)ctx, key->pubkey, &pubkey);
 }
 
-int nostr_key_from_hex(void *ctx, const char *hex, struct NostrKey *key)
+int ipfs_nostr_key_from_hex(void *ctx, const char *hex, struct NostrKey *key)
 {
     secp256k1_keypair pair;
     secp256k1_xonly_pubkey pubkey;

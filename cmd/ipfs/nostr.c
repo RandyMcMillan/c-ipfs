@@ -150,7 +150,7 @@ int ipfs_nostr(int argc, char** argv) {
         return 0;
     }
 
-    ctx = nostr_context_new();
+    ctx = ipfs_nostr_context_new();
     if (!ctx) {
         fprintf(stderr, "Error: failed to create secp256k1 context\n");
         return 0;
@@ -160,9 +160,9 @@ int ipfs_nostr(int argc, char** argv) {
     int identity_is_new = 0;
     char identity_path[600] = {0};
     if (seckey_arg) {
-        if (!nostr_key_from_hex(ctx, seckey_arg, &key)) {
+        if (!ipfs_nostr_key_from_hex(ctx, seckey_arg, &key)) {
             fprintf(stderr, "Error: invalid --seckey (expected 64 hex chars)\n");
-            nostr_context_free(ctx);
+            ipfs_nostr_context_free(ctx);
             return 0;
         }
     } else {
@@ -176,13 +176,13 @@ int ipfs_nostr(int argc, char** argv) {
         int loaded = 0;
         if (kf != NULL) {
             if (fread(stored, 1, sizeof(stored) - 1, kf) > 0)
-                loaded = nostr_key_from_hex(ctx, stored, &key);
+                loaded = ipfs_nostr_key_from_hex(ctx, stored, &key);
             fclose(kf);
         }
         if (!loaded) {
-            if (!nostr_key_generate(ctx, &key)) {
+            if (!ipfs_nostr_key_generate(ctx, &key)) {
                 fprintf(stderr, "Error: failed to generate key\n");
-                nostr_context_free(ctx);
+                ipfs_nostr_context_free(ctx);
                 return 0;
             }
             char hex_tmp[65];
@@ -559,7 +559,7 @@ int ipfs_nostr(int argc, char** argv) {
         /* Test 1: generate key, sign, verify */
         struct NostrKey tkey;
         struct NostrEvent tev;
-        if (!nostr_key_generate(ctx, &tkey)) { printf("FAIL: keygen\n"); pass = 0; }
+        if (!ipfs_nostr_key_generate(ctx, &tkey)) { printf("FAIL: keygen\n"); pass = 0; }
         else {
             ipfs_nostr_event_init(&tev);
             tev.kind = NOSTR_KIND_TEXT_NOTE;
@@ -840,6 +840,6 @@ int ipfs_nostr(int argc, char** argv) {
 
 cleanup:
     ipfs_crypto_secure_wipe(key.seckey, sizeof(key.seckey));
-    nostr_context_free(ctx);
+    ipfs_nostr_context_free(ctx);
     return ret;
 }

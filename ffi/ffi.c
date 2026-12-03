@@ -853,30 +853,30 @@ static int nostr_event_from_json(const char* json, struct NostrEvent* ev) {
 }
 
 char* ipfs_ffi_nostr_generate_key(void) {
-    void* ctx = nostr_context_new();
+    void* ctx = ipfs_nostr_context_new();
     if (!ctx) {
         set_error("failed to create nostr context");
         return NULL;
     }
     struct NostrKey key;
-    if (!nostr_key_generate(ctx, &key)) {
-        nostr_context_free(ctx);
+    if (!ipfs_nostr_key_generate(ctx, &key)) {
+        ipfs_nostr_context_free(ctx);
         set_error("failed to generate key");
         return NULL;
     }
     char* hex = malloc(65);
     if (!hex) {
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("out of memory");
         return NULL;
     }
     if (!hex_encode(key.seckey, 32, hex, 65)) {
         free(hex);
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("hex encode failed");
         return NULL;
     }
-    nostr_context_free(ctx);
+    ipfs_nostr_context_free(ctx);
     clear_error();
     return hex;
 }
@@ -886,30 +886,30 @@ char* ipfs_ffi_nostr_get_public_key(const char* sk) {
         set_error("invalid secret key");
         return NULL;
     }
-    void* ctx = nostr_context_new();
+    void* ctx = ipfs_nostr_context_new();
     if (!ctx) {
         set_error("failed to create nostr context");
         return NULL;
     }
     struct NostrKey key;
-    if (!nostr_key_from_hex(ctx, sk, &key)) {
-        nostr_context_free(ctx);
+    if (!ipfs_nostr_key_from_hex(ctx, sk, &key)) {
+        ipfs_nostr_context_free(ctx);
         set_error("failed to derive public key");
         return NULL;
     }
     char* hex = malloc(65);
     if (!hex) {
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("out of memory");
         return NULL;
     }
     if (!hex_encode(key.pubkey, 32, hex, 65)) {
         free(hex);
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("hex encode failed");
         return NULL;
     }
-    nostr_context_free(ctx);
+    ipfs_nostr_context_free(ctx);
     clear_error();
     return hex;
 }
@@ -919,14 +919,14 @@ char* ipfs_ffi_nostr_event_sign(const char* sk, const char* content, int kind) {
         set_error("invalid secret key");
         return NULL;
     }
-    void* ctx = nostr_context_new();
+    void* ctx = ipfs_nostr_context_new();
     if (!ctx) {
         set_error("failed to create nostr context");
         return NULL;
     }
     struct NostrKey key;
-    if (!nostr_key_from_hex(ctx, sk, &key)) {
-        nostr_context_free(ctx);
+    if (!ipfs_nostr_key_from_hex(ctx, sk, &key)) {
+        ipfs_nostr_context_free(ctx);
         set_error("failed to parse secret key");
         return NULL;
     }
@@ -940,28 +940,28 @@ char* ipfs_ffi_nostr_event_sign(const char* sk, const char* content, int kind) {
     }
     unsigned char commit_buf[32768];
     if (!ipfs_nostr_event_commit(&ev, commit_buf, sizeof(commit_buf))) {
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("event commit failed");
         return NULL;
     }
     if (!ipfs_nostr_event_sign(ctx, &key, &ev)) {
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("event sign failed");
         return NULL;
     }
     char* json = malloc(65536);
     if (!json) {
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("out of memory");
         return NULL;
     }
     if (!ipfs_nostr_event_to_json(&ev, json, 65536)) {
         free(json);
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("event json serialization failed");
         return NULL;
     }
-    nostr_context_free(ctx);
+    ipfs_nostr_context_free(ctx);
     clear_error();
     return json;
 }
@@ -971,19 +971,19 @@ int64_t ipfs_ffi_nostr_event_verify(const char* json_str) {
         set_error("json_str is null or empty");
         return -1;
     }
-    void* ctx = nostr_context_new();
+    void* ctx = ipfs_nostr_context_new();
     if (!ctx) {
         set_error("failed to create nostr context");
         return -1;
     }
     struct NostrEvent ev;
     if (!nostr_event_from_json(json_str, &ev)) {
-        nostr_context_free(ctx);
+        ipfs_nostr_context_free(ctx);
         set_error("failed to parse event json");
         return -1;
     }
     int ret = ipfs_nostr_event_verify(ctx, &ev);
-    nostr_context_free(ctx);
+    ipfs_nostr_context_free(ctx);
     clear_error();
     return ret ? 1 : 0;
 }
