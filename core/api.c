@@ -373,6 +373,15 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 				return 0;
 			}
 			libp2p_logger_info("api", "DNSLink resolved %s -> %s\n", name, dns_result);
+			/* the TXT may name an IPNS key (dnslink=/ipns/<peer>) — the
+			 * static-TXT pattern where mutability lives in IPNS. One hop. */
+			if (dns_result && strncmp(dns_result, "/ipns/", 6) == 0) {
+				char* ipns_resolved = NULL;
+				if (ipfs_namesys_resolver_resolve(local_node, dns_result, 1, &ipns_resolved) && ipns_resolved != NULL) {
+					free(dns_result);
+					dns_result = ipns_resolved;
+				}
+			}
 			if (!dns_result || strncmp(dns_result, "/ipfs/", 6) != 0) {
 				free(dns_result);
 				return 0;
