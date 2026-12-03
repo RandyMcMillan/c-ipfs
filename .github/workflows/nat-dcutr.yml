@@ -39,12 +39,18 @@ jobs:
           TOKEN: ${{ secrets.DO_API_TOKEN }}
           RELAY_IP: ${{ vars.DO_NAT_RELAY_IP }}
           RELAY_PEER: ${{ vars.DO_NAT_RELAY_PEER }}
+          DO_SSH_PRIVATE_KEY: ${{ secrets.DO_SSH_PRIVATE_KEY }}
         run: |
           set -e
           [ -n "$RELAY_IP" ] && [ -n "$RELAY_PEER" ] || {
             echo "::error::vars.DO_NAT_RELAY_IP / DO_NAT_RELAY_PEER not set — provision scripts/do-public-node.sh first"
             exit 1
           }
+          # the ephemeral dialer droplets trust the DO shared key; the
+          # runner needs the matching private key to ssh in
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$DO_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
           RELAY_ADDR="/ip4/$RELAY_IP/tcp/4001/p2p/$RELAY_PEER"
           echo "== client role on this runner via $RELAY_ADDR =="
           ./scripts/nat-test.sh client "$RELAY_ADDR" > /tmp/nat_client.log 2>&1 &
