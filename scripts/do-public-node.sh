@@ -77,7 +77,7 @@ APT="apt-get -o DPkg::Lock::Timeout=600"
 fallocate -l 3G /swapfile 2>/dev/null && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile || true
 $APT update -qq
 $APT install -y -qq build-essential git curl python3 ca-certificates \
-    libcurl4-openssl-dev libssl-dev autoconf automake libtool pkg-config cmake m4 >/dev/null
+    libcurl4-openssl-dev libssl-dev zlib1g-dev autoconf automake libtool pkg-config cmake m4 >/dev/null
 [ -d /root/c-ipfs ] || git clone -q https://github.com/RandyMcMillan/c-ipfs.git /root/c-ipfs
 cd /root/c-ipfs
 git pull -q origin master
@@ -151,6 +151,28 @@ REMOTE=$(git rev-parse origin/master)
 DEPLOY
 chmod +x /root/deploy.sh
 ( crontab -l 2>/dev/null | grep -v deploy.sh; echo "*/15 * * * * /root/deploy.sh" ) | crontab -
+
+# site mirror: import the gh-pages repo.car so the DNSLink root
+# (_dnslink.gnostr.org -> /ipfs/<root>) is servable from THIS node —
+# DNSLink names the CID; this makes us an always-on seeder of it.
+cat > /root/site-mirror.sh <<'MIRROR'
+#!/bin/bash
+set -e
+export IPFS_PATH=/root/.c-ipfs
+M=$(curl -sf -m 30 https://randymcmillan.github.io/c-ipfs/repo-manifest.json) || exit 0
+ROOT=$(echo "$M" | python3 -c 'import sys,json;print(json.load(sys.stdin)["root"])' 2>/dev/null)
+[ -n "$ROOT" ] || exit 0
+MARK=/root/.site-mirror-root
+[ "$(cat $MARK 2>/dev/null)" = "$ROOT" ] && exit 0
+curl -sf -m 600 -o /tmp/repo.car https://randymcmillan.github.io/c-ipfs/repo.car || exit 0
+{
+  echo "$(date -u +%FT%TZ) importing site root $ROOT"
+  /root/c-ipfs/main/ipfs dag import /tmp/repo.car && echo "$ROOT" > $MARK
+  rm -f /tmp/repo.car
+} >> /var/log/site-mirror.log 2>&1
+MIRROR
+chmod +x /root/site-mirror.sh
+( crontab -l 2>/dev/null | grep -v site-mirror.sh; echo "7 * * * * /root/site-mirror.sh" ) | crontab -
 
 sleep 6
 systemctl is-active c-ipfs

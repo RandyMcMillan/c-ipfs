@@ -3,6 +3,42 @@
 State as of 2026-12-03. Everything here is drivable from this repo's scripts
 plus two API credentials in the macOS keychain.
 
+## Decentralization posture (standing policy)
+
+DNS and the public node are **contained conveniences, not foundations**.
+The rules that keep the centralizing force minimal:
+
+1. **The name layer stays thin.** The Gandi zone holds only what humans and
+   bootstrapping need: A/AAAA for `node`/`relay`, `_dnsaddr.node` (dial-by-
+   name), `_dnslink` (content alias). Nothing else. No per-release DNS edits
+   once the IPNS form lands (rule 4) — records change when infrastructure
+   moves, not when content does.
+2. **Canonical references are CIDs and IPNS names — never DNS names.**
+   Release notes, `make selfhost` output, and the signed nostr kind-1064
+   announcements cite CIDs. A DNS name is a convenience alias for humans; it
+   may break, move, or be seized without affecting verification, because
+   verification is content-addressed and signature-checked end to end.
+3. **A CID is only DNS-published once it is multi-seeded.** `_dnslink` may
+   point at a root only when at least the public node serves it (site-mirror
+   cron); target N≥3 independent seeders (node + MBPro + M1 + CI). One
+   seeder is a bottleneck; N seeders make the DNS record a pointer at a
+   crowd, not at a machine.
+4. **Every centralized convenience ships with its decentralized twin.**
+   DNSLink ↔ IPNS (`name publish` + IPNS-over-pubsub, #11/#17c): the target
+   end-state is `_dnslink = dnslink=/ipns/<key>` — a STATIC TXT (name→key
+   binding set once) with all mutability flowing through IPNS, where our
+   nodes, the DHT, and pubsub do the work. gh-pages origin ↔ CAR mirror on
+   the node. Single relay ↔ the multi-relay nostr design (#37).
+5. **The public node is cattle.** `scripts/do-public-node.sh` reproduces it
+   from nothing in ~40 min; nothing on it is authoritative (the site mirror
+   re-imports from the repo.car, content is re-fetchable by CID). Losing the
+   droplet costs the peer id referenced in DNS/`DO_NAT_RELAY_PEER` — a
+   documented re-provision event, not a disaster.
+6. **Authenticity never depends on DNS.** A DNS attacker can redirect a
+   name; they cannot forge content under a CID or a signature. Anything that
+   must be trusted (releases) is verified by CID + nostr signature, with DNS
+   entirely out of the trust path.
+
 ## Public node
 
 `node.gnostr.org` — DigitalOcean droplet `626002492` (syd1, s-1vcpu-2gb,
@@ -33,6 +69,13 @@ Key records:
 - `node.gnostr.org` A/AAAA → the public node (replaced an old
   `node CNAME → webredir.gandi.net` that hijacked the name)
 - `relay.gnostr.org` A/AAAA → the public node
+- `_dnsaddr.node.gnostr.org` TXT → `dnsaddr=` multiaddrs (v4+v6) for
+  `/dnsaddr/node.gnostr.org/p2p/<PEER>` dial-by-name
+- `_dnslink.gnostr.org` TXT → `dnslink=/ipfs/<site-root>` — the gh-pages
+  mirror root. Currently updated by hand on redeploys; target state per the
+  posture rules: static `dnslink=/ipns/<key>` with IPNS carrying mutability
+  (blocked on the name/publish DHT-blocking fix), plus a deploy-workflow
+  step to automate whichever form is live
 - `*.gnostr.org` site CNAMEs → `gnostr-org.github.io` (both the Gandi and
   the formerly-DO-only sets)
 
