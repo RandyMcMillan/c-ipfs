@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -O0 -I../include -I../nostril -I../c-libnostr/include -I../c-libnostr/build/include -I../nostril/deps/secp256k1/include -g3 -Wall -std=gnu99 -MMD -MP
+CFLAGS = -O0 -I../include -I../c-libp2p/v2/include -I../nostril -I../c-libnostr/include -I../c-libnostr/build/include -I../nostril/deps/secp256k1/include -g3 -Wall -std=gnu99 -MMD -MP
 
 OBJS = tag.o event.o git.o kind.o pip.o nostr_client.o store.o nip01.o
 
