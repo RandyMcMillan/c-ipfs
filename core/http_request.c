@@ -362,9 +362,14 @@ int ipfs_core_http_process_dht_provide(struct IpfsNode* local_node, struct HttpR
 	int failedCount = 0;
 	for (int i = 0; i < request->arguments->total; i++) {
 		char* hash = (char*)libp2p_utils_vector_get(request->arguments, i);
-		struct Cid* cid;
+		/* NULL-init: on a decode failure cid may be left untouched, and
+		 * freeing stack garbage aborted the whole daemon (one bad
+		 * /api/v0/dht/get key killed the node — found via the webui CAR
+		 * get path falling through to dht/get) */
+		struct Cid* cid = NULL;
 		if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
-			ipfs_cid_free(cid);
+			if (cid != NULL)
+				ipfs_cid_free(cid);
 			cid = NULL;
 			failedCount++;
 			continue;
@@ -423,9 +428,14 @@ int ipfs_core_http_process_dht_get(struct IpfsNode* local_node, struct HttpReque
 
 	for (int i = 0; i < request->arguments->total; i++) {
 		char* hash = (char*)libp2p_utils_vector_get(request->arguments, i);
-		struct Cid* cid;
+		/* NULL-init: on a decode failure cid may be left untouched, and
+		 * freeing stack garbage aborted the whole daemon (one bad
+		 * /api/v0/dht/get key killed the node — found via the webui CAR
+		 * get path falling through to dht/get) */
+		struct Cid* cid = NULL;
 		if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
-			ipfs_cid_free(cid);
+			if (cid != NULL)
+				ipfs_cid_free(cid);
 			cid = NULL;
 			failedCount++;
 			continue;
