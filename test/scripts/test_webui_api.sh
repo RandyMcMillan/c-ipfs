@@ -66,6 +66,17 @@ else
     echo "$out" | grep -q '"Identify"' && echo "$out" | grep -q '"Addresses"' \
         && echo "PASS: swarm/peers verbose nests Identify.Addresses (kubo shape)" \
         || { echo "FAIL: no Identify.Addresses in $out"; fail=1; }
+    # helia leg: run the payload through the same JS stack the webui's
+    # rpc-client uses (@multiformats/multiaddr + @libp2p/peer-id from
+    # ./helia/node_modules) — skips cleanly when helia isn't installed
+    if [ -d helia/node_modules/@multiformats ]; then
+        echo "$out" > /tmp/webui_gate_peers.json
+        if (cd helia && PEERS_JSON=/tmp/webui_gate_peers.json node --input-type=module -e "$(cat ../test/scripts/webui_peers_shape.mjs)"); then
+            echo "PASS: peers JSON parses through the helia/libp2p-js stack"
+        else
+            echo "FAIL: peers JSON breaks the webui's JS stack"; fail=1
+        fi
+    fi
 fi
 echo "$out" | grep -q '"Latency":""' \
     && { echo "FAIL: empty Latency breaks the webui regex"; fail=1; } \
@@ -75,5 +86,12 @@ echo "$out" | grep -q '"Latency":""' \
 # would stream forever and -m's exit code would trip set -e)
 code=$(curl -s -m 5 -X POST -o /dev/null -w '%{http_code}' -H 'sec-ch-ua-mobile:?0' "$API/stats/bw?stream-channels=true" || true)
 [ "$code" = 200 ] && echo "PASS: query string + '?' header together" || { echo "FAIL: query+header -> $code"; fail=1; }
+
+# malformed dht keys must 404, not kill the daemon (bad-free abort found
+# 2026-12-03: one /api/v0/dht/get with a non-CID key crashed the node)
+curl -s -m 10 -X POST -o /dev/null "$API/dht/get?arg=notacid" || true
+curl -s -m 10 -X POST -o /dev/null "$API/dht/provide?arg=notacid" || true
+code=$(curl -s -m 5 -X POST -o /dev/null -w '%{http_code}' "$API/version" || true)
+[ "$code" = 200 ] && echo "PASS: daemon survives malformed dht keys" || { echo "FAIL: daemon died on a bad dht key"; fail=1; }
 
 [ $fail -eq 0 ] && echo "ALL WEBUI API TESTS PASS" || { echo "WEBUI API TESTS FAILED"; exit 1; }

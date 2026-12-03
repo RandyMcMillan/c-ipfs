@@ -284,6 +284,13 @@ export PUBLIC
 nat-test:
 	./scripts/nat-test.sh $(ROLE) $(or $(RELAY_ADDR),$(CIRCUIT_ADDR))
 
+# Official ipfs-webui interop (#45):
+#   make webui-test           headless: extract dist (c-ipfs dag import+get,
+#                             kubo fallback), daemon+proxy, API contract gate
+#   make webui-test OPEN=1    ...and open the webui in a browser
+webui-test:
+	./test/scripts/test_webui_full.sh
+
 # ---------------------------------------------------------------------------
 # Help  (act targets live in ACT.mk: make act-help)
 # ---------------------------------------------------------------------------
@@ -294,6 +301,7 @@ help:
 	@echo "  make clean              Remove all build artifacts"
 	@echo "  make rebuild            clean + all"
 	@echo "  make selfhost           Build then run self-host script"
+	@echo "  make webui-test         Official ipfs-webui interop test (OPEN=1 opens a browser)"
 	@echo "  make install            Install to PREFIX (default /usr/local) as BIN_NAME (default c-ipfs)"
 	@echo "  make uninstall          Remove the installed binary and libs"
 	@echo "  make act-build              Run the CI build job locally (see ACT.mk / make act-help)"
