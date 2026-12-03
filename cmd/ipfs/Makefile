@@ -7,7 +7,7 @@ endif
 
 LFLAGS =
 DEPS = 
-OBJS = init.o main.o ../../commands/argument.o verbs.o sync.o
+OBJS = init.o main.o ../../commands/argument.o verbs.o sync.o commit.o
 
 %.o: %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CFLAGS)

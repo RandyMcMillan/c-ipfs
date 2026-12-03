@@ -37,6 +37,9 @@ static void print_help(FILE* out) {
 	fprintf(out, "  bootstrap     List configured bootstrap peers\n");
 	fprintf(out, "  shutdown      Stop the running daemon\n");
 	fprintf(out, "  sync <dir>    Keep a folder's IPNS name pointing at its freshest tree (alias: watch)\n");
+	fprintf(out, "  commit <dir>  Snapshot a folder as a dag-cbor commit on its IPNS head (-m msg)\n");
+	fprintf(out, "  log <dir|cid> Walk the commit history (oneline)\n");
+	fprintf(out, "  checkout <cid|/ipns/name> <dir>  Recreate a committed tree\n");
 	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
 	fprintf(out, "  tui           Live node dashboard (ipfswatch-style)\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
@@ -129,6 +132,9 @@ void strip_quotes(int argc, char** argv) {
 #define REFS 21
 #define BLOCK 22
 #define SYNC 23
+#define COMMIT 24
+#define LOG 25
+#define CHECKOUT 26
 
 /**
  * Find out if this command line argument is part of a switch
@@ -285,6 +291,15 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("watch", argv[index]) == 0) {
 		return SYNC;
 	}
+	if (strcmp("commit", argv[index]) == 0) {
+		return COMMIT;
+	}
+	if (strcmp("log", argv[index]) == 0) {
+		return LOG;
+	}
+	if (strcmp("checkout", argv[index]) == 0) {
+		return CHECKOUT;
+	}
 	if (strcmp("dns", argv[index]) == 0) {
 		return DNS;
 	}
@@ -375,6 +390,15 @@ int main(int argc, char** argv) {
 				break;
 			case (SYNC):
 				retVal = ipfs_cli_sync(args);
+				break;
+			case (COMMIT):
+				retVal = ipfs_cli_commit(args);
+				break;
+			case (LOG):
+				retVal = ipfs_cli_log(args);
+				break;
+			case (CHECKOUT):
+				retVal = ipfs_cli_checkout(args);
 				break;
 			case (DNS):
 				retVal = ipfs_dns(argc, argv);

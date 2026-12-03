@@ -315,18 +315,29 @@ int ipfs_blockstore_get(const struct BlockstoreContext* context, struct Cid* cid
 
 	char* filename = ipfs_blockstore_path_get(context->fs_repo, (char*)key);
 
-	size_t file_size = os_utils_file_size(filename);
-	unsigned char buffer[file_size];
+	/* size check BEFORE any buffer: a missing file reports (size_t)-1 and a
+	 * VLA of that size smashed the stack (abort on any lookup miss) */
+	long file_size = os_utils_file_size(filename);
+	if (file_size <= 0)
+		goto exit;
+	unsigned char* buffer = (unsigned char*)malloc((size_t)file_size);
+	if (buffer == NULL)
+		goto exit;
 
 	FILE* file = fopen(filename, "rb");
-	if (file == NULL)
+	if (file == NULL) {
+		free(buffer);
 		goto exit;
+	}
 
-	size_t bytes_read = fread(buffer, 1, file_size, file);
+	size_t bytes_read = fread(buffer, 1, (size_t)file_size, file);
 	fclose(file);
 
-	if (!ipfs_blocks_block_protobuf_decode(buffer, bytes_read, block))
+	if (!ipfs_blocks_block_protobuf_decode(buffer, bytes_read, block)) {
+		free(buffer);
 		goto exit;
+	}
+	free(buffer);
 
 	(*block)->cid = ipfs_cid_copy(cid);
 

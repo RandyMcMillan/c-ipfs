@@ -73,11 +73,27 @@ jobs:
           build-tests: true
 
       - name: Set up Node.js
+        # setup-node's tar extraction dies with ENOSYS under act on Apple
+        # Silicon (its tool cache lands on a macOS bind mount); on real
+        # runners it stays the fast cached path
+        if: ${{ !env.ACT }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: helia/package-lock.json
+
+      - name: Set up Node.js (act)
+        # container-local extraction works fine (the overlay fs is not the
+        # bind mount); nodesource tarball into /usr/local
+        if: ${{ env.ACT }}
+        shell: bash
+        run: |
+          set -e
+          ARCH=$(dpkg --print-architecture)
+          [ "$ARCH" = amd64 ] && ARCH=x64
+          curl -fsSL "https://nodejs.org/dist/v22.11.0/node-v22.11.0-linux-${ARCH}.tar.xz" | sudo tar -xJ -C /usr/local --strip-components=1
+          node --version
 
       - name: Install Helia harness deps
         working-directory: helia
@@ -244,11 +260,27 @@ jobs:
           build-tests: false
 
       - name: Set up Node.js
+        # setup-node's tar extraction dies with ENOSYS under act on Apple
+        # Silicon (its tool cache lands on a macOS bind mount); on real
+        # runners it stays the fast cached path
+        if: ${{ !env.ACT }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: helia/package-lock.json
+
+      - name: Set up Node.js (act)
+        # container-local extraction works fine (the overlay fs is not the
+        # bind mount); nodesource tarball into /usr/local
+        if: ${{ env.ACT }}
+        shell: bash
+        run: |
+          set -e
+          ARCH=$(dpkg --print-architecture)
+          [ "$ARCH" = amd64 ] && ARCH=x64
+          curl -fsSL "https://nodejs.org/dist/v22.11.0/node-v22.11.0-linux-${ARCH}.tar.xz" | sudo tar -xJ -C /usr/local --strip-components=1
+          node --version
 
       - name: Install Helia harness deps
         working-directory: helia

@@ -213,17 +213,29 @@ void dag_cbor_value_free(struct DagCborValue *v) {
 static int encode_value(const struct DagCborValue *v, uint8_t **buf, size_t *len, size_t *cap);
 
 static int encode_uint_major(uint8_t **buf, size_t *len, size_t *cap, uint8_t major, uint64_t val) {
-    uint8_t first = (uint8_t)((major << 5) | (val < 24 ? val : 24));
+    /* the initial byte's low 5 bits declare the WIDTH of what follows
+     * (24/25/26/27 = 1/2/4/8 bytes) — the old code always wrote 24 and then
+     * appended 2/4/8 bytes for larger values, emitting garbage for any
+     * int/string-length/map-count above 255 (caught by #44 commit ts) */
     if (val < 24) {
-        append_byte(buf, len, cap, first);
-        return 1;
+        append_byte(buf, len, cap, (uint8_t)((major << 5) | val));
+    } else if (val <= 0xFF) {
+        append_byte(buf, len, cap, (uint8_t)((major << 5) | 24));
+        append_byte(buf, len, cap, (uint8_t)val);
+    } else if (val <= 0xFFFF) {
+        uint8_t b[2] = {(uint8_t)(val >> 8), (uint8_t)val};
+        append_byte(buf, len, cap, (uint8_t)((major << 5) | 25));
+        append(buf, len, cap, b, 2);
+    } else if (val <= 0xFFFFFFFF) {
+        uint8_t b[4] = {(uint8_t)(val >> 24), (uint8_t)(val >> 16), (uint8_t)(val >> 8), (uint8_t)val};
+        append_byte(buf, len, cap, (uint8_t)((major << 5) | 26));
+        append(buf, len, cap, b, 4);
+    } else {
+        uint8_t b[8];
+        for (int i = 7; i >= 0; i--) b[7 - i] = (uint8_t)(val >> (i * 8));
+        append_byte(buf, len, cap, (uint8_t)((major << 5) | 27));
+        append(buf, len, cap, b, 8);
     }
-    append_byte(buf, len, cap, first);
-    /* encode length */
-    if (val <= 0xFF) { append_byte(buf, len, cap, (uint8_t)val); }
-    else if (val <= 0xFFFF) { uint8_t b[2]={val>>8,val}; append(buf,len,cap,b,2); }
-    else if (val <= 0xFFFFFFFF) { uint8_t b[4]={val>>24,val>>16,val>>8,val}; append(buf,len,cap,b,4); }
-    else { uint8_t b[8]; for(int i=7;i>=0;i--) b[7-i]=val>>(i*8); append(buf,len,cap,b,8); }
     return 1;
 }
 

@@ -75,6 +75,7 @@ echo
 # --- core (no external deps) ------------------------------------------------
 run_suite battery        none  sh -c 'cd test && make all > /dev/null 2>&1 && ./test_ipfs'
 run_suite sync           none  ./test/scripts/test_sync.sh
+run_suite commit-dag     none  ./test/scripts/test_commit.sh
 run_suite tui            none  ./test/scripts/test_tui.sh
 run_suite nostr-relay    none  ./test/scripts/test_nostr_relay.sh
 run_suite nostr-stream   none  ./test/scripts/test_nostr_stream.sh
