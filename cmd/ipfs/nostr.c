@@ -14,6 +14,7 @@
 #include "ipfs/nostr/git.h"
 #include "ipfs/nostr/kind.h"
 #include "ipfs/nostr/pip.h"
+#include "ipfs/nostr/nostr_client.h"
 #include "ipfs/rbsr.h"
 #include "hex.h"
 #include "sha256.h"
@@ -76,7 +77,8 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "  ipfs nostr <subcommand> [options]\n\n");
     fprintf(out, "SUBCOMMANDS:\n");
     fprintf(out, "  note --content <text>                     Publish a text note (kind 1)\n");
-    fprintf(out, "  publish --cid <cid> [--content <text>]    Publish IPFS content (kind 1064)\n");
+    fprintf(out, "  publish --cid <cid> [--content <text>] [--relay <wss://...>]\n");
+    fprintf(out, "                                            Publish IPFS content (kind 1064)\n");
     fprintf(out, "  provider --cid <cid> [--addr <multiaddr>] Announce provider record (kind 1065)\n");
     fprintf(out, "  pin-request --cid <cid> [--relay <url>]   Request remote pin (kind 1066)\n");
     fprintf(out, "  pin-confirm --cid <cid> --request <id>    Confirm remote pin (kind 1067)\n");
@@ -226,6 +228,12 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
+        const char *nrelay = get_arg(argc, argv, "--relay");
+        if (nrelay != NULL) {
+            int pr = ipfs_nostr_relay_publish(nrelay, json_buf);
+            fprintf(stderr, "%s: %s\n", nrelay, pr == 0 ? "published (relay OK)" :
+                    pr == 1 ? "relay rejected the event" : "publish failed (connect/timeout)");
+        }
     }
     else if (strcmp(subcmd, "publish") == 0) {
         const char *cid = get_arg(argc, argv, "--cid");
@@ -248,6 +256,12 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
+        const char *relay = get_arg(argc, argv, "--relay");
+        if (relay != NULL) {
+            int pr = ipfs_nostr_relay_publish(relay, json_buf);
+            fprintf(stderr, "%s: %s\n", relay, pr == 0 ? "published (relay OK)" :
+                    pr == 1 ? "relay rejected the event" : "publish failed (connect/timeout)");
+        }
     }
     else if (strcmp(subcmd, "provider") == 0) {
         const char *cid = get_arg(argc, argv, "--cid");
@@ -679,6 +693,12 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
+        const char *mrelay = get_arg(argc, argv, "--relay");
+        if (mrelay != NULL) {
+            int pr = ipfs_nostr_relay_publish(mrelay, json_buf);
+            fprintf(stderr, "%s: %s\n", mrelay, pr == 0 ? "published (relay OK)" :
+                    pr == 1 ? "relay rejected the event" : "publish failed (connect/timeout)");
+        }
     }
     else if (strcmp(subcmd, "attest") == 0) {
         const char *manifest_id = get_arg(argc, argv, "--manifest");

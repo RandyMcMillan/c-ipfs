@@ -1,7 +1,64 @@
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "ipfs/nostr/nostr_client.h"
+#include "libp2p/net/ws.h"
+
+/* Minimal NIP-01 relay client over the v2 WebSocket transport (wss via
+ * libwebsockets + BoringSSL — the same stack the /ws libp2p transport
+ * uses). Text frames are required by the nostr spec. */
+
+struct relay_url {
+    char host[256];
+    uint16_t port;
+    int tls;
+};
+
+static int parse_relay_url(const char *url, struct relay_url *out) {
+    const char *p = url;
+    if (strncmp(p, "wss://", 6) == 0) { out->tls = 1; p += 6; out->port = 443; }
+    else if (strncmp(p, "ws://", 5) == 0) { out->tls = 0; p += 5; out->port = 80; }
+    else return 0;
+    size_t h = 0;
+    while (p[h] != '\0' && p[h] != ':' && p[h] != '/' && h + 1 < sizeof(out->host)) {
+        out->host[h] = p[h];
+        h++;
+    }
+    out->host[h] = '\0';
+    if (h == 0)
+        return 0;
+    p += h;
+    if (*p == ':') {
+        p++;
+        int port = atoi(p);
+        if (port <= 0 || port > 65535)
+            return 0;
+        out->port = (uint16_t)port;
+    }
+    return 1;
+}
+
+/* read one WS message with a deadline; returns bytes read or <= 0 */
+static int relay_read(struct Libp2pV2Stream *s, char *buf, size_t cap, int timeout_ms) {
+    int waited = 0;
+    while (waited < timeout_ms) {
+        ssize_t n = s->read(s, (unsigned char *)buf, cap - 1);
+        if (n > 0) {
+            buf[n] = '\0';
+            return (int)n;
+        }
+        if (n == 0) { /* no data yet */
+            struct timespec ts = { 0, 50 * 1000 * 1000 };
+            nanosleep(&ts, NULL);
+            waited += 50;
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
 
 char *ipfs_nostr_sign_event(void *event_json, const char *secp256k1_privkey) {
     (void)event_json;
@@ -10,13 +67,116 @@ char *ipfs_nostr_sign_event(void *event_json, const char *secp256k1_privkey) {
 }
 
 int ipfs_nostr_relay_publish(const char *relay_url, const char *signed_event_json) {
-    (void)relay_url;
-    (void)signed_event_json;
-    return -1;
+    struct relay_url ru;
+    if (relay_url == NULL || signed_event_json == NULL || !parse_relay_url(relay_url, &ru))
+        return -1;
+    struct Libp2pV2Stream *s = libp2p_net_ws_dial_ex(ru.host, ru.port, ru.tls);
+    if (s == NULL)
+        return -1;
+    libp2p_net_ws_stream_set_text(s, 1);
+
+    /* ["EVENT", <event>] */
+    size_t msg_cap = strlen(signed_event_json) + 16;
+    char *msg = (char *)malloc(msg_cap);
+    if (msg == NULL) {
+        s->close(s);
+        return -1;
+    }
+    snprintf(msg, msg_cap, "[\"EVENT\",%s]", signed_event_json);
+    ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
+    free(msg);
+    if (w <= 0) {
+        s->close(s);
+        return -1;
+    }
+
+    /* expect ["OK", <id>, true|false, "msg"] within 10s; the message goes
+     * to stderr so rejections explain themselves */
+    char buf[4096];
+    int ok = -1;
+    time_t deadline = time(NULL) + 10;
+    while (time(NULL) < deadline) {
+        int n = relay_read(s, buf, sizeof(buf), 1000);
+        if (n < 0)
+            break;
+        if (n == 0)
+            continue;
+        if (strstr(buf, "\"OK\"") != NULL) {
+            const char *p = strchr(buf, ',');
+            if (p != NULL) {
+                p = strchr(p + 1, ',');
+                if (p != NULL) {
+                    ok = strstr(p, "true") != NULL ? 0 : 1;
+                    const char *m = strchr(p + 1, ',');
+                    if (m != NULL && ok != 0)
+                        fprintf(stderr, "relay says: %s\n", m + 1);
+                }
+            }
+            if (ok == -1)
+                ok = 0;
+            break;
+        }
+        if (strstr(buf, "\"NOTICE\"") != NULL)
+            fprintf(stderr, "relay notice: %s\n", buf);
+    }
+    s->close(s);
+    return ok;
 }
 
 char *ipfs_nostr_relay_query_single(const char *relay_url, const char *filter_json) {
-    (void)relay_url;
-    (void)filter_json;
-    return NULL;
+    struct relay_url ru;
+    if (relay_url == NULL || filter_json == NULL || !parse_relay_url(relay_url, &ru))
+        return NULL;
+    struct Libp2pV2Stream *s = libp2p_net_ws_dial_ex(ru.host, ru.port, ru.tls);
+    if (s == NULL)
+        return NULL;
+    libp2p_net_ws_stream_set_text(s, 1);
+
+    /* ["REQ","cipfs",<filter>] ... first EVENT wins, EOSE ends */
+    size_t msg_cap = strlen(filter_json) + 24;
+    char *msg = (char *)malloc(msg_cap);
+    if (msg == NULL) {
+        s->close(s);
+        return NULL;
+    }
+    snprintf(msg, msg_cap, "[\"REQ\",\"cipfs\",%s]", filter_json);
+    ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
+    free(msg);
+    if (w <= 0) {
+        s->close(s);
+        return NULL;
+    }
+    char *result = NULL;
+    char buf[65536];
+    time_t deadline = time(NULL) + 15;
+    while (time(NULL) < deadline && result == NULL) {
+        int n = relay_read(s, buf, sizeof(buf), 1000);
+        if (n < 0)
+            break;
+        if (n == 0)
+            continue;
+        if (strstr(buf, "\"EVENT\"") != NULL) {
+            /* extract the event object: the third array element */
+            const char *p = strchr(buf, ',');
+            if (p != NULL) {
+                p = strchr(p + 1, ',');
+                if (p != NULL) {
+                    p++;
+                    /* strip the trailing ] of the REQ envelope */
+                    size_t len = strlen(p);
+                    while (len > 0 && (p[len-1] == ']' || p[len-1] == '\n' || p[len-1] == ' '))
+                        len--;
+                    result = (char *)malloc(len + 1);
+                    if (result != NULL) {
+                        memcpy(result, p, len);
+                        result[len] = '\0';
+                    }
+                }
+            }
+        } else if (strstr(buf, "\"EOSE\"") != NULL) {
+            break;
+        }
+    }
+    s->close(s);
+    return result;
 }
