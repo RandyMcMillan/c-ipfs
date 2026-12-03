@@ -708,7 +708,7 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 			while (addr_curr) {
 				struct MultiAddress* ma = (struct MultiAddress*)addr_curr->item;
 				if (ma && ma->string)
-					buf_size += strlen(ma->string) * 2 + strlen(entry->peer->id) + 192;
+					buf_size += strlen(ma->string) * 2 + strlen(entry->peer->id) * 2 + 320;
 				addr_curr = addr_curr->next;
 			}
 		}
@@ -738,11 +738,11 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 					if (!first_peer)
 						ptr += sprintf(ptr, ",");
 					first_peer = 0;
-					/* kubo verbose shape: Address is the identify addr array —
-					 * the webui peers page indexes Address[0] and crashes on
-					 * a missing/null field */
-					ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Address\":[\"%s\"]}",
-						ma->string, entry->peer->id, ma->string);
+					/* kubo verbose shape (verified against kubo 0.43 by the
+					 * binary-swap gate): identify data is NESTED — there is no
+					 * top-level Address; the webui reads Identify.Addresses */
+					ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Identify\":{\"ID\":\"%s\",\"Addresses\":[\"%s\"]}}",
+						ma->string, entry->peer->id, entry->peer->id, ma->string);
 					if (n_emitted < 64 && entry->peer->id != NULL) {
 						snprintf(emitted[n_emitted], 128, "%s", entry->peer->id);
 						n_emitted++;
@@ -755,9 +755,8 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 	}
 	/* v2 sessions not already listed. Addr comes from the peerstore when it
 	 * knows one (bootstrap peers keep their config addrs there even when
-	 * only a v2 session exists); the webui peers table keys rows on
-	 * Address[0]. get_peer returns the peerstore's INTERNAL peer: read-only,
-	 * never free. */
+	 * only a v2 session exists). get_peer returns the peerstore's INTERNAL
+	 * peer: read-only, never free. */
 	for (int i = 0; i < n_v2; i++) {
 		int dup = 0;
 		for (int j = 0; j < n_emitted; j++)
@@ -778,11 +777,11 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 			ptr += sprintf(ptr, ",");
 		first_peer = 0;
 		if (v2_addr[0] != 0)
-			ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Address\":[\"%s\"]}",
-				v2_addr, v2_ids[i], v2_addr);
+			ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Identify\":{\"ID\":\"%s\",\"Addresses\":[\"%s\"]}}",
+				v2_addr, v2_ids[i], v2_ids[i], v2_addr);
 		else
-			ptr += sprintf(ptr, "{\"Addr\":\"\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Address\":[]}",
-				v2_ids[i]);
+			ptr += sprintf(ptr, "{\"Addr\":\"\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Identify\":{\"ID\":\"%s\",\"Addresses\":[]}}",
+				v2_ids[i], v2_ids[i]);
 	}
 	ptr += sprintf(ptr, "]}");
 	response->bytes_size = strlen((char*)response->bytes);

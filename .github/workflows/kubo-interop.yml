@@ -161,3 +161,53 @@ jobs:
           ./test/scripts/test_kubo_quic_dial.sh
           ./test/scripts/test_kubo_interop.sh
           ./test/scripts/test_kubo_ipns_pubsub.sh
+
+  # Binary-swap differential (#45): the official ipfs-webui's API contract,
+  # run against c-ipfs AND against kubo itself. The kubo control proves the
+  # gate encodes kubo's real behavior (it caught our invented top-level
+  # Address field — kubo nests Identify.Addresses); c-ipfs must match.
+  webui-api-differential:
+    needs: wait-for-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HAS_LSQUIC: true
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/prepare-repo
+
+      - name: Restore shared cache
+        id: shared-cache
+        uses: ./.github/actions/restore-deps-cache
+        with:
+          key: Linux-shared-cache-${{ github.sha }}
+
+      - uses: ./.github/actions/install-build-deps
+
+      - uses: ./.github/actions/build-c-ipfs
+        with:
+          has-shared-cache: ${{ steps.shared-cache.outputs.cache-hit }}
+          build-tests: false
+
+      - name: Set up Kubo
+        id: kubo
+        uses: ./.github/actions/kubo-setup
+        with:
+          kubo-version: ${{ inputs.kubo_version || 'v0.43.0' }}
+          kubo-source: ${{ inputs.kubo_source || 'release' }}
+          kubo-ref: ${{ inputs.kubo_ref || '' }}
+
+      - name: WebUI API contract — c-ipfs
+        shell: bash
+        run: |
+          chmod +x test/scripts/test_webui_api.sh
+          ./test/scripts/test_webui_api.sh ./main/ipfs 5098
+
+      - name: WebUI API contract — kubo control
+        shell: bash
+        run: |
+          REPO=/tmp/webui-api-gate-kubo ./test/scripts/test_webui_api.sh "${{ steps.kubo.outputs.kubo-bin }}" 5099
