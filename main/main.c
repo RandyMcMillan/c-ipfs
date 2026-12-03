@@ -11,6 +11,7 @@
 #include "ipfs/core/daemon.h"
 #include "ipfs/core/swarm.h"
 #include "ipfs/cmd/cli.h"
+#include "ipfs/cmd/verbs.h"
 #include "ipfs/cmd/ipfs/id.h"
 #include "ipfs/cmd/ipfs/get.h"
 #include "ipfs/cmd/ipfs/dag.h"
@@ -30,6 +31,11 @@ static void print_help(FILE* out) {
 	fprintf(out, "  add <path>    Add a file to IPFS\n");
 	fprintf(out, "  cat <hash>    Display the contents of an IPFS object (CID/path works)\n");
 	fprintf(out, "  ls <hash>     List links from an object (CID/path works)\n");
+	fprintf(out, "  refs <hash>   List hashes of links from an object\n");
+	fprintf(out, "  block         Get raw blocks / block stats\n");
+	fprintf(out, "  stats         Operational stats (bw, repo, dht)\n");
+	fprintf(out, "  bootstrap     List configured bootstrap peers\n");
+	fprintf(out, "  shutdown      Stop the running daemon\n");
 	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
 	fprintf(out, "  tui           Live node dashboard (ipfswatch-style)\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
@@ -116,6 +122,11 @@ void strip_quotes(int argc, char** argv) {
 #define DAG 15
 #define TUI 16
 #define LS 17
+#define SHUTDOWN 18
+#define STATS 19
+#define BOOTSTRAP 20
+#define REFS 21
+#define BLOCK 22
 
 /**
  * Find out if this command line argument is part of a switch
@@ -251,6 +262,21 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("ls", argv[index]) == 0) {
 		return LS;
 	}
+	if (strcmp("shutdown", argv[index]) == 0) {
+		return SHUTDOWN;
+	}
+	if (strcmp("stats", argv[index]) == 0) {
+		return STATS;
+	}
+	if (strcmp("bootstrap", argv[index]) == 0) {
+		return BOOTSTRAP;
+	}
+	if (strcmp("refs", argv[index]) == 0) {
+		return REFS;
+	}
+	if (strcmp("block", argv[index]) == 0) {
+		return BLOCK;
+	}
 	if (strcmp("dns", argv[index]) == 0) {
 		return DNS;
 	}
@@ -323,6 +349,21 @@ int main(int argc, char** argv) {
 				break;
 			case (LS):
 				retVal = ipfs_cli_ls(args, stdout);
+				break;
+			case (SHUTDOWN):
+				retVal = ipfs_cli_shutdown(args);
+				break;
+			case (STATS):
+				retVal = ipfs_cli_stats(args);
+				break;
+			case (BOOTSTRAP):
+				retVal = ipfs_cli_bootstrap(args);
+				break;
+			case (REFS):
+				retVal = ipfs_cli_refs(args);
+				break;
+			case (BLOCK):
+				retVal = ipfs_cli_block(args);
 				break;
 			case (DNS):
 				retVal = ipfs_dns(argc, argv);
