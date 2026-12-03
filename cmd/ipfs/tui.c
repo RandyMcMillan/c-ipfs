@@ -199,13 +199,13 @@ static void tui_refresh(void) {
 	}
 
 	if (tui_api("swarm/peers?verbosity=0", &b)) {
-		/* count "PeerID" occurrences; collect a few addresses */
+		/* count "Peer" entries (kubo field name); collect a few ids */
 		S.peer_count = 0;
 		const char *p = b.data;
 		int slot = 0;
-		while ((p = strstr(p, "\"PeerID\":\"")) != NULL && S.peer_count < 100000) {
+		while ((p = strstr(p, "\"Peer\":\"")) != NULL && S.peer_count < 100000) {
 			S.peer_count++;
-			p += 10;
+			p += 8;
 			if (slot < 24) {
 				size_t o = 0;
 				while (*p != '"' && *p != '\0' && o + 1 < sizeof(S.peers[0]))
