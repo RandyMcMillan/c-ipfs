@@ -12,6 +12,7 @@
 #include <time.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #include <curl/curl.h>
 
 #include "tuibox.h"
@@ -332,6 +333,50 @@ static void on_quit() {
 	tui_quit = 1;
 }
 
+/* (Re)build all boxes for the current terminal size (#43 phase 1 —
+ * responsive layout). Breakpoints: >=140 cols three columns, 100-139 two,
+ * narrower the original stacked layout. Called at startup and whenever the
+ * winsize changes. */
+static void tui_layout(ui_t *u) {
+	int cols = u->ws.ws_col;
+	ui_add(UI_CENTER_X, 1, 60, 1, 0, NULL, 0, draw_header, NULL, NULL, NULL, NULL, u);
+	if (cols >= 140) {
+		int w = (cols - 8) / 3;
+		ui_add(2, 3, w, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
+		ui_add(4 + w, 3, w, 10, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
+		ui_add(6 + 2 * w, 3, w, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
+		ui_add(6 + 2 * w, 6, w, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
+		ui_text(UI_CENTER_X, 14, "q quit · refreshes every 2s", 0, NULL, NULL, u);
+	} else if (cols >= 100) {
+		int w2 = cols - 54;
+		ui_add(2, 3, 48, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
+		ui_add(52, 3, w2, 10, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
+		ui_add(2, 14, 48, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
+		ui_add(2, 17, 48, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
+		ui_text(UI_CENTER_X, 19, "q quit · refreshes every 2s", 0, NULL, NULL, u);
+	} else {
+		ui_add(2, 3, 78, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
+		ui_add(2, 6, 78, 8, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
+		ui_add(2, 15, 78, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
+		ui_add(2, 18, 78, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
+		ui_text(UI_CENTER_X, 20, "q quit · refreshes every 2s", 0, NULL, NULL, u);
+	}
+	ui_key("q", on_quit, u);
+}
+
+/* fresh winsize; 1 when it changed (0x0 ptys clamped to 80x24) */
+static int tui_check_resize(ui_t *u) {
+	struct winsize ws;
+	if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0)
+		return 0;
+	if (ws.ws_col == 0) ws.ws_col = 80;
+	if (ws.ws_row == 0) ws.ws_row = 24;
+	if (ws.ws_col == u->ws.ws_col && ws.ws_row == u->ws.ws_row)
+		return 0;
+	u->ws = ws;
+	return 1;
+}
+
 int ipfs_tui(int argc, char** argv) {
 	(void)argc;
 	(void)argv;
@@ -369,19 +414,22 @@ int ipfs_tui(int argc, char** argv) {
 	 * checks every box against the winsize and would draw nothing */
 	if (u.ws.ws_col == 0) u.ws.ws_col = 80;
 	if (u.ws.ws_row == 0) u.ws.ws_row = 24;
-	ui_add(UI_CENTER_X, 1, 60, 1, 0, NULL, 0, draw_header, NULL, NULL, NULL, NULL, &u);
-	ui_add(2, 3, 78, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, &u);
-	ui_add(2, 6, 78, 8, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, &u);
-	ui_add(2, 15, 78, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, &u);
-	ui_add(2, 18, 78, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, &u);
-	ui_text(UI_CENTER_X, 20, "q quit · refreshes every 2s", 0, NULL, NULL, &u);
-	ui_key("q", on_quit, &u);
+	tui_layout(&u);
 	ui_draw(&u);
 
-	/* poll-based loop: keys handled via tuibox, refresh on a 2s tick */
+	/* poll-based loop: keys handled via tuibox, refresh on a 2s tick,
+	 * layout rebuilt live when the terminal is resized */
 	while (!tui_quit) {
 		struct pollfd pfd = { STDIN_FILENO, POLLIN, 0 };
 		int pr = poll(&pfd, 1, 2000);
+		if (tui_check_resize(&u)) {
+			ui_free(&u);
+			ui_new(0, &u);
+			if (u.ws.ws_col == 0) u.ws.ws_col = 80;
+			if (u.ws.ws_row == 0) u.ws.ws_row = 24;
+			tui_layout(&u);
+			ui_draw(&u);
+		}
 		if (pr > 0 && (pfd.revents & POLLIN)) {
 			char buf[64];
 			int n = (int)read(STDIN_FILENO, buf, sizeof(buf));
