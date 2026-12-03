@@ -97,11 +97,12 @@ provision)
     $SSH root@"$RELAY_IP" 'bash -s' <<'EOF'
 set -e
 export DEBIAN_FRONTEND=noninteractive
+APT="apt-get -o DPkg::Lock::Timeout=600"
 fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile
-apt-get update -qq
-apt-get install -y -qq curl git ca-certificates python3 >/dev/null
+$APT update -qq
+$APT install -y -qq curl git ca-certificates python3 >/dev/null
 curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1
-apt-get install -y -qq nodejs >/dev/null
+$APT install -y -qq nodejs >/dev/null
 git clone -q --depth 1 https://github.com/RandyMcMillan/c-ipfs.git
 cd c-ipfs/helia && npm install --omit=dev --no-audit --no-fund 2>&1 | tail -1
 echo RELAY_PROVISIONED
@@ -110,8 +111,9 @@ EOF
     $SSH root@"$DIALER_IP" 'bash -s' <<EOF
 set -e
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq curl git python3 ca-certificates >/dev/null
+APT="apt-get -o DPkg::Lock::Timeout=600"
+$APT update -qq
+$APT install -y -qq curl git python3 ca-certificates >/dev/null
 curl -fsSL https://dist.ipfs.tech/kubo/v${KUBO_VER}/kubo_v${KUBO_VER}_linux-amd64.tar.gz | tar xz
 cp kubo/ipfs /usr/local/bin/
 git clone -q --depth 1 https://github.com/RandyMcMillan/c-ipfs.git

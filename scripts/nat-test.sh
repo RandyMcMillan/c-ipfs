@@ -96,7 +96,7 @@ banner() {
 
 case "$ROLE" in
 relay)
-    need_built
+    # the relay role runs helia (node) only — no c-ipfs binary needed
     command -v node >/dev/null || die "node >= 22 required for the Helia relay"
     [ -d helia/node_modules ] || { echo "== installing helia deps =="; make helia; }
     # The relay's git endpoint (/git/repo) serves the source repo from a git
