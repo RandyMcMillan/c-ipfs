@@ -47,6 +47,8 @@ struct tui_state {
 	/* continuous layout (#43 phase 5): eased column count for the dashboard */
 	int cols_cur;
 	int cols_target;
+	/* help modal (? key) */
+	int show_help;
 	/* repo / dht */
 	long long repo_size;
 	long long repo_objects;
@@ -509,7 +511,49 @@ static void draw_pubsub(ui_box_t *b, char *out) {
 }
 
 static void on_quit() {
+	if (S.show_help) { /* q closes the modal first */
+		S.show_help = 0;
+		if (G_U != NULL)
+			tui_rebuild(G_U);
+		return;
+	}
 	tui_quit = 1;
+}
+
+static void on_help_toggle(void) {
+	S.show_help = !S.show_help;
+	if (G_U != NULL)
+		tui_rebuild(G_U);
+}
+
+static void tui_goto_tab(int tab) {
+	S.tab = tab;
+	S.show_help = 0;
+	if (G_U != NULL) {
+		printf("\x1b[0m\x1b[2J");
+		tui_rebuild(G_U);
+	}
+}
+
+static void on_tab_1(void) { tui_goto_tab(0); }
+static void on_tab_2(void) { tui_goto_tab(1); }
+static void on_tab_3(void) { tui_goto_tab(2); }
+static void on_tab_4(void) { tui_goto_tab(3); }
+
+static void draw_help(ui_box_t *b, char *out) {
+	(void)b;
+	snprintf(out, MAXCACHESIZE,
+		"key commands\n\n"
+		"  h/l, <-/->   switch tabs (window transitions)\n"
+		"  1-4          jump to Dashboard / Peers / PubSub / Node\n"
+		"  tab / S-tab  next / previous tab\n"
+		"  j/k, dn/up   select a peer (Peers tab)\n"
+		"  s            start the daemon (when none is running)\n"
+		"  x            stop the daemon (asks y/n)\n"
+		"  ?            this help (q or ? closes)\n"
+		"  q            quit (closes help first; a running daemon is left alone)\n\n"
+		"the dashboard reflows as the terminal resizes; the third column\n"
+		"slides in past ~115 columns (ReLU-gated continuous layout).");
 }
 
 /* ---- lifecycle: start/stop the node from the TUI (#43 phase 4) --------- */
@@ -720,6 +764,14 @@ static void tui_layout(ui_t *u) {
 	ui_add(UI_CENTER_X, 2, 60, 1, 0, NULL, 0, draw_header, NULL, NULL, NULL, NULL, u);
 	ui_add(UI_CENTER_X, rows - 1, 60, 1, 0, NULL, 0, draw_status, NULL, NULL, NULL, NULL, u);
 
+	if (S.show_help) { /* ? modal: help replaces the tab content */
+		ui_add(2, 4, cols > 84 ? cols - 4 : 80, rows - 7, 0, NULL, 0, draw_help, NULL, NULL, NULL, NULL, u);
+		ui_text(UI_CENTER_X, rows - 2, "? or q closes help", 0, NULL, NULL, u);
+		ui_key("q", on_quit, u);
+		ui_key("?", on_help_toggle, u);
+		return;
+	}
+
 	if (S.tab == 1) { /* Peers: master list + detail */
 		if (cols >= 100) {
 			int w = (cols - 6) / 2;
@@ -729,13 +781,13 @@ static void tui_layout(ui_t *u) {
 			ui_add(2, 3, 76, (rows - 6) / 2, 0, NULL, 0, draw_peer_list, NULL, NULL, NULL, NULL, u);
 			ui_add(2, 4 + (rows - 6) / 2, 76, (rows - 6) / 2, 0, NULL, 0, draw_peer_detail, NULL, NULL, NULL, NULL, u);
 		}
-		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · j/k select · s/x node · q quit", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · j/k select · ? help · q quit", 0, NULL, NULL, u);
 	} else if (S.tab == 2) { /* PubSub */
 		ui_add(2, 3, cols > 80 ? cols - 4 : 76, rows - 6, 0, NULL, 0, draw_topics, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · s/x node · q quit", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · s/x node · ? help · q quit", 0, NULL, NULL, u);
 	} else if (S.tab == 3) { /* Node */
 		ui_add(2, 3, cols > 80 ? cols - 4 : 76, rows - 6, 0, NULL, 0, draw_node, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · s/x node · q quit", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · s/x node · ? help · q quit", 0, NULL, NULL, u);
 	} else if (cols >= 100) {
 		/* continuous 2→3 column morph (#43 phase 5): the third column's
 		 * width and position are ReLU-gated on the width past ~115 cols,
@@ -753,19 +805,26 @@ static void tui_layout(ui_t *u) {
 		int w3eff = w3 > 0 ? w3 : w12;
 		ui_add(x3, y3, w3eff, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
 		ui_add(x3, y3 + 3, w3eff, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, mixi(19, 14, g3), "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, mixi(19, 14, g3), "h/l tabs · s/x node · ? help · q quit", 0, NULL, NULL, u);
 	} else {
 		ui_add(2, 3, 78, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 6, 78, 8, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 15, 78, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 18, 78, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, 20, "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, 20, "h/l tabs · s/x node · ? help · q quit", 0, NULL, NULL, u);
 	}
 	ui_key("q", on_quit, u);
+	ui_key("?", on_help_toggle, u);
 	ui_key("h", on_tab_prev, u);
 	ui_key("l", on_tab_next, u);
 	ui_key("\x1b[D", on_tab_prev, u); /* left arrow */
 	ui_key("\x1b[C", on_tab_next, u); /* right arrow */
+	ui_key("\t", on_tab_next, u);     /* tab */
+	ui_key("\x1b[Z", on_tab_prev, u); /* shift-tab */
+	ui_key("1", on_tab_1, u);
+	ui_key("2", on_tab_2, u);
+	ui_key("3", on_tab_3, u);
+	ui_key("4", on_tab_4, u);
 	ui_key("j", on_sel_next, u);
 	ui_key("k", on_sel_prev, u);
 	ui_key("\x1b[B", on_sel_next, u); /* down arrow */
