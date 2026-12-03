@@ -21,7 +21,9 @@
 #include <arpa/inet.h>
 
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/nostr_relay.h"
 #include "ipfs/core/v2_listen.h"
+#include "ipfs/nostr/store.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
 #include "libp2p/conn/multistream.h"
 #include "libp2p/conn/yamux.h"
@@ -207,7 +209,6 @@ static void pubsub_hub_forward(struct Stream *from, const uint8_t *rpc, size_t r
 }
 
 int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *stream, void *protocol_context) {
-    (void)protocol_context;
     if (stream == NULL)
         return -1;
     struct SessionContext *sc = libp2p_net_connection_get_session_context(stream);
@@ -239,6 +240,26 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                     libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
                                           (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
                     pubsub_hub_forward(stream, cur->data, cur->data_size, topic, tl);
+                    /* #37b bridge: nostr event JSON published on the "nostr"
+                     * topic feeds the node's event store. Inbound only — the
+                     * store never re-originates to gossipsub, so no loops;
+                     * hub forwarding above already relays to subscribers.
+                     * store_put validates (id + schnorr); invalid drops. */
+                    if (tl == 5 && memcmp(topic, "nostr", 5) == 0 &&
+                        protocol_context != NULL && dl > 0 && dl <= NOSTR_STORE_MAX_EVENT) {
+                        struct NostrStore *store =
+                            ipfs_node_nostr_store((struct IpfsNode *)protocol_context);
+                        if (store != NULL) {
+                            char *ev = (char *)malloc(dl + 1);
+                            if (ev != NULL) {
+                                memcpy(ev, data, dl);
+                                ev[dl] = '\0';
+                                if (ipfs_nostr_store_put(store, ev) == 1)
+                                    libp2p_v2_logger_info("pubsub", "nostr bridge: stored event from %s\n", peer);
+                                free(ev);
+                            }
+                        }
+                    }
                 }
             }
             else if (kind == 2) {
@@ -381,10 +402,10 @@ int ipfs_pubsub_hub_peers_json(char *out, size_t cap) {
     return 1;
 }
 
-struct Libp2pProtocolHandler *ipfs_pubsub_build_protocol_handler(void) {
+struct Libp2pProtocolHandler *ipfs_pubsub_build_protocol_handler(struct IpfsNode *node) {
     struct Libp2pProtocolHandler *handler = (struct Libp2pProtocolHandler *)malloc(sizeof(struct Libp2pProtocolHandler));
     if (handler != NULL) {
-        handler->context = NULL;
+        handler->context = node;
         handler->CanHandle = ipfs_pubsub_can_handle;
         handler->HandleMessage = ipfs_pubsub_handle_message;
         handler->Shutdown = ipfs_pubsub_shutdown_handler;

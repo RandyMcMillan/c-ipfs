@@ -638,8 +638,7 @@ ssize_t ipfs_v2_stream_read(ipfs_v2_stream_bridge_t *bridge, void *buf, size_t c
         return -EINVAL;
 
     /* Serve the buffered Identify response first. */
-    if (bridge->identify_pos < bridge->identify_len) {
-        size_t avail = bridge->identify_len - bridge->identify_pos;
+    if (bridge->identify_pos < bridge->identify_len) {        size_t avail = bridge->identify_len - bridge->identify_pos;
         size_t to_copy = count < avail ? count : avail;
         memcpy(buf, bridge->identify_buf + bridge->identify_pos, to_copy);
         bridge->identify_pos += to_copy;
@@ -650,6 +649,16 @@ ssize_t ipfs_v2_stream_read(ipfs_v2_stream_bridge_t *bridge, void *buf, size_t c
         return -EINVAL;
 
     return bridge->yamux_stream->read(bridge->yamux_stream, (unsigned char *)buf, count);
+}
+
+size_t ipfs_v2_stream_drain_identify(ipfs_v2_stream_bridge_t *bridge)
+{
+    if (!bridge)
+        return 0;
+    size_t n = bridge->identify_len - bridge->identify_pos;
+    bridge->identify_pos = 0;
+    bridge->identify_len = 0;
+    return n;
 }
 
 void ipfs_v2_stream_free(ipfs_v2_stream_bridge_t *bridge)

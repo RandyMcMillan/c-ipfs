@@ -67,7 +67,7 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node);
 
 /** Build the /ipfs/ping/1.0.0 responder handler. */
 struct Libp2pProtocolHandler* ipfs_ping_build_protocol_handler(void);
-struct Libp2pProtocolHandler* ipfs_pubsub_build_protocol_handler(void);
+struct Libp2pProtocolHandler* ipfs_pubsub_build_protocol_handler(struct IpfsNode* node);
 int ipfs_pubsub_pub(struct IpfsNode* node, const char* multiaddr, const char* topic, const char* message);
 /* binary-safe publish (IPNS records etc. contain NULs) */
 int ipfs_pubsub_pub_data(struct IpfsNode* node, const char* multiaddr, const char* topic,

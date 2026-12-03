@@ -30,6 +30,10 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
 
 ssize_t ipfs_v2_stream_write(ipfs_v2_stream_bridge_t *bridge, const void *buf, size_t count);
 ssize_t ipfs_v2_stream_read(ipfs_v2_stream_bridge_t *bridge, void *buf, size_t count);
+/* Drop buffered Identify-response bytes so the next read() returns
+ * application-stream data (protocol clients that frame their own
+ * messages need this; returns bytes discarded). */
+size_t ipfs_v2_stream_drain_identify(ipfs_v2_stream_bridge_t *bridge);
 void ipfs_v2_stream_free(ipfs_v2_stream_bridge_t *bridge);
 
 struct YamuxSession;

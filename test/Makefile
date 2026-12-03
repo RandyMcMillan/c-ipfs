@@ -78,7 +78,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../routing/nostr_hybrid_routing.o ../routing/dht_server_api.o \
 	../unixfs/unixfs.o ../unixfs/hamt.o \
 	../util/thread_pool.o ../util/time.o ../util/errs.o ../util/errs_impl.o \
-	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o \
+	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o \
 	../rbsr/rbsr.o \
 	../nostril/sha256.o \
 	../c-libp2p/c-protobuf/protobuf.o ../c-libp2p/c-protobuf/varint.o
@@ -118,6 +118,12 @@ test_relay_client_OBJS = $(filter-out testit.o test_helper.o identify/test_ident
 test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS) $(NOSTR_LIB)
 	$(CC) -o $@ $(test_relay_client_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
+# /nostr/1.0.0 stream gate client (#37a); driven by test/scripts/test_nostr_stream.sh
+test_nostr_stream_client_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_nostr_stream_client.o
+
+test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LIB)
+	$(CC) -o $@ $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
+
 # c-libnostr standalone smoke test (separate binary; legacy symbols were
 # renamed to ipfs_nostr_* so libnostr.a links cleanly everywhere now)
 NOSTR_LIB = ../c-libnostr/build/libnostr.a
@@ -135,7 +141,7 @@ test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB)
 test_nostr_event_gen: nostr/test_nostr_event_gen.c
 	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../nostril/sha256.o ../nostril/libsecp256k1.a -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -lpthread
 
-all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen
+all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen test_nostr_stream_client
 
 # secp256k1 cross-verification: libsecp256k1 vs linked SSL library
 OPENSSL_LDFLAGS =
@@ -165,6 +171,7 @@ clean:
 	rm -f test_c_libnostr_standalone
 	rm -f test_nostr_interop_probe
 	rm -f test_nostr_event_gen
+	rm -f test_nostr_stream_client
 	rm -f test_secp256k1_cross_openssl test_secp256k1_cross_boringssl
 	
 rebuild: clean all

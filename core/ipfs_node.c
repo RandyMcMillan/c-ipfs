@@ -18,6 +18,7 @@
 #include "ipfs/core/relay.h"
 #include "ipfs/core/autonat.h"
 #include "ipfs/core/dcutr.h"
+#include "ipfs/core/nostr_stream.h"
 #include "ipfs/exchange/bitswap/bitswap.h"
 #include "ipfs/journal/journal.h"
 #include "ipfs/nostr/store.h"
@@ -59,7 +60,9 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 		// ping (/ipfs/ping/1.0.0)
 		libp2p_utils_vector_add(retVal, ipfs_ping_build_protocol_handler());
 		// gossipsub (/meshsub/1.1.0)
-		libp2p_utils_vector_add(retVal, ipfs_pubsub_build_protocol_handler());
+		libp2p_utils_vector_add(retVal, ipfs_pubsub_build_protocol_handler(node));
+		// nostr NIP-01 over libp2p (/nostr/1.0.0, #37a)
+		libp2p_utils_vector_add(retVal, ipfs_nostr_stream_build_protocol_handler(node));
 		// identify push receiver (/ipfs/id/push/1.0.0)
 		libp2p_utils_vector_add(retVal, ipfs_identify_push_build_protocol_handler());
 		// circuit relay v2 hop/stop
@@ -128,6 +131,7 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 				"/ipfs/ping/1.0.0",
 				"/ipfs/kad/1.0.0",
 				"/ipfs/bitswap/1.2.0",
+				"/nostr/1.0.0",
 			};
 			identify->Protocols = (char**)calloc(sizeof(served) / sizeof(served[0]) + 1, sizeof(char*));
 			if (identify->Protocols != NULL) {

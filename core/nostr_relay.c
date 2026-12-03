@@ -6,17 +6,32 @@
 #include "ipfs/core/nostr_relay.h"
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/nostr/store.h"
+#include "ipfs/nostr/nip01.h"
 #include "ipfs/repo/fsrepo/jsmn.h"
 #include "libp2p/net/ws.h"
 #include "libp2p/utils/logger.h"
 
-#define NOSTR_WS_MAX_MSG 262144 /* one NIP-01 message (a few max-size events) */
-#define NOSTR_SUB_ID_MAX 64
-#define NOSTR_FILTER_MAX_IDS 16
-#define NOSTR_FILTER_MAX_KINDS 32
+#define NOSTR_WS_READ_CHUNK 16384
 
 /* set once at start: the accept loop hands it to every connection */
 static struct NostrStore* g_relay_store = NULL;
+
+struct relay_conn {
+	struct Libp2pV2Stream* stream;
+	struct NostrStore* store;
+};
+
+static int ws_send_adapter(const char* msg, size_t len, void* ctx) {
+	struct relay_conn* rc = (struct relay_conn*)ctx;
+	return rc->stream->write(rc->stream, (const unsigned char*)msg, len) == (ssize_t)len;
+}
+
+static void ws_send_notice(struct relay_conn* rc, const char* msg) {
+	char buf[160];
+	int n = snprintf(buf, sizeof(buf), "[\"NOTICE\",\"%s\"]", msg);
+	if (n > 0 && n < (int)sizeof(buf))
+		ws_send_adapter(buf, (size_t)n, rc);
+}
 
 /* tokens consumed by the subtree rooted at idx */
 static int token_subtree(const jsmntok_t* t, int ntok, int idx) {
@@ -37,269 +52,13 @@ static int token_subtree(const jsmntok_t* t, int ntok, int idx) {
 	return used;
 }
 
-struct relay_conn {
-	struct Libp2pV2Stream* stream;
-	struct NostrStore* store;
-	char* txbuf; /* NOSTR_WS_MAX_MSG + slack, one per connection */
-};
-
-/* one REQ filter parsed out of the message (strings point into msg) */
-struct relay_filter {
-	char ids[NOSTR_FILTER_MAX_IDS][65];
-	int num_ids;
-	char authors[NOSTR_FILTER_MAX_IDS][65];
-	int num_authors;
-	int kinds[NOSTR_FILTER_MAX_KINDS];
-	int num_kinds;
-	long long since;
-	long long until;
-	int limit;
-};
-
-static int stream_send(struct Libp2pV2Stream* stream, const char* msg, size_t len) {
-	ssize_t n = stream->write(stream, (const unsigned char*)msg, len);
-	return n == (ssize_t)len;
-}
-
-static void send_ok(struct relay_conn* rc, const char* id, int ok, const char* msg) {
-	int n = snprintf(rc->txbuf, NOSTR_WS_MAX_MSG, "[\"OK\",\"%s\",%s,\"%s\"]",
-	                 id, ok ? "true" : "false", msg);
-	if (n > 0)
-		stream_send(rc->stream, rc->txbuf, (size_t)n);
-}
-
-static void send_notice(struct relay_conn* rc, const char* msg) {
-	int n = snprintf(rc->txbuf, NOSTR_WS_MAX_MSG, "[\"NOTICE\",\"%s\"]", msg);
-	if (n > 0)
-		stream_send(rc->stream, rc->txbuf, (size_t)n);
-}
-
-static void handle_event(struct relay_conn* rc, const char* json, int start, int end) {
-	char event_json[NOSTR_STORE_MAX_EVENT + 1];
-	int len = end - start;
-	if (len <= 0 || len > NOSTR_STORE_MAX_EVENT) {
-		send_notice(rc, "error: event too large");
-		return;
-	}
-	memcpy(event_json, json + start, (size_t)len);
-	event_json[len] = '\0';
-
-	char id[65] = "";
-	ipfs_nostr_event_scan(event_json, id, NULL, NULL, NULL);
-
-	int rc_put = ipfs_nostr_store_put(rc->store, event_json);
-	if (rc_put == 1)
-		send_ok(rc, id, 1, "");
-	else if (rc_put == 2)
-		send_ok(rc, id, 1, "duplicate: already have this event");
-	else
-		send_ok(rc, id, 0, "invalid: bad event or signature");
-}
-
-struct query_reply_ctx {
-	struct relay_conn* rc;
-	const char* sub;
-	int sub_len;
-	int failed;
-};
-
-static int query_reply_cb(const char* event_json, void* vctx) {
-	struct query_reply_ctx* q = (struct query_reply_ctx*)vctx;
-	size_t evlen = strlen(event_json);
-	/* ["EVENT","<sub>",<raw event json>] */
-	if ((size_t)q->sub_len + evlen + 16 >= NOSTR_WS_MAX_MSG) {
-		q->failed = 1;
-		return 1;
-	}
-	char* p = q->rc->txbuf;
-	memcpy(p, "[\"EVENT\",\"", 10);
-	p += 10;
-	memcpy(p, q->sub, (size_t)q->sub_len);
-	p += q->sub_len;
-	memcpy(p, "\",", 2);
-	p += 2;
-	memcpy(p, event_json, evlen);
-	p += evlen;
-	*p++ = ']';
-	*p = '\0';
-	if (!stream_send(q->rc->stream, q->rc->txbuf, (size_t)(p - q->rc->txbuf))) {
-		q->failed = 1;
-		return 1;
-	}
-	return 0;
-}
-
-static int json_int(const char* json, const jsmntok_t* tok, long long* out) {
-	char num[24];
-	int len = tok->end - tok->start;
-	if (tok->type != JSMN_PRIMITIVE || len <= 0 || len >= (int)sizeof(num))
-		return 0;
-	memcpy(num, json + tok->start, (size_t)len);
-	num[len] = '\0';
-	*out = strtoll(num, NULL, 10);
-	return 1;
-}
-
-static int json_string(const char* json, const jsmntok_t* tok, char* out, int out_cap) {
-	int len = tok->end - tok->start;
-	if (tok->type != JSMN_STRING || len >= out_cap)
-		return 0;
-	memcpy(out, json + tok->start, (size_t)len);
-	out[len] = '\0';
-	return 1;
-}
-
-/* parse one filter object into f (strings copied; msg may be reused after) */
-static void parse_filter(const char* json, const jsmntok_t* t, int ntok, int obj,
-                         struct relay_filter* f) {
-	memset(f, 0, sizeof(*f));
-	if (obj >= ntok || t[obj].type != JSMN_OBJECT)
-		return;
-	int j = obj + 1;
-	for (int pair = 0; pair < t[obj].size && j + 1 < ntok; pair++) {
-		int klen = t[j].end - t[j].start;
-		const char* k = json + t[j].start;
-		int v = j + 1;
-		if (klen == 3 && memcmp(k, "ids", 3) == 0 && t[v].type == JSMN_ARRAY) {
-			int e = v + 1;
-			for (int i = 0; i < t[v].size && e < ntok && f->num_ids < NOSTR_FILTER_MAX_IDS; i++) {
-				if (t[e].type == JSMN_STRING &&
-				    json_string(json, &t[e], f->ids[f->num_ids], sizeof(f->ids[0])))
-					f->num_ids++;
-				e += 1 + (t[e].size > 0 ? token_subtree(t, ntok, e) - 1 : 0);
-			}
-		} else if (klen == 7 && memcmp(k, "authors", 7) == 0 && t[v].type == JSMN_ARRAY) {
-			int e = v + 1;
-			for (int i = 0; i < t[v].size && e < ntok && f->num_authors < NOSTR_FILTER_MAX_IDS; i++) {
-				if (t[e].type == JSMN_STRING &&
-				    json_string(json, &t[e], f->authors[f->num_authors], sizeof(f->authors[0])))
-					f->num_authors++;
-				e += 1 + (t[e].size > 0 ? token_subtree(t, ntok, e) - 1 : 0);
-			}
-		} else if (klen == 5 && memcmp(k, "kinds", 5) == 0 && t[v].type == JSMN_ARRAY) {
-			int e = v + 1;
-			for (int i = 0; i < t[v].size && e < ntok && f->num_kinds < NOSTR_FILTER_MAX_KINDS; i++) {
-				long long kv;
-				if (json_int(json, &t[e], &kv))
-					f->kinds[f->num_kinds++] = (int)kv;
-				e += 1 + (t[e].size > 0 ? token_subtree(t, ntok, e) - 1 : 0);
-			}
-		} else if (klen == 5 && memcmp(k, "since", 5) == 0) {
-			json_int(json, &t[v], &f->since);
-		} else if (klen == 5 && memcmp(k, "until", 5) == 0) {
-			json_int(json, &t[v], &f->until);
-		} else if (klen == 5 && memcmp(k, "limit", 5) == 0) {
-			long long lv;
-			if (json_int(json, &t[v], &lv))
-				f->limit = (int)lv;
-		}
-		/* skip key + value subtree */
-		j = v + token_subtree(t, ntok, v);
-	}
-}
-
-static void handle_req(struct relay_conn* rc, const char* json, const jsmntok_t* t,
-                       int ntok, int sub_tok, int first_filter) {
-	char sub[NOSTR_SUB_ID_MAX + 1];
-	if (!json_string(json, &t[sub_tok], sub, sizeof(sub))) {
-		send_notice(rc, "error: bad subscription id");
-		return;
-	}
-
-	for (int fi = first_filter; fi < ntok; fi++) {
-		if (t[fi].type != JSMN_OBJECT)
-			break;
-		struct relay_filter rf;
-		parse_filter(json, t, ntok, fi, &rf);
-
-		const char* id_ptrs[NOSTR_FILTER_MAX_IDS];
-		const char* author_ptrs[NOSTR_FILTER_MAX_IDS];
-		for (int i = 0; i < rf.num_ids; i++)
-			id_ptrs[i] = rf.ids[i];
-		for (int i = 0; i < rf.num_authors; i++)
-			author_ptrs[i] = rf.authors[i];
-
-		struct NostrFilter nf;
-		memset(&nf, 0, sizeof(nf));
-		nf.ids = id_ptrs;
-		nf.num_ids = rf.num_ids;
-		nf.authors = author_ptrs;
-		nf.num_authors = rf.num_authors;
-		nf.kinds = rf.kinds;
-		nf.num_kinds = rf.num_kinds;
-		nf.since = rf.since;
-		nf.until = rf.until;
-		nf.limit = rf.limit;
-
-		struct query_reply_ctx q = { rc, sub, (int)strlen(sub), 0 };
-		ipfs_nostr_store_query(rc->store, &nf, query_reply_cb, &q);
-		if (q.failed)
-			return;
-
-		fi += token_subtree(t, ntok, fi) - 1; /* for-loop ++ lands past it */
-	}
-
-	int n = snprintf(rc->txbuf, NOSTR_WS_MAX_MSG, "[\"EOSE\",\"%s\"]", sub);
-	if (n > 0)
-		stream_send(rc->stream, rc->txbuf, (size_t)n);
-}
-
-/* handle one complete NIP-01 message (a JSON array) */
-static void handle_message(struct relay_conn* rc, const char* json, int start, int end) {
-	char* msg = (char*)malloc((size_t)(end - start) + 1);
-	if (msg == NULL)
-		return;
-	memcpy(msg, json + start, (size_t)(end - start));
-	msg[end - start] = '\0';
-
-	jsmn_parser parser;
-	jsmn_init(&parser);
-	int ntok = jsmn_parse(&parser, msg, (size_t)(end - start), NULL, 0);
-	if (ntok <= 0) {
-		free(msg);
-		send_notice(rc, "error: malformed JSON");
-		return;
-	}
-	jsmntok_t* t = (jsmntok_t*)malloc((size_t)ntok * sizeof(jsmntok_t));
-	if (t == NULL) {
-		free(msg);
-		return;
-	}
-	jsmn_init(&parser);
-	if (jsmn_parse(&parser, msg, (size_t)(end - start), t, (size_t)ntok) <= 0 ||
-	    t[0].type != JSMN_ARRAY || t[0].size < 1) {
-		free(t);
-		free(msg);
-		send_notice(rc, "error: expected JSON array");
-		return;
-	}
-
-	char cmd[16];
-	if (json_string(msg, &t[1], cmd, sizeof(cmd))) {
-		if (strcmp(cmd, "EVENT") == 0 && t[0].size >= 2) {
-			if (t[2].type == JSMN_OBJECT)
-				handle_event(rc, msg, t[2].start, t[2].end);
-			else
-				send_notice(rc, "error: EVENT needs an event object");
-		} else if (strcmp(cmd, "REQ") == 0 && t[0].size >= 3) {
-			handle_req(rc, msg, t, ntok, 2, 3);
-		} else if (strcmp(cmd, "CLOSE") == 0) {
-			/* v1: no live subscriptions, nothing to tear down */
-		} else {
-			send_notice(rc, "error: unknown command");
-		}
-	}
-	free(t);
-	free(msg);
-}
-
 static void* relay_conn_thread(void* arg) {
 	struct relay_conn* rc = (struct relay_conn*)arg;
 	libp2p_net_ws_listener_stream_set_text(rc->stream, 1);
 
-	char* acc = (char*)malloc(NOSTR_WS_MAX_MSG);
+	char* acc = (char*)malloc(NOSTR_NIP01_MAX_MSG);
 	size_t acc_len = 0;
-	unsigned char chunk[16384];
+	unsigned char chunk[NOSTR_WS_READ_CHUNK];
 	if (acc == NULL)
 		goto out;
 
@@ -307,8 +66,8 @@ static void* relay_conn_thread(void* arg) {
 		ssize_t n = rc->stream->read(rc->stream, chunk, sizeof(chunk));
 		if (n <= 0)
 			break;
-		if (acc_len + (size_t)n > NOSTR_WS_MAX_MSG) {
-			send_notice(rc, "error: message too large");
+		if (acc_len + (size_t)n > NOSTR_NIP01_MAX_MSG) {
+			ws_send_notice(rc, "error: message too large");
 			break;
 		}
 		memcpy(acc + acc_len, chunk, (size_t)n);
@@ -322,7 +81,7 @@ static void* relay_conn_thread(void* arg) {
 		if (total == JSMN_ERROR_PART || total == JSMN_ERROR_NOMEM)
 			continue;
 		if (total < 0) {
-			send_notice(rc, "error: malformed JSON");
+			ws_send_notice(rc, "error: malformed JSON");
 			acc_len = 0;
 			continue;
 		}
@@ -337,7 +96,9 @@ static void* relay_conn_thread(void* arg) {
 		int i = 0;
 		while (i < got) {
 			if (t[i].type == JSMN_ARRAY || t[i].type == JSMN_OBJECT) {
-				handle_message(rc, acc, t[i].start, t[i].end);
+				ipfs_nostr_nip01_handle(rc->store, acc + t[i].start,
+				                        (size_t)(t[i].end - t[i].start),
+				                        ws_send_adapter, rc);
 				consumed = t[i].end;
 			}
 			i += token_subtree(t, got, i);
@@ -354,7 +115,6 @@ static void* relay_conn_thread(void* arg) {
 	free(acc);
 out:
 	rc->stream->close(rc->stream);
-	free(rc->txbuf);
 	free(rc);
 	return NULL;
 }
@@ -372,17 +132,10 @@ static void* relay_accept_loop(void* arg) {
 		}
 		rc->stream = stream;
 		rc->store = g_relay_store;
-		rc->txbuf = (char*)malloc(NOSTR_WS_MAX_MSG);
-		if (rc->txbuf == NULL) {
-			free(rc);
-			stream->close(stream);
-			continue;
-		}
 		pthread_t tid;
 		if (pthread_create(&tid, NULL, relay_conn_thread, rc) == 0)
 			pthread_detach(tid);
 		else {
-			free(rc->txbuf);
 			free(rc);
 			stream->close(stream);
 		}
