@@ -162,6 +162,17 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 			                        &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
 				if (bitswap_v2_send_on_session(session, message))
 					return 1;
+				/* The cached session may be dead — the peer closed it and the
+				 * cache only finds out when a write fails (kubo idles sessions
+				 * out; the kubo-relay 1MiB fetch died here: first fetches fine,
+				 * then every send hit the stale session). Drop it and retry
+				 * once on a fresh dial. */
+				session = NULL;
+				if (ipfs_v2_dial_fresh(peer_ma, pid,
+				                       &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
+					if (bitswap_v2_send_on_session(session, message))
+						return 1;
+				}
 			}
 		}
 		if (ncand > 0)

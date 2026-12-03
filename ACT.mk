@@ -5,7 +5,17 @@ ACT_HELIA_WORKFLOW ?= .github/workflows/helia-interop.yml
 ACT_WORKFLOW ?= $(ACT_CI_WORKFLOW)
 ACT_SUBMODULE_TARGET ?= act-build
 ACT_IMAGE ?= ghcr.io/catthehacker/ubuntu:act-latest
+# Container arch: default to the HOST arch. Forcing linux/amd64 on Apple
+# Silicon runs everything under Rosetta/QEMU, where glibc 2.39's fchmodat2
+# is unimplemented — GNU tar dies with "Cannot open: Function not
+# implemented" extracting Node (setup-node AND the act fallback install).
+# Native arm64 images avoid emulation entirely (and build much faster).
+ACT_HOST_ARCH := $(shell uname -m)
+ifeq ($(ACT_HOST_ARCH),arm64)
+ACT_CONTAINER_ARCH ?= linux/arm64
+else
 ACT_CONTAINER_ARCH ?= linux/amd64
+endif
 ACT_JOB ?= build
 ACT_EXTRA_FLAGS ?=
 ACT_BIND ?= false
@@ -28,13 +38,7 @@ else
 ACT_ARCH_FLAG := --container-architecture $(ACT_CONTAINER_ARCH)
 endif
 
-# setup-node extracts Node into RUNNER_TOOL_CACHE; on Apple Silicon hosts
-# that path can land on a macOS bind mount where tar dies with "Cannot open:
-# Function not implemented" (ENOSYS on unsupported fs ops — seen on the M1
-# in the nat-triangle job). Point the tool cache and runner temp at
-# container-local storage so extraction stays off the mount.
-ACT_BASE_FLAGS := -v $(ACT_PLATFORM_OVERRIDES) $(ACT_ARCH_FLAG) \
-	--env RUNNER_TOOL_CACHE=/tmp/act-toolcache --env RUNNER_TEMP=/tmp/act-runner-temp
+ACT_BASE_FLAGS := -v $(ACT_PLATFORM_OVERRIDES) $(ACT_ARCH_FLAG)
 ACT_WORKFLOW_FLAGS := -W $(ACT_WORKFLOW)
 ACT_OPTIONAL_FLAGS :=
 ifeq ($(ACT_BIND),true)

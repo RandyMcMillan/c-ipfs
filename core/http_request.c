@@ -1093,7 +1093,23 @@ static int ipfs_core_http_process_cat(struct IpfsNode* local_node, struct HttpRe
 	struct HttpResponse* res = *response;
 	res->content_type = "application/octet-stream";
 	FILE* response_file = open_memstream((char**)&res->bytes, &res->bytes_size);
-	int retVal = ipfs_exporter_object_cat_to_file(local_node, cid->hash, cid->hash_length, response_file);
+	int retVal = 0;
+	if (cid->codec != CID_DAG_PROTOBUF) {
+		/* non-dag-pb content (dag-cbor, raw, …): emit the raw block bytes —
+		 * the unixfs walk would false-positive protobuf-decode them into
+		 * garbage/empty output (kubo-relay Test 4 dag-cbor cat) */
+		struct BlockstoreContext bsc;
+		bsc.fs_repo = local_node->repo;
+		struct Block* raw = NULL;
+		if (ipfs_blockstore_get(&bsc, cid, &raw) && raw != NULL) {
+			if (raw->data_length > 0)
+				fwrite(raw->data, 1, raw->data_length, response_file);
+			ipfs_block_free(raw);
+			retVal = 1;
+		}
+	} else {
+		retVal = ipfs_exporter_object_cat_to_file(local_node, cid->hash, cid->hash_length, response_file);
+	}
 	ipfs_cid_free(cid);
 	fclose(response_file);
 	if (!retVal) {

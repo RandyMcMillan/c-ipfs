@@ -89,7 +89,18 @@ int ipfs_exporter_get_node(struct IpfsNode* local_node, const unsigned char* has
 
 	// 2. If we are online, ask the network via the Bitswap exchange.
 	if (local_node->mode != MODE_OFFLINE && local_node->exchange != NULL && local_node->exchange->GetBlock != NULL) {
-		cid = ipfs_cid_new(0, hash, hash_size, CID_DAG_PROTOBUF);
+		/* The want encoder (ipfs_cid_to_bytes v0 branch) mh_new-wraps
+		 * cid->hash — handing it an already-multihashed 34-byte value
+		 * double-wraps it into a garbage 36-byte multihash that no provider
+		 * will ever answer (the kubo-relay dag-cbor cat timeout). Normalize
+		 * to the bare digest first, same convention as the blockstore. */
+		const unsigned char* want_hash = hash;
+		size_t want_hash_len = hash_size;
+		if (want_hash_len == 34 && want_hash != NULL && want_hash[0] == 0x12 && want_hash[1] == 0x20) {
+			want_hash += 2;
+			want_hash_len = 32;
+		}
+		cid = ipfs_cid_new(0, (unsigned char*)want_hash, want_hash_len, CID_DAG_PROTOBUF);
 		if (cid != NULL && local_node->exchange->GetBlock(local_node->exchange, cid, &block) && block != NULL) {
 			if (ipfs_hashtable_node_protobuf_decode(block->data, block->data_length, result)) {
 				(*result)->hash_size = hash_size;
@@ -98,6 +109,32 @@ int ipfs_exporter_get_node(struct IpfsNode* local_node, const unsigned char* has
 					memcpy((*result)->hash, hash, hash_size);
 					retVal = 1;
 				} else {
+					ipfs_hashtable_node_free(*result);
+					*result = NULL;
+				}
+			} else if (ipfs_hashtable_node_new(result)) {
+				/* fetched block is not dag-pb (dag-cbor etc.): wrap the raw
+				 * bytes so cat-style consumers emit them verbatim — the same
+				 * treatment step 1.5 gives locally-present raw blocks (the
+				 * kubo-relay CI Test 4 dag-cbor cat failed here) */
+				(*result)->data = (unsigned char*)malloc(block->data_length > 0 ? block->data_length : 1);
+				if ((*result)->data != NULL) {
+					memcpy((*result)->data, block->data, block->data_length);
+					(*result)->data_size = block->data_length;
+					const unsigned char* dg = hash;
+					size_t dg_len = hash_size;
+					if (hash_size == 34 && hash[0] == 0x12 && hash[1] == 0x20) {
+						dg = hash + 2;
+						dg_len = 32;
+					}
+					(*result)->hash = (unsigned char*)malloc(dg_len);
+					if ((*result)->hash != NULL) {
+						memcpy((*result)->hash, dg, dg_len);
+						(*result)->hash_size = dg_len;
+						retVal = 1;
+					}
+				}
+				if (!retVal) {
 					ipfs_hashtable_node_free(*result);
 					*result = NULL;
 				}
@@ -126,7 +163,6 @@ int ipfs_exporter_get_node(struct IpfsNode* local_node, const unsigned char* has
 		libp2p_logger_debug("exporter", "get_node could not retrieve hash locally or from network.\n");
 	}
 
-	exit:
 	if (cid != NULL)
 		ipfs_cid_free(cid);
 	if (block != NULL)
@@ -506,8 +542,8 @@ int ipfs_exporter_object_cat(struct CliArguments* args, FILE* output_file) {
 			return 0;
 		}
 		int retVal = 0;
-		if (cid->codec == CID_RAW) {
-			// raw blocks are not dag-pb: emit the block bytes directly
+		if (cid->codec != CID_DAG_PROTOBUF) {
+			// non-dag-pb blocks (raw, dag-cbor, …): emit the block bytes directly
 			struct BlockstoreContext bsc;
 			bsc.fs_repo = local_node->repo;
 			struct Cid lookup;
