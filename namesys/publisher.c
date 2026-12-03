@@ -222,8 +222,16 @@ int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
 		goto exit;
 	}
 
-	// value
-	entry->value = strdup(path);
+	// value — kubo normalizes a bare CID to "/ipfs/<cid>" at publish time;
+	// resolvers (and our gateway's /ipns/ branch) expect the prefixed form
+	if (path[0] == '/') {
+		entry->value = strdup(path);
+	} else {
+		size_t vlen = strlen(path) + 7;
+		entry->value = (char*)malloc(vlen);
+		if (entry->value != NULL)
+			snprintf(entry->value, vlen, "/ipfs/%s", path);
+	}
 	if (!entry->value) {
 		goto exit;
 	}
