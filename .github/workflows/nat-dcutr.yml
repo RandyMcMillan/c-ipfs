@@ -1,0 +1,70 @@
+name: Real-NAT DCUtR
+
+# Nightly end-to-end hole-punch regression against the persistent public
+# node (scripts/do-public-node.sh — node.gnostr.org):
+#
+#   this runner (NAT'd, no inbound) --autorelay RESERVE--> public node
+#   ephemeral kubo droplet --circuit dial--> public node --> runner
+#   DCUtR auto-trigger --> both sides simultaneously dial --> direct
+#
+# The kubo dialer droplet is created and destroyed per run (~10 min,
+# pennies). Requires secrets.DO_API_TOKEN and vars.DO_NAT_RELAY_IP /
+# vars.DO_NAT_RELAY_PEER (the persistent node's address).
+
+on:
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dcutr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/prepare-repo
+
+      - uses: ./.github/actions/install-build-deps
+
+      - uses: ./.github/actions/build-c-ipfs
+
+      - name: Reserve on the public node + kubo dial + DCUtR
+        env:
+          TOKEN: ${{ secrets.DO_API_TOKEN }}
+          RELAY_IP: ${{ vars.DO_NAT_RELAY_IP }}
+          RELAY_PEER: ${{ vars.DO_NAT_RELAY_PEER }}
+        run: |
+          set -e
+          [ -n "$RELAY_IP" ] && [ -n "$RELAY_PEER" ] || {
+            echo "::error::vars.DO_NAT_RELAY_IP / DO_NAT_RELAY_PEER not set — provision scripts/do-public-node.sh first"
+            exit 1
+          }
+          RELAY_ADDR="/ip4/$RELAY_IP/tcp/4001/p2p/$RELAY_PEER"
+          echo "== client role on this runner via $RELAY_ADDR =="
+          ./scripts/nat-test.sh client "$RELAY_ADDR" > /tmp/nat_client.log 2>&1 &
+          CLIENT_PID=$!
+          trap 'kill -9 $CLIENT_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            grep -aq "autorelay: RESERVED on\|circuit addr" /tmp/nat_client.log 2>/dev/null && break
+            sleep 2
+          done
+          CIRCUIT_ADDR=$(grep -a 'CIRCUIT_ADDR:' /tmp/nat_client.log | head -1 | awk '{print $2}')
+          [ -n "$CIRCUIT_ADDR" ] || { echo "::error::client never reserved"; tail -20 /tmp/nat_client.log; exit 1; }
+          echo "circuit addr: $CIRCUIT_ADDR"
+          ./scripts/do-nat-test.sh dialtest "$CIRCUIT_ADDR"
+          echo "== client-side DCUtR view =="
+          grep -a 'hole punch' /tmp/nat_client.log | head -2 || true
+
+      - name: Upload client log on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nat-dcutr-fail-logs
+          path: /tmp/nat_client.log
+          if-no-files-found: ignore

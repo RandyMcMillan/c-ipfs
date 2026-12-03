@@ -161,6 +161,39 @@ destroy)
     echo "destroyed."
     ;;
 
+dialtest)
+    # Ephemeral kubo dialer against an EXISTING relay + reserved client:
+    #   ./scripts/do-nat-test.sh dialtest <CIRCUIT_ADDR>
+    # Creates one droplet, installs kubo, dials the full circuit multiaddr
+    # (c-ipfs relay or helia — no relay API discovery needed), destroys the
+    # droplet. Used by .github/workflows/nat-dcutr.yml against the
+    # persistent node (scripts/do-public-node.sh).
+    need_token
+    CIRCUIT="${2:-}"
+    [ -n "$CIRCUIT" ] || die "usage: $0 dialtest <CIRCUIT_ADDR>"
+    echo "== creating ephemeral dialer =="
+    DT_ID=$(create_one c-ipfs-nat-dialtest)
+    cleanup() {
+        echo "== deleting dialer $DT_ID =="
+        api DELETE "/droplets/$DT_ID" >/dev/null 2>&1 || true
+    }
+    trap cleanup EXIT
+    DT_IP=$(droplet_ip "$DT_ID") || die "dialer never became active"
+    echo "dialer: $DT_IP"
+    $SSH root@"$DT_IP" 'bash -s' <<EOF
+set -e
+export DEBIAN_FRONTEND=noninteractive
+APT="apt-get -o DPkg::Lock::Timeout=600"
+\$APT update -qq
+\$APT install -y -qq curl git python3 ca-certificates >/dev/null
+curl -fSL --retry 3 -o kubo.tar.gz https://github.com/ipfs/kubo/releases/download/v${KUBO_VER}/kubo_v${KUBO_VER}_linux-amd64.tar.gz
+tar xzf kubo.tar.gz && cp kubo/ipfs /usr/local/bin/
+git clone -q --depth 1 $REPO_URL
+EOF
+    echo "== kubo dial: $CIRCUIT =="
+    $SSH root@"$DT_IP" "cd c-ipfs && KUBO=/usr/local/bin/ipfs PUBLIC=1 ./scripts/nat-test.sh dial '$CIRCUIT' > /tmp/dial.log 2>&1; echo dial rc=\$?; grep -a 'connect .* success\|UPGRADED\|hole punch\|still relayed\|RELAYED PATH OK\|Pong' /tmp/dial.log | head -8; grep -aq 'UPGRADED TO DIRECT' /tmp/dial.log" < /dev/null
+    ;;
+
 *)
     sed -n '2,30p' "$0"
     exit 1
