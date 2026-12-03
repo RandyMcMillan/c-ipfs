@@ -281,14 +281,24 @@
 - **Original design (2026-12-02, user question).** Serve NIP-01 to external nostr clients over ws/wss with events verified by schnorr and persisted locally. Combined with #37's bridge this makes c-ipfs a full hybrid relay: nostr clients <-> c-ipfs <-> libp2p mesh <-> upstream wss relays, with IPFS as the content layer underneath (kind-1064/39078 events resolve to real, servable CIDs).
 
 ### 44. Versioned sync layer (brig-inspired ideas)
-- **Priority: P3 design note** (recorded 2026-12-03, user pointer to `../brig` — distributed git-like file sync on IPFS, reviewed). Ideas worth taking, mapped against what c-ipfs already has:
-  1. **Versioned folders without git**: brig's simplified commit DAG (commits/branches/merge as IPFS objects) handles *moved files* and *empty dirs* — git's weak spots. c-ipfs shape: `commit = dag-pb node {tree CID, parents[], message, author-npub, ts}`; head published via IPNS (machinery done: #11/#17c); history = parent walk (the #43 `--repo` viewer renders it). Distinct from NIP-34 (real git over nostr) — this is the lightweight "sync a folder with history" layer.
-  2. **Encrypted repositories**: brig does AES-256-GCM at rest+transport with keys in sync metadata. c-ipfs shape: per-file content keys, wrapped to nostr pubkeys (NIP-44 in c-libnostr), encrypted unixfs chunks — pairs with Blossom private blobs and the npub identity.
-  3. **Pin-what-you-need cache + version quota**: repo as cache of accessible files, N versions locally, older pruned by quota — a policy layer over the existing pin module.
-  4. **FUSE mount** (also the kubo `ipfs mount` gap): read-only unixfs mount first (macFUSE/Linux FUSE); write-through to versioned commits later.
-  5. **Identity**: brig's `alice@host` ↔ our npub + NIP-05 (c-libnostr has NIP-05) — user discovery for sharing/versioned folders.
-  6. **Auto-sync watch mode**: fswatch-driven re-add + IPNS republish — the poor-man's brig sync, nearly free with today's verbs (and the earlier `c-ipfswatch` idea).
-  Order if scheduled: 6 (cheap) → 1 (the core) → 3 → 2 → 5 → 4.
+- **Priority: P3 → scheduled** (recorded 2026-12-03, user pointer to `../brig`; detailed plan requested same day).
+
+**Data model**
+- **Tree** = plain unixfs directory (exists; empty dirs already representable as childless dir nodes).
+- **Commit** = dag-cbor node (`ipld/dag_cbor.c` exists): `{"v":1, "tree":<CID>, "parents":[<CID>...], "message":str, "ts":int, "author":{"npub":str}}`. Commit CID is content-addressed; history is the parent walk.
+- **Branch head** = IPNS record: one key per tracked folder (v1: the node identity key + `/sync/<path-hash>` label; v2: dedicated keys via a `key` verb). Publishing rides the existing async IPNS path (#11/#17c).
+- **State** = `<repo>/sync/<path-hash>.json`: `{dir, branch, last_commit, last_tree}` (jsmn-parsed, like tui.conf).
+
+**Phases (each gated)**
+1. **Watch-mode auto-sync** (~1 day, cheapest — do first): `c-ipfs sync <dir>` — kqueue/fswatch loop, 2s debounce → `add -r` (honors .ipfsignore) → if root CID changed, `name publish` it. No commits yet — just "folder ↔ IPNS name stays fresh". Gate: script mutates a file, asserts IPNS resolves to the new root within 10s.
+2. **Commit DAG** (~2-3 days): `c-ipfs commit <dir> -m "msg"` (add → commit node → store → IPNS head update), `c-ipfs log [folder|ipns]` (parent walk, tig-style oneline), `c-ipfs checkout <commit|ipns> <dir>` (exporter recursion). Merge v1 = fast-forward only, divergent heads rejected loudly. Gate: commit/edit/commit/log/checkout round-trip + IPNS head matches.
+3. **Quota'd version cache** (~0.5 day): pin each commit's tree on commit; keep last N (config `Sync.KeepVersions`, default 20), unpin+gc older. Gate: N+5 commits → exactly N pinned roots.
+4. **Three-way merge** (the brig smarts — moved files, empty dirs; ~2-3 days): tree-diff by CID equality (free content addressing!), rename detection by subtree CID match, conflict = both entries kept with `.conflict-<npub>` suffix + loud log. Gate: two divergent branches with a moved file merge cleanly.
+5. **Encrypted repos** (~2-3 days): per-file AES-256-GCM content key; keys wrapped to recipient npubs via NIP-44 (c-libnostr); wrapped-key table in the commit node; ciphertext chunks through the normal unixfs chunker. Access list = npubs on the commit. Gate: two local identities, one encrypts, other reads, third fails.
+6. **NIP-05 identity** (~0.5 day): `alice@host` → npub lookup (c-libnostr nip05) for share lists + `log` author display.
+7. **FUSE mount** (~3+ days, also closes the kubo `ipfs mount` gap): read-only mount of the head tree (macFUSE/Linux); write-through-to-commit later.
+
+**Files**: new `sync/` module (`watch.c commit.c merge.c crypt.c`) + verbs in `cmd/ipfs/verbs.c` + `include/ipfs/sync/`; TUI `--repo` viewer (item 7) renders the commit log later. Order: 1→2→3 (useful standalone), then 4/5 in either order, 6 anytime, 7 last.
 
 ### 43. TUI v2 — responsive node supervisor (design recorded 2026-12-03, user design note)
 - **Priority: P2.** Direction from the user's design note: take layout/UX inspiration from the **IPFS WebUI** (kubo's dashboard), keep **kubo alignment** (same terminology + API field names — RepoSize/NumObjects, Peers[].Addr/Peer, stats/bw shapes — so panels mean what kubo users expect), make the layout **terminal-responsive** (detect dimensions, adapt like a responsive web page), and adopt an **iOS-style master/detail** navigation. Widget/pattern reference: **ratatui's demo** (fetched + reviewed 2026-12-03): constraint-based layout (Length/Min/Percentage splits recomputed per frame — the responsive mechanism), Tabs with h/l navigation, StatefulList with j/k selection + "> " highlight (the master list), Sparkline/LineGauge/Gauge/BarChart/Chart-with-braille-canvas widgets, styled Tables, resize events handled live in the poll loop.
