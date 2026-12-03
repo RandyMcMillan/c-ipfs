@@ -124,7 +124,9 @@ jobs:
 
       - name: Smoke test — make selfhost
         shell: bash
-        run: make selfhost
+        # selfhost depends on install; the default PREFIX (/usr/local) is
+        # not writable on CI runners
+        run: make selfhost PREFIX="$HOME/.local"
 
       # macOS runners run the suite ~3-4x slower than Ubuntu (~73s there).
       - uses: ./.github/actions/run-test-suite
