@@ -288,10 +288,30 @@ char* ipfs_blockstore_path_get(const struct FSRepo* fs_repo, const char* filenam
  * @param block where to put the data to be returned
  * @returns true(1) on success
  */
+/* Storage keys use the bare-digest convention (car_import, fsrepo_block_write).
+ * CIDv0 decodes carry the bare 32-byte digest in cid->hash; CIDv1 decodes
+ * carry the full 34-byte multihash — keying verbatim made every v1-string
+ * lookup miss (block get bafy... found nothing that Qm... found). Normalize
+ * at the boundary: an exact canonical sha2-256 multihash (34 bytes, 12 20
+ * prefix) is stripped; anything else (incl. already-bare digests) is verbatim. */
+static void blockstore_key_bytes(const unsigned char* hash, size_t hash_length,
+                                 const unsigned char** key, size_t* key_len) {
+	if (hash_length == 34 && hash[0] == 0x12 && hash[1] == 0x20) {
+		*key = hash + 2;
+		*key_len = 32;
+	} else {
+		*key = hash;
+		*key_len = hash_length;
+	}
+}
+
 int ipfs_blockstore_get(const struct BlockstoreContext* context, struct Cid* cid, struct Block** block) {
 	int retVal = 0;
-	// get datastore key, which is a base32 key of the multihash
-	unsigned char* key = ipfs_blockstore_hash_to_base32(cid->hash, cid->hash_length);
+	// get datastore key: base32 of the bare digest (see blockstore_key_bytes)
+	const unsigned char* key_bytes;
+	size_t key_len;
+	blockstore_key_bytes(cid->hash, cid->hash_length, &key_bytes, &key_len);
+	unsigned char* key = ipfs_blockstore_hash_to_base32(key_bytes, key_len);
 
 	char* filename = ipfs_blockstore_path_get(context->fs_repo, (char*)key);
 
@@ -333,8 +353,11 @@ int ipfs_blockstore_put(const struct BlockstoreContext* context, struct Block* b
 	if (!ipfs_block_validate(block))
 		return 0;
 
-	// Get Datastore key, which is a base32 key of the multihash,
-	unsigned char* key = ipfs_blockstore_cid_to_base32(block->cid);
+	// Get Datastore key: base32 of the bare digest (see blockstore_key_bytes)
+	const unsigned char* key_bytes;
+	size_t key_len;
+	blockstore_key_bytes(block->cid->hash, block->cid->hash_length, &key_bytes, &key_len);
+	unsigned char* key = ipfs_blockstore_hash_to_base32(key_bytes, key_len);
 	if (key == NULL) {
 		free(key);
 		return 0;

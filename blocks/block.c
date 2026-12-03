@@ -187,10 +187,20 @@ int ipfs_block_validate(const struct Block* block) {
 	if (libp2p_crypto_hashing_sha256(block->data, block->data_length, hash) == 0)
 		return 0;
 
-	if (block->cid->hash_length != 32)
+	/* cid->hash is the bare 32-byte digest for CIDv0 decodes and internal
+	 * puts, but the full 34-byte multihash for CIDv1 string decodes —
+	 * accept the canonical sha2-256 multihash form too (same convention
+	 * as blockstore_key_bytes) */
+	const unsigned char* digest = block->cid->hash;
+	size_t digest_len = block->cid->hash_length;
+	if (digest_len == 34 && digest[0] == 0x12 && digest[1] == 0x20) {
+		digest += 2;
+		digest_len = 32;
+	}
+	if (digest_len != 32)
 		return 0;
 
-	return memcmp(block->cid->hash, hash, 32) == 0;
+	return memcmp(digest, hash, 32) == 0;
 }
 
 /***
