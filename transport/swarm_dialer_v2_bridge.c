@@ -788,9 +788,63 @@ static void* v2_cached_accept_thread(void* arg) {
     return NULL;
 }
 
+/* Detach (remove without closing) the cached session entry for peer_id.
+ * Used by the DCUtR punch: a cached session for this peer is likely the
+ * RELAYED connection being upgraded away from — dial_cached would "reuse"
+ * it and the upgrade would silently stay relayed (#24 remnant). */
+static struct YamuxSession* v2_cache_take(const char* peer_id) {
+    if (peer_id == NULL || peer_id[0] == 0)
+        return NULL;
+    struct YamuxSession* s = NULL;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    struct v2_session_entry** cur = &g_v2_sessions;
+    while (*cur != NULL) {
+        if (strcmp((*cur)->peer_id, peer_id) == 0) {
+            struct v2_session_entry* dead = *cur;
+            s = dead->session;
+            *cur = dead->next;
+            free(dead);
+            break;
+        }
+        cur = &(*cur)->next;
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+    return s;
+}
+
+/* Dial bypassing the session cache (DCUtR hole-punch dial). On success the
+ * new direct session is the cached one and any superseded session is shut
+ * down (goaway; its accept loop performs the final release). On failure the
+ * old session goes back into the cache so the relayed path survives. */
+int ipfs_v2_dial_fresh(const char* multiaddr_str, const char* peer_id, void* private_key,
+                       struct IpfsNode* node, struct YamuxSession** out_session) {
+    struct YamuxSession* old = v2_cache_take(peer_id);
+    int rc = ipfs_v2_dial_cached(multiaddr_str, peer_id, private_key, node, out_session);
+    if (rc == 0 && out_session != NULL && *out_session != NULL) {
+        if (old != NULL && old != *out_session) {
+            libp2p_v2_logger_info("v2-bridge",
+                "dcutr upgrade: closing superseded session for %s\n", peer_id);
+            libp2p_yamux_session_goaway(old, 0);
+        }
+        return 0;
+    }
+    if (old != NULL) {
+        struct v2_session_entry* e = (struct v2_session_entry*)calloc(1, sizeof(*e));
+        if (e != NULL) {
+            snprintf(e->peer_id, sizeof(e->peer_id), "%s", peer_id);
+            e->session = old;
+            e->node = node;
+            pthread_mutex_lock(&g_v2_sessions_lock);
+            e->next = g_v2_sessions;
+            g_v2_sessions = e;
+            pthread_mutex_unlock(&g_v2_sessions_lock);
+        }
+    }
+    return rc != 0 ? rc : -ECONNABORTED;
+}
+
 int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* private_key,
-                        struct IpfsNode* node, struct YamuxSession** out_session) {
-    if (out_session != NULL)
+                        struct IpfsNode* node, struct YamuxSession** out_session) {    if (out_session != NULL)
         *out_session = NULL;
     if (multiaddr_str == NULL || private_key == NULL || node == NULL)
         return -EINVAL;

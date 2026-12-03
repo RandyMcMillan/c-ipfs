@@ -64,6 +64,12 @@ int ipfs_v2_dial_cached(const char *multiaddr_str, const char *peer_id, void *pr
  * the count. Lets swarm/peers reflect v2 dialed state. */
 int ipfs_v2_dial_sessions_snapshot(char ids[][128], int max);
 
+/* Dial bypassing the session cache (DCUtR punch): on success the new direct
+ * session replaces any cached one and the superseded session is shut down;
+ * on failure the old session is restored so the relayed path survives. */
+int ipfs_v2_dial_fresh(const char *multiaddr_str, const char *peer_id, void *private_key,
+                       struct IpfsNode *node, struct YamuxSession **out_session);
+
 /* Run the v2 client pipeline (multistream/noise/yamux/accept-loop/Identify)
  * over an already-established transport stream and cache the session under
  * peer_id. Used by ipfs_v2_dial_cached (TCP) and the circuit relay dial (the

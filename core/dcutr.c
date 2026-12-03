@@ -123,8 +123,11 @@ static size_t dcutr_collect_listen_addrs(struct IpfsNode *node,
 }
 
 /* Best-effort direct dial of the peer's observed addresses. Converts each
- * binary multiaddr to a string and dials (reusing the cached v2 session
- * machinery, which runs the accept loop). Returns 1 on the first that connects. */
+ * binary multiaddr to a string and dials with the FRESH-dial path (the
+ * cache would hand back the relayed session we're upgrading away from —
+ * #24 remnant). On success the new direct session replaces the cached one
+ * and any superseded relayed session (dialer cache or inbound listener
+ * registry) is shut down. Returns 1 on the first that connects. */
 static int dcutr_dial_peer(struct IpfsNode *node, const char *peer_id, const struct dcutr_message *connect) {
     if (node == NULL || connect == NULL || connect->addr_count == 0)
         return 0;
@@ -137,10 +140,19 @@ static int dcutr_dial_peer(struct IpfsNode *node, const char *peer_id, const str
         libp2p_v2_logger_info("dcutr", "dialing peer %s at observed addr %s\n",
                               peer_id ? peer_id : "?", ma->string);
         struct YamuxSession *session = NULL;
-        int rc = ipfs_v2_dial_cached(ma->string, peer_id,
-                                     &node->identity->private_key, node, &session);
+        int rc = ipfs_v2_dial_fresh(ma->string, peer_id,
+                                    &node->identity->private_key, node, &session);
         multiaddress_free(ma);
         if (rc == 0 && session != NULL) {
+            /* the inbound half of the relayed connection lives in the
+             * listener registry — supersede it too */
+            struct YamuxSession *relayed = ipfs_v2_listen_session_take(peer_id);
+            if (relayed != NULL && relayed != session) {
+                libp2p_v2_logger_info("dcutr",
+                    "closing superseded inbound relayed session for %s\n",
+                    peer_id ? peer_id : "?");
+                libp2p_yamux_session_goaway(relayed, 0);
+            }
             libp2p_v2_logger_info("dcutr", "hole punch: direct connection to %s established\n",
                                   peer_id ? peer_id : "?");
             return 1;

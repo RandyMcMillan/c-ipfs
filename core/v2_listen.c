@@ -113,6 +113,28 @@ int ipfs_v2_listen_sessions_snapshot(char ids[][128], int max)
     return n;
 }
 
+struct YamuxSession *ipfs_v2_listen_session_take(const char *peer_id)
+{
+    if (!peer_id)
+        return NULL;
+    struct YamuxSession *s = NULL;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    struct v2_listen_session_entry **pp = &g_v2_sessions;
+    while (*pp) {
+        if (strcmp((*pp)->peer_id, peer_id) == 0) {
+            struct v2_listen_session_entry *dead = *pp;
+            s = dead->session;
+            *pp = dead->next;
+            free(dead->peer_id);
+            free(dead);
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+    return s;
+}
+
 int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
 {
     if (!stream || !protocol || maxlen == 0)
