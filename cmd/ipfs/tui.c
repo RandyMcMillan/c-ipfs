@@ -12,6 +12,7 @@
 #include <time.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <sys/ioctl.h>
 #include <curl/curl.h>
 
@@ -40,6 +41,9 @@ struct tui_state {
 	int peer_sel;
 	/* tabs (#43 phase 2): 0 dashboard, 1 peers, 2 pubsub, 3 node */
 	int tab;
+	/* lifecycle (#43 phase 4): daemon start/stop from the TUI */
+	time_t starting_since; /* nonzero while a TUI-spawned daemon boots */
+	int confirm_stop;      /* x pressed; awaiting y/n */
 	/* repo / dht */
 	long long repo_size;
 	long long repo_objects;
@@ -52,6 +56,8 @@ struct tui_state {
 static struct tui_state S;
 static volatile int tui_quit = 0;
 static char S_repo_dir[560];
+static ui_t *G_U = NULL;
+static void tui_rebuild(ui_t *u);
 
 /* ---- tiny HTTP + JSON helpers ----------------------------------------- */
 
@@ -164,9 +170,17 @@ static void tui_refresh(void) {
 	S.daemon_up = tui_api("id", &b);
 	if (!S.daemon_up)
 		S.daemon_up = tui_probe_api();
+	if (S.daemon_up)
+		S.starting_since = 0; /* a starting daemon arrived */
 	if (!S.daemon_up) {
-		snprintf(S.version, sizeof(S.version),
-			"no daemon on :%d — start one: c-ipfs daemon", S.api_port);
+		if (S.starting_since != 0 && time(NULL) - S.starting_since < 30)
+			snprintf(S.version, sizeof(S.version),
+				"starting daemon… (%ds)", (int)(time(NULL) - S.starting_since));
+		else {
+			S.starting_since = 0;
+			snprintf(S.version, sizeof(S.version),
+				"no daemon on :%d — s to start, or: c-ipfs daemon", S.api_port);
+		}
 		S.peer_id[0] = '\0';
 		S.peer_count = 0;
 		S.dht_peers = 0;
@@ -354,12 +368,66 @@ static void on_quit() {
 	tui_quit = 1;
 }
 
+/* ---- lifecycle: start/stop the node from the TUI (#43 phase 4) --------- */
+
+#include <mach-o/dyld.h>
+#include <signal.h>
+
+static void on_start_daemon(void) {
+	if (S.daemon_up || S.starting_since != 0)
+		return;
+	char exe[1024];
+	uint32_t n = sizeof(exe);
+	if (_NSGetExecutablePath(exe, &n) != 0)
+		return;
+	pid_t pid = fork();
+	if (pid == 0) {
+		setsid();
+		int devnull = open("/dev/null", O_RDWR);
+		if (devnull >= 0) {
+			dup2(devnull, STDIN_FILENO);
+			dup2(devnull, STDOUT_FILENO);
+			dup2(devnull, STDERR_FILENO);
+		}
+		execl(exe, exe, "daemon", (char*)NULL);
+		_exit(127);
+	}
+	if (pid > 0)
+		S.starting_since = time(NULL); /* probe chain notices when it's up */
+	if (G_U != NULL)
+		ui_redraw(G_U);
+}
+
+static void on_stop_key(void) {
+	if (!S.daemon_up)
+		return;
+	S.confirm_stop = 1;
+	if (G_U != NULL)
+		ui_redraw(G_U);
+}
+
+static void on_confirm_yes(void) {
+	if (!S.confirm_stop)
+		return;
+	S.confirm_stop = 0;
+	struct http_buf b;
+	tui_api("shutdown", &b); /* daemon exits; probe chain flips us offline */
+	if (G_U != NULL)
+		ui_redraw(G_U);
+}
+
+static void on_confirm_no(void) {
+	if (!S.confirm_stop)
+		return;
+	S.confirm_stop = 0;
+	if (G_U != NULL)
+		ui_redraw(G_U);
+}
+
 /* ---- tabs + master/detail (#43 phase 2) -------------------------------- */
 
 static const char *TABS[] = { "Dashboard", "Peers", "PubSub", "Node" };
 #define TUI_TABS 4
-static ui_t *G_U = NULL;
-static void tui_rebuild(ui_t *u);
 
 static void draw_tabbar(ui_box_t *b, char *out) {
 	(void)b;
@@ -368,6 +436,16 @@ static void draw_tabbar(ui_box_t *b, char *out) {
 		o += snprintf(out + o, MAXCACHESIZE - o, "%s %s%s%s",
 			i == S.tab ? "[" : " ", TABS[i], i == S.tab ? "]" : " ",
 			i + 1 < TUI_TABS ? " " : "");
+}
+
+static void draw_status(ui_box_t *b, char *out) {
+	(void)b;
+	if (S.confirm_stop)
+		snprintf(out, MAXCACHESIZE, "stop daemon? y/n");
+	else if (!S.daemon_up && S.starting_since != 0)
+		snprintf(out, MAXCACHESIZE, "waiting for the daemon to come up…");
+	else
+		out[0] = '\0';
 }
 
 static void draw_peer_list(ui_box_t *b, char *out) {
@@ -468,6 +546,7 @@ static void tui_layout(ui_t *u) {
 	int rows = u->ws.ws_row;
 	ui_add(2, 1, 60, 1, 0, NULL, 0, draw_tabbar, NULL, NULL, NULL, NULL, u);
 	ui_add(UI_CENTER_X, 2, 60, 1, 0, NULL, 0, draw_header, NULL, NULL, NULL, NULL, u);
+	ui_add(UI_CENTER_X, rows - 1, 60, 1, 0, NULL, 0, draw_status, NULL, NULL, NULL, NULL, u);
 
 	if (S.tab == 1) { /* Peers: master list + detail */
 		if (cols >= 100) {
@@ -478,33 +557,33 @@ static void tui_layout(ui_t *u) {
 			ui_add(2, 3, 76, (rows - 6) / 2, 0, NULL, 0, draw_peer_list, NULL, NULL, NULL, NULL, u);
 			ui_add(2, 4 + (rows - 6) / 2, 76, (rows - 6) / 2, 0, NULL, 0, draw_peer_detail, NULL, NULL, NULL, NULL, u);
 		}
-		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · j/k select · q quit", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · j/k select · s/x node · q quit", 0, NULL, NULL, u);
 	} else if (S.tab == 2) { /* PubSub */
 		ui_add(2, 3, cols > 80 ? cols - 4 : 76, rows - 6, 0, NULL, 0, draw_topics, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · q quit", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · s/x node · q quit", 0, NULL, NULL, u);
 	} else if (S.tab == 3) { /* Node */
 		ui_add(2, 3, cols > 80 ? cols - 4 : 76, rows - 6, 0, NULL, 0, draw_node, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · q quit", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, rows - 2, "h/l tabs · s/x node · q quit", 0, NULL, NULL, u);
 	} else if (cols >= 140) {
 		int w = (cols - 8) / 3;
 		ui_add(2, 3, w, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
 		ui_add(4 + w, 3, w, 10, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
 		ui_add(6 + 2 * w, 3, w, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
 		ui_add(6 + 2 * w, 6, w, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, 14, "h/l tabs · q quit · refreshes every 2s", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, 14, "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
 	} else if (cols >= 100) {
 		int w2 = cols - 54;
 		ui_add(2, 3, 48, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
 		ui_add(52, 3, w2, 10, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 14, 48, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 17, 48, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, 19, "h/l tabs · q quit · refreshes every 2s", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, 19, "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
 	} else {
 		ui_add(2, 3, 78, 2, 0, NULL, 0, draw_bw, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 6, 78, 8, 0, NULL, 0, draw_peers, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 15, 78, 2, 0, NULL, 0, draw_repo, NULL, NULL, NULL, NULL, u);
 		ui_add(2, 18, 78, 1, 0, NULL, 0, draw_pubsub, NULL, NULL, NULL, NULL, u);
-		ui_text(UI_CENTER_X, 20, "q quit · refreshes every 2s", 0, NULL, NULL, u);
+		ui_text(UI_CENTER_X, 20, "h/l tabs · s/x node · q quit · 2s refresh", 0, NULL, NULL, u);
 	}
 	ui_key("q", on_quit, u);
 	ui_key("h", on_tab_prev, u);
@@ -515,6 +594,10 @@ static void tui_layout(ui_t *u) {
 	ui_key("k", on_sel_prev, u);
 	ui_key("\x1b[B", on_sel_next, u); /* down arrow */
 	ui_key("\x1b[A", on_sel_prev, u); /* up arrow */
+	ui_key("s", on_start_daemon, u);
+	ui_key("x", on_stop_key, u);
+	ui_key("y", on_confirm_yes, u);
+	ui_key("n", on_confirm_no, u);
 }
 
 /* fresh winsize; 1 when it changed (0x0 ptys clamped to 80x24) */
