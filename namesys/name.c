@@ -102,6 +102,10 @@ static int ipns_pubsub_resolve_cb(const uint8_t* data, size_t data_len, void* ct
 	struct IpnsVerifyEntry e;
 	if (!ipfs_namesys_verify_entry_parse(data, data_len, &e))
 		return 0;
+	/* kubo omits the embedded pubkey for identity-multihash names (ed25519):
+	 * the name bytes after the 0x00 prefix ARE the libp2p pubkey protobuf */
+	if (e.pubkey_raw_len == 0 && rc->name_digest_len > 2 && rc->name_digest[0] == 0x00)
+		ipfs_namesys_verify_entry_set_pubkey(&e, rc->name_digest + 2, rc->name_digest_len - 2);
 	if (!ipfs_namesys_verify_entry_signature(&e))
 		return 0;
 	/* name binding: the topic name must be the multihash of the signer's

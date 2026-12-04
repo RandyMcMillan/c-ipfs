@@ -11,6 +11,7 @@
 #include "ipfs/util/time.h"
 #include "ipfs/namesys/pb.h"
 #include "ipfs/ipld/dag_cbor.h"
+#include "libp2p/crypto/encoding/base58.h"
 #include "ipfs/namesys/verify.h"
 #include "ipfs/namesys/publisher.h"
 
@@ -473,6 +474,31 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)local_node->identity->peer->id, local_node->identity->peer->id_size, &local_peer))
 		goto exit;
 
+	/* kubo's IPNS record key is the STRING "/ipns/<b58-peer-id>" and the
+	 * record author is the peer-id MULTIHASH bytes (b58-decoded id) — the
+	 * bare digest we used before is invisible to kubo's lookups (#48.1) */
+	char routing_key[192];
+	snprintf(routing_key, sizeof(routing_key), "/ipns/%s", local_node->identity->peer->id);
+	unsigned char peer_mh[96];
+	unsigned char* peer_mh_p = peer_mh;
+	size_t peer_mh_len = libp2p_crypto_encoding_base58_decode_size(local_node->identity->peer->id_size);
+	if (peer_mh_len == 0 || peer_mh_len > sizeof(peer_mh) ||
+	    !libp2p_crypto_encoding_base58_decode((unsigned char*)local_node->identity->peer->id,
+	                                          local_node->identity->peer->id_size, &peer_mh_p, &peer_mh_len))
+		goto exit;
+
+	/* store locally under the string key too, so our DHT serve path
+	 * (filestore node_get by wire key) answers kubo's GET_VALUE */
+	{
+		struct DatastoreRecord* srec = libp2p_datastore_record_new();
+		if (srec != NULL) {
+			if (ipfs_namesys_copy_bytes((unsigned char*)routing_key, strlen(routing_key), &srec->key, &srec->key_size) &&
+			    ipfs_namesys_copy_bytes(pb_buffer, pb_buffer_size, &srec->value, &srec->value_size))
+				local_node->repo->config->datastore->datastore_put(srec, local_node->repo->config->datastore);
+			libp2p_datastore_record_free(srec);
+		}
+	}
+
 	// propagate to network
 	// build the KademliaMessage
 	msg = libp2p_message_new();
@@ -487,12 +513,12 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 	if (msg->record == NULL) {
 		goto exit;
 	}
-	// KademliaMessage->Libp2pRecord->author
-	if (!ipfs_namesys_copy_bytes(local_peer->hash, local_peer->hash_length, (unsigned char**)&msg->record->author, &msg->record->author_size)) {
+	// KademliaMessage->Libp2pRecord->author (the peer-id multihash)
+	if (!ipfs_namesys_copy_bytes(peer_mh, peer_mh_len, (unsigned char**)&msg->record->author, &msg->record->author_size)) {
 		goto exit;
 	}
-	// KademliaMessage->Libp2pRecord->key
-	if (!ipfs_namesys_copy_bytes(local_peer->hash, local_peer->hash_length, (unsigned char**)&msg->record->key, &msg->record->key_size)) {
+	// KademliaMessage->Libp2pRecord->key ("/ipns/<b58>" string bytes)
+	if (!ipfs_namesys_copy_bytes((unsigned char*)routing_key, strlen(routing_key), (unsigned char**)&msg->record->key, &msg->record->key_size)) {
 		goto exit;
 	}
 	// KademliaMessage->Libp2pRecord->value (protobuf-encoded IPNS entry)

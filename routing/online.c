@@ -22,6 +22,7 @@ extern int multiaddr_encoding_base58_encode(const unsigned char* binary_data, si
 #include "varint.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
+extern int ipfs_v2_listen_sessions_snapshot(char ids[][128], int max); /* v2_listen.h drags quic.h; hand-declared like the other v2 symbols above */
 #include "ipfs/core/null.h"
 
 /* v2 client stack, hand-declared like core/ping.c: the v2 headers redefine
@@ -48,8 +49,9 @@ extern int libp2p_routing_dht_protobuf_message(struct KademliaMessage* message, 
  * peers where the legacy dialer fails. */
 static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message) {
 	if (routing == NULL || routing->local_node == NULL || peer == NULL ||
-	    peer->id == NULL || peer->id_size == 0 || peer->addr_head == NULL)
-		return NULL;
+	    peer->id == NULL || peer->id_size == 0)
+		return NULL; /* addr_head may be NULL: id-only peerstore entries can
+		              * still be reached through the session cache below */
 	/* Walk the address list for a TCP multiaddr: public peers usually list
 	 * QUIC first, and bailing on the head entry alone loses most of the
 	 * public DHT (the cached-session path is TCP-only today). Fall back to
@@ -78,8 +80,14 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	}
 	if (peer_ma == NULL)
 		peer_ma = ws_ma;
-	if (peer_ma == NULL)
-		return NULL;
+	if (peer_ma == NULL) {
+		/* No stored addr — but a live v2 session may exist (session-cache
+		 * lookups are by peer id and never touch the multiaddr; the
+		 * peerstore's id-only entries from session registration land here).
+		 * A placeholder satisfies the API; only the cache can succeed. */
+		DBG_SCOPE("online", "dht_v2: no addr for %s — trying the session cache\n", peer->id ? (const char*)peer->id : "?");
+		peer_ma = "/ip4/0.0.0.0/tcp/1";
+	}
 	/* The dialer wants the base58 peer id; kad responses carry raw multihash
 	 * bytes, the peerstore carries base58 text — handle both. */
 	char pid[128];
@@ -103,11 +111,15 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
 	                        routing->local_node, &session) != 0)
 		session = NULL;
-	if (session == NULL)
+	if (session == NULL) {
+		DBG_SCOPE("online", "dht_v2: dial_cached failed for %s (%s)\n", pid, peer_ma);
 		return NULL;
+	}
 	struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
-	if (s == NULL)
+	if (s == NULL) {
+		DBG_SCOPE("online", "dht_v2: stream_open failed for %s\n", pid);
 		return NULL;
+	}
 	struct KademliaMessage* ret = NULL;
 	char proto[256];
 	if (libp2p_net_multistream_write_protocol(s, "/multistream/1.0.0\n") &&
@@ -124,6 +136,7 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 			varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
 			if (s->write(s, prefix, prefix_len) == (ssize_t)prefix_len &&
 			    s->write(s, buf, buf_size) == (ssize_t)buf_size) {
+				DBG_SCOPE("online", "dht_v2: wrote %zu-byte kad msg to %s, reading reply\n", buf_size, pid);
 				uint64_t v = 0;
 				int shift = 0, ok = 1;
 				for (;;) {
@@ -134,6 +147,7 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 					shift += 7;
 					if (shift >= 64) { ok = 0; break; }
 				}
+				DBG_SCOPE("online", "dht_v2: reply varint ok=%d len=%llu\n", ok, (unsigned long long)v);
 				if (ok && v > 0 && v <= 4 * 1024 * 1024) {
 					uint8_t* frame = (uint8_t*)malloc((size_t)v);
 					if (frame != NULL) {
@@ -153,6 +167,8 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 		}
 	}
 	s->close(s);
+	if (ret == NULL)
+		DBG_SCOPE("online", "dht_v2: kad exchange with %s yielded no reply\n", pid);
 	return ret;
 }
 
@@ -925,16 +941,23 @@ int ipfs_routing_online_get_peer_value(ipfs_routing* routing, const struct Libp2
 	memcpy(msg->key, key, msg->key_size);
 	msg->message_type = MESSAGE_TYPE_GET_VALUE;
 
-	// send message and receive results
-	struct KademliaMessage* ret_msg = ipfs_routing_online_send_receive_message(routing, (struct Libp2pPeer*)peer, msg);
+	// send message and receive results — v2-first (dht_query_peer): the
+	// legacy-only path needs a pre-negotiated sessionContext that v2-session
+	// peers (kubo) never have, which silently killed every raw GET_VALUE
+	// (the IPNS resolver's lookups)
+	struct KademliaMessage* ret_msg = dht_query_peer(routing, (struct Libp2pPeer*)peer, msg);
 	libp2p_message_free(msg);
 
-	if (ret_msg == NULL)
+	if (ret_msg == NULL) {
+		DBG_SCOPE("online", "get_peer_value: no reply from %s\n", peer->id ? (const char*)peer->id : "?");
 		return 0;
+	}
 	if (ret_msg->record == NULL || ret_msg->record->value_size <= 0) {
+		DBG_SCOPE("online", "get_peer_value: reply from %s carried no record\n", peer->id ? (const char*)peer->id : "?");
 		libp2p_message_free(ret_msg);
 		return 0;
 	}
+	DBG_SCOPE("online", "get_peer_value: got %zu bytes from %s\n", ret_msg->record->value_size, peer->id ? (const char*)peer->id : "?");
 	// put message results into buffer
 	*buffer_size = ret_msg->record->value_size;
 	*buffer = malloc(*buffer_size);
@@ -967,8 +990,56 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 
 	// find a provider
 	routing->FindProviders(routing, key, key_size, &peers);
-	if (peers == NULL) {
+	if (peers == NULL || peers->total == 0) {
 		libp2p_logger_debug("online", "online_get_value returned no providers\n");
+		/* IPNS records (and other raw DHT values) have no PROVIDERS — kubo
+		 * answers GET_VALUE for keys it holds directly. Ask every connected
+		 * peer before giving up (#48.1: the resolver's /ipns/ lookups died
+		 * here without a single query reaching the wire). */
+		int asked = 0;
+		char asked_ids[10][128];
+		for (struct Libp2pLinkedList* e = routing->local_node->peerstore->head_entry;
+		     e != NULL && asked < 10; e = e->next) {
+			struct PeerEntry* pe = (struct PeerEntry*)e->item;
+			if (pe == NULL || pe->peer == NULL || pe->peer->id == NULL)
+				continue;
+			/* no is_connected filter: v2-session peers don't always carry the
+			 * legacy connection_type flag (#42); get_peer_value fails fast on
+			 * genuinely unreachable peers */
+			snprintf(asked_ids[asked], 128, "%s", pe->peer->id);
+			asked++;
+			DBG_SCOPE("online", "get_value: asking peer %s for a raw DHT value\n", pe->peer->id);
+			if (ipfs_routing_online_get_peer_value(routing, pe->peer, key, key_size, buffer, buffer_size)) {
+				if (peers != NULL)
+					libp2p_utils_vector_free(peers);
+				return 1;
+			}
+		}
+		/* v2-session peers may not be in the peerstore at all (#42 pattern):
+		 * ask them too, via stack-built peers */
+		{
+			char v2_ids[10][128];
+			int n_v2 = ipfs_v2_listen_sessions_snapshot(v2_ids, 10);
+			n_v2 += ipfs_v2_dial_sessions_snapshot(v2_ids + n_v2, 10 - n_v2);
+			DBG_SCOPE("online", "get_value: fallback asked=%d v2_sessions=%d\n", asked, n_v2);
+			for (int i = 0; i < n_v2 && asked < 20; i++) {
+				int dup = 0;
+				for (int j = 0; j < asked && j < 10; j++)
+					if (strcmp(asked_ids[j], v2_ids[i]) == 0) { dup = 1; break; }
+				if (dup)
+					continue;
+				struct Libp2pPeer vp;
+				memset(&vp, 0, sizeof(vp));
+				vp.id = v2_ids[i];
+				vp.id_size = strlen(v2_ids[i]);
+				DBG_SCOPE("online", "get_value: asking v2 peer %s for a raw DHT value\n", v2_ids[i]);
+				if (ipfs_routing_online_get_peer_value(routing, &vp, key, key_size, buffer, buffer_size)) {
+					if (peers != NULL)
+						libp2p_utils_vector_free(peers);
+					return 1;
+				}
+			}
+		}
 		goto exit;
 	}
 

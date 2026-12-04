@@ -9,6 +9,7 @@
 #include "ipfs/namesys/resolver.h"
 #include "ipfs/namesys/pb.h"
 #include "ipfs/namesys/verify.h"
+#include "libp2p/crypto/encoding/base58.h"
 #include "ipfs/crypto/verify.h"
 #include "libp2p/crypto/sha256.h"
 #include "libp2p/crypto/key.h"
@@ -64,10 +65,19 @@ static int ipns_embedded_pubkey_matches_name(const struct IpnsVerifyEntry *entry
 	size_t envelope_size = 0;
 	if (!libp2p_crypto_public_key_protobuf_encode(&pk, envelope, sizeof(envelope), &envelope_size))
 		return 0;
+	/* name multihash forms: identity (0x00 — ed25519 etc.: the digest IS the
+	 * key envelope), sha2-256 as bare 32B digest or full 34B multihash */
+	if (cid->hash_length > 2 && cid->hash[0] == 0x00)
+		return (size_t)cid->hash[1] == envelope_size && cid->hash_length == envelope_size + 2 &&
+		       memcmp(cid->hash + 2, envelope, envelope_size) == 0;
 	unsigned char hash[32];
 	if (!libp2p_crypto_hashing_sha256(envelope, envelope_size, hash))
 		return 0;
-	return cid->hash_length == 32 && memcmp(cid->hash, hash, 32) == 0;
+	if (cid->hash_length == 32)
+		return memcmp(cid->hash, hash, 32) == 0;
+	if (cid->hash_length == 34 && cid->hash[0] == 0x12 && cid->hash[1] == 0x20)
+		return memcmp(cid->hash + 2, hash, 32) == 0;
+	return 0;
 }
 
 /**
@@ -113,8 +123,17 @@ static int ipns_entry_valid(struct IpfsNode* local_node, const char* path, struc
                             int require_embedded_pubkey) {
 	struct IpnsVerifyEntry verify_entry;
 	memset(&verify_entry, 0, sizeof(verify_entry));
-	int has_embedded = ipfs_namesys_verify_entry_parse(record, record_size, &verify_entry) &&
-	                   verify_entry.pubkey_bytes_len > 0 && verify_entry.sig_len > 0;
+	int parsed = ipfs_namesys_verify_entry_parse(record, record_size, &verify_entry);
+	/* kubo omits the embedded pubkey for identity-multihash names (ed25519):
+	 * the name bytes after the 0x00 prefix ARE the libp2p pubkey protobuf,
+	 * and the name binding holds by construction */
+	if (parsed && verify_entry.pubkey_bytes_len == 0 &&
+	    cid->hash_length > 2 && cid->hash[0] == 0x00) {
+		ipfs_namesys_verify_entry_set_pubkey(&verify_entry, cid->hash + 2, cid->hash_length - 2);
+	}
+	int has_embedded = parsed &&
+	                   verify_entry.pubkey_bytes_len > 0 &&
+	                   (verify_entry.sig_v2_len > 0 || verify_entry.sig_len > 0);
 
 	if (has_embedded) {
 		if (!ipns_embedded_pubkey_matches_name(&verify_entry, cid)) {
@@ -211,12 +230,34 @@ int ipfs_namesys_resolver_resolve_once(struct IpfsNode* local_node, const char* 
 	}
 
 	if (!ipfs_cid_decode_hash_from_ipfs_ipns_string(path, &cid)) {
-		return 0;
+		/* peer-id names (kubo ed25519 "12D3Koo…"): the base58 IS the
+		 * multihash (identity for small keys) — carry it whole in a
+		 * libp2p-key cid so verify can derive the key from the name */
+		const char* b58 = strncmp(path, "/ipns/", 6) == 0 ? path + 6 : path;
+		unsigned char mh[96];
+		unsigned char* mp = mh;
+		size_t mh_len = libp2p_crypto_encoding_base58_decode_size(strlen(b58));
+		if (mh_len == 0 || mh_len > sizeof(mh) ||
+		    !libp2p_crypto_encoding_base58_decode((unsigned char*)b58, strlen(b58), &mp, &mh_len))
+			return 0;
+		cid = ipfs_cid_new(1, mh, mh_len, 0x72 /* libp2p-key */);
+		if (cid == NULL)
+			return 0;
 	}
 
-	// look locally
+	/* kubo's DHT/filestore key for IPNS records is the STRING "/ipns/<b58>" */
+	char routing_key[192];
+	if (strncmp(path, "/ipns/", 6) == 0)
+		snprintf(routing_key, sizeof(routing_key), "%s", path);
+	else
+		snprintf(routing_key, sizeof(routing_key), "/ipns/%s", path);
+
+	// look locally: the kubo-compatible string key first, then the legacy
+	// digest key our older publishers used
 	struct DatastoreRecord* record = NULL;
-	if (local_node->repo->config->datastore->datastore_get(cid->hash, cid->hash_length, &record, local_node->repo->config->datastore)) {
+	if (!local_node->repo->config->datastore->datastore_get((const unsigned char*)routing_key, strlen(routing_key), &record, local_node->repo->config->datastore))
+		local_node->repo->config->datastore->datastore_get(cid->hash, cid->hash_length, &record, local_node->repo->config->datastore);
+	if (record != NULL) {
 		if (!ipfs_namesys_pb_ipns_entry_decode(record->value, record->value_size, &entry)) {
 			libp2p_logger_error("resolver", "Failed to decode IPNS entry for %s.\n", path);
 			goto local_cleanup;
@@ -260,11 +301,12 @@ int ipfs_namesys_resolver_resolve_once(struct IpfsNode* local_node, const char* 
 		return retVal;
 	}
 
-	// Fallback: ask the network (DHT or routing)
+	// Fallback: ask the network (DHT or routing) — kubo's record key is the
+	// string "/ipns/<b58>", not the raw digest
 	if (local_node->routing && local_node->routing->GetValue) {
 		void* net_record = NULL;
 		size_t net_record_size = 0;
-		if (local_node->routing->GetValue(local_node->routing, cid->hash, cid->hash_length, &net_record, &net_record_size)) {
+		if (local_node->routing->GetValue(local_node->routing, (const unsigned char*)routing_key, strlen(routing_key), &net_record, &net_record_size)) {
 			struct ipns_entry* net_entry = NULL;
 			if (ipfs_namesys_pb_ipns_entry_decode(net_record, net_record_size, &net_entry)) {
 				if (net_entry->signature && net_entry->signature_size > 0 &&

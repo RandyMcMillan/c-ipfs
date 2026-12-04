@@ -244,3 +244,15 @@ int ipfs_namesys_verify_ipns_record(enum IpfsKeyType key_type,
     free(signed_msg);
     return verified;
 }
+
+/**
+ * Install an externally-derived public key (e.g. from an identity-multihash
+ * IPNS name — kubo omits the embedded pubkey for ed25519) and parse it.
+ */
+int ipfs_namesys_verify_entry_set_pubkey(struct IpnsVerifyEntry *entry, const uint8_t *envelope, size_t envelope_len) {
+    if (!entry || !envelope || envelope_len == 0 || envelope_len > sizeof(entry->pubkey_raw))
+        return 0;
+    memcpy(entry->pubkey_raw, envelope, envelope_len);
+    entry->pubkey_raw_len = envelope_len;
+    return parse_libp2p_pubkey(envelope, envelope_len, entry);
+}

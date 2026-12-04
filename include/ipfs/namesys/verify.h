@@ -68,6 +68,10 @@ int ipfs_namesys_verify_entry_parse(const uint8_t *buffer, size_t size, struct I
  */
 int ipfs_namesys_verify_entry_signature(const struct IpnsVerifyEntry *entry);
 
+/* Install an externally-derived public key (identity-multihash IPNS name:
+ * the name bytes after the 0x00 prefix ARE the libp2p pubkey protobuf). */
+int ipfs_namesys_verify_entry_set_pubkey(struct IpnsVerifyEntry *entry, const uint8_t *envelope, size_t envelope_len);
+
 /**
  * Verify an IPNS record signature from raw components.
  *
