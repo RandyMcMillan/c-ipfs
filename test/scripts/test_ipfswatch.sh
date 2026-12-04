@@ -82,3 +82,4 @@ else
 fi
 
 [ $fail -eq 0 ] && echo "ALL IPFSWATCH TESTS PASS" || { echo "IPFSWATCH TESTS FAILED"; exit 1; }
+exit 0

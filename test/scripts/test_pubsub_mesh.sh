@@ -146,3 +146,4 @@ else
 fi
 
 [ $fail -eq 0 ] && echo "ALL PUBSUB MESH TESTS PASS" || { echo "PUBSUB MESH TESTS FAILED"; exit 1; }
+exit 0

@@ -118,3 +118,4 @@ if [ -n "$KUBO" ]; then
 fi
 
 [ $fail -eq 0 ] && echo "ALL PUBSUB HTTP TESTS PASS" || { echo "PUBSUB HTTP TESTS FAILED"; exit 1; }
+exit 0
