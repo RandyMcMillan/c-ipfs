@@ -84,4 +84,6 @@ Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`
 
 Run `make all` and at least focused `test_ipfs` checks before committing. CI uses Ubuntu by default; macOS is manual/periodic.
 
+Crash/UB hunting: `docs/DEBUGGING.md` has the working ASan/UBSan build recipes, the lldb `-k` attach technique, and the daemon log-buffering / port-collision / curlrc traps. Read it before hunting heisenbugs.
+
 Note: for CI-visible protocol milestones use `libp2p_v2_logger_info()` while keeping `DBG_SCOPE()` calls for local debugging.
