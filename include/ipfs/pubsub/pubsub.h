@@ -1,0 +1,22 @@
+#pragma once
+/* #49 phase 1: in-process pubsub subscriptions (kubo pubsub subscribe/next
+ * model) on the mini-hub. */
+#include <stdint.h>
+#include <stddef.h>
+
+struct IpfsNode;
+
+uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic);
+/* blocking dequeue: 1 = message (malloc'd *out + optional *from_out, caller
+ * frees), 0 = timeout, -1 = bad/closed handle */
+int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
+                               uint8_t **out, size_t *out_len, char **from_out);
+int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id);
+
+/* kubo-shaped JSON snapshots: {"Strings":[...]} */
+int ipfs_pubsub_hub_topics_strings_json(char *out, size_t cap);
+int ipfs_pubsub_hub_peers_strings_json(const char *topic, char *out, size_t cap);
+
+/* publish into the hub (forwards to mesh subscribers + local subs) */
+struct IpfsNode;
+int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);

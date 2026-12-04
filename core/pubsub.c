@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <pthread.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 
@@ -104,6 +105,183 @@ static int pubsub_read_frame(struct Libp2pV2Stream *s, uint8_t *buf, size_t cap,
     }
     *out_len = (size_t)v;
     return 1;
+}
+
+/* ---- in-process subscriptions (#49 phase 1) -----------------------------
+ * Local consumers (the FFI, the HTTP sub endpoint) register a bounded queue
+ * per topic; verified inbound mesh publishes AND local hub publishes are
+ * delivered here. Mirrors kubo's pubsub subscribe/next/unsubscribe model. */
+#define PUBSUB_LOCAL_QUEUE_MAX 256
+
+struct pubsub_local_msg {
+    uint8_t *data;
+    size_t data_len;
+    char from[128];
+    struct pubsub_local_msg *next;
+};
+
+struct pubsub_local_sub {
+    uint64_t id;
+    struct IpfsNode *node;
+    char topic[128];
+    struct pubsub_local_msg *head, *tail;
+    size_t count;
+    int closed;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    struct pubsub_local_sub *next;
+};
+
+static struct pubsub_local_sub *pubsub_local_subs = NULL;
+static pthread_mutex_t pubsub_local_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t pubsub_local_next_id = 1;
+
+/* deliver a message to every local subscriber of the topic */
+static void pubsub_local_deliver(const uint8_t *topic, size_t topic_len,
+                                 const uint8_t *data, size_t data_len, const char *from) {
+    if (topic == NULL || topic_len == 0 || data == NULL)
+        return;
+    pthread_mutex_lock(&pubsub_local_lock);
+    for (struct pubsub_local_sub *s = pubsub_local_subs; s != NULL; s = s->next) {
+        if (s->closed || strlen(s->topic) != topic_len || memcmp(s->topic, topic, topic_len) != 0)
+            continue;
+        struct pubsub_local_msg *m = (struct pubsub_local_msg *)calloc(1, sizeof(*m));
+        if (m == NULL)
+            continue;
+        m->data = (uint8_t *)malloc(data_len > 0 ? data_len : 1);
+        if (m->data == NULL) {
+            free(m);
+            continue;
+        }
+        memcpy(m->data, data, data_len);
+        m->data_len = data_len;
+        if (from != NULL)
+            snprintf(m->from, sizeof(m->from), "%s", from);
+        pthread_mutex_lock(&s->lock);
+        /* bounded: drop the oldest when full */
+        while (s->count >= PUBSUB_LOCAL_QUEUE_MAX && s->head != NULL) {
+            struct pubsub_local_msg *old = s->head;
+            s->head = old->next;
+            free(old->data);
+            free(old);
+            s->count--;
+        }
+        if (s->tail != NULL)
+            s->tail->next = m;
+        else
+            s->head = m;
+        s->tail = m;
+        s->count++;
+        pthread_cond_signal(&s->cond);
+        pthread_mutex_unlock(&s->lock);
+    }
+    pthread_mutex_unlock(&pubsub_local_lock);
+}
+
+uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic) {
+    if (topic == NULL || topic[0] == 0 || strlen(topic) >= 128)
+        return 0;
+    struct pubsub_local_sub *s = (struct pubsub_local_sub *)calloc(1, sizeof(*s));
+    if (s == NULL)
+        return 0;
+    s->node = node;
+    snprintf(s->topic, sizeof(s->topic), "%s", topic);
+    pthread_mutex_init(&s->lock, NULL);
+    pthread_cond_init(&s->cond, NULL);
+    pthread_mutex_lock(&pubsub_local_lock);
+    s->id = pubsub_local_next_id++;
+    s->next = pubsub_local_subs;
+    pubsub_local_subs = s;
+    pthread_mutex_unlock(&pubsub_local_lock);
+    libp2p_v2_logger_info("pubsub", "local subscriber %llu on %s\n",
+                          (unsigned long long)s->id, s->topic);
+    return s->id;
+}
+
+/* blocking dequeue with timeout; returns 1 + malloc'd out/from, 0 on
+ * timeout, -1 on bad handle */
+int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
+                               uint8_t **out, size_t *out_len, char **from_out) {
+    if (out == NULL || out_len == NULL)
+        return -1;
+    *out = NULL;
+    *out_len = 0;
+    if (from_out != NULL)
+        *from_out = NULL;
+    pthread_mutex_lock(&pubsub_local_lock);
+    struct pubsub_local_sub *s = NULL;
+    for (struct pubsub_local_sub *e = pubsub_local_subs; e != NULL; e = e->next)
+        if (e->id == sub_id) { s = e; break; }
+    pthread_mutex_unlock(&pubsub_local_lock);
+    if (s == NULL)
+        return -1;
+    pthread_mutex_lock(&s->lock);
+    while (s->head == NULL && !s->closed) {
+        if (timeout_ms < 0) {
+            pthread_cond_wait(&s->cond, &s->lock);
+        } else {
+            struct timespec ts;
+            struct timeval tv;
+            gettimeofday(&tv, NULL);
+            ts.tv_sec = tv.tv_sec + timeout_ms / 1000;
+            ts.tv_nsec = (tv.tv_usec + (timeout_ms % 1000) * 1000) * 1000;
+            if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            if (pthread_cond_timedwait(&s->cond, &s->lock, &ts) != 0) {
+                pthread_mutex_unlock(&s->lock);
+                return 0; /* timeout */
+            }
+        }
+    }
+    if (s->head == NULL) {
+        pthread_mutex_unlock(&s->lock);
+        return s->closed ? -1 : 0;
+    }
+    struct pubsub_local_msg *m = s->head;
+    s->head = m->next;
+    if (s->head == NULL)
+        s->tail = NULL;
+    s->count--;
+    pthread_mutex_unlock(&s->lock);
+    *out = m->data;
+    *out_len = m->data_len;
+    if (from_out != NULL) {
+        *from_out = (char *)malloc(strlen(m->from) + 1);
+        if (*from_out != NULL)
+            strcpy(*from_out, m->from);
+    }
+    free(m);
+    return 1;
+}
+
+int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id) {
+    pthread_mutex_lock(&pubsub_local_lock);
+    struct pubsub_local_sub **pp = &pubsub_local_subs;
+    while (*pp != NULL) {
+        if ((*pp)->id == sub_id) {
+            struct pubsub_local_sub *dead = *pp;
+            *pp = dead->next;
+            pthread_mutex_lock(&dead->lock);
+            dead->closed = 1;
+            pthread_cond_broadcast(&dead->cond);
+            pthread_mutex_unlock(&dead->lock);
+            pthread_mutex_unlock(&pubsub_local_lock);
+            /* drain remaining messages */
+            struct pubsub_local_msg *m = dead->head;
+            while (m != NULL) {
+                struct pubsub_local_msg *n = m->next;
+                free(m->data);
+                free(m);
+                m = n;
+            }
+            pthread_mutex_destroy(&dead->lock);
+            pthread_cond_destroy(&dead->cond);
+            free(dead);
+            return 1;
+        }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&pubsub_local_lock);
+    return 0;
 }
 
 /* ---- daemon-side handler ---- */
@@ -240,6 +418,7 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                     libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
                                           (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
                     pubsub_hub_forward(stream, cur->data, cur->data_size, topic, tl);
+                    pubsub_local_deliver(topic, tl, data, dl, peer);
                     /* #37b bridge: nostr event JSON published on the "nostr"
                      * topic feeds the node's event store. Inbound only — the
                      * store never re-originates to gossipsub, so no loops;
@@ -355,8 +534,68 @@ int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint
     if (!ipfs_pubsub_build_signed_rpc(node, topic, data, data_len, &rpc, &rpc_len))
         return -1;
     pubsub_hub_forward(NULL, rpc, rpc_len, (const uint8_t *)topic, strlen(topic));
+    /* local subscribers hear local publishes too (kubo semantics); from =
+     * our own peer id */
+    {
+        const char *self = (node != NULL && node->identity != NULL && node->identity->peer != NULL)
+                               ? node->identity->peer->id : "?";
+        pubsub_local_deliver((const uint8_t *)topic, strlen(topic), data, data_len, self);
+    }
     free(rpc);
     return 0;
+}
+
+/* kubo-shaped snapshots (#49): {"Strings":[...]} like kubo's pubsub ls/peers */
+int ipfs_pubsub_hub_topics_strings_json(char *out, size_t cap) {
+    size_t o = 0;
+    o += snprintf(out + o, cap - o, "{\"Strings\":[");
+    pthread_mutex_lock(&pubsub_hub_lock);
+    int first = 1;
+    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        /* unique topics only */
+        int dup = 0;
+        for (struct pubsub_hub_entry *p = pubsub_hub; p != e; p = p->next)
+            if (strcmp(p->topic, e->topic) == 0) { dup = 1; break; }
+        if (dup)
+            continue;
+        o += snprintf(out + o, cap - o, "%s\"%s\"", first ? "" : ",", e->topic);
+        first = 0;
+    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+    /* local subscriptions are topics too */
+    pthread_mutex_lock(&pubsub_local_lock);
+    for (struct pubsub_local_sub *s = pubsub_local_subs; s != NULL; s = s->next) {
+        int dup = 0;
+        for (struct pubsub_hub_entry *p = pubsub_hub; p != NULL; p = p->next)
+            if (strcmp(p->topic, s->topic) == 0) { dup = 1; break; }
+        for (struct pubsub_local_sub *p = pubsub_local_subs; !dup && p != s; p = p->next)
+            if (strcmp(p->topic, s->topic) == 0) { dup = 1; break; }
+        if (dup)
+            continue;
+        o += snprintf(out + o, cap - o, "%s\"%s\"", first ? "" : ",", s->topic);
+        first = 0;
+    }
+    pthread_mutex_unlock(&pubsub_local_lock);
+    snprintf(out + o, cap - o, "]}");
+    return 1;
+}
+
+int ipfs_pubsub_hub_peers_strings_json(const char *topic, char *out, size_t cap) {
+    size_t o = 0;
+    o += snprintf(out + o, cap - o, "{\"Strings\":[");
+    pthread_mutex_lock(&pubsub_hub_lock);
+    int first = 1;
+    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        if (topic != NULL && strcmp(e->topic, topic) != 0)
+            continue;
+        if (e->peer[0] == 0 || strcmp(e->peer, "?") == 0)
+            continue;
+        o += snprintf(out + o, cap - o, "%s\"%s\"", first ? "" : ",", e->peer);
+        first = 0;
+    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+    snprintf(out + o, cap - o, "]}");
+    return 1;
 }
 
 /* JSON snapshots for the API: {"Topics":[...]} and {"Peers":{topic:[ids]}} */

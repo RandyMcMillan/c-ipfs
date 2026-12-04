@@ -14,9 +14,14 @@
 #include "ipfs/ffi/ffi.h"
 #include "libp2p/os/utils.h"
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/null.h"
+#include "ipfs/core/daemon.h"
+#include "multiaddr/multiaddr.h"
 #include "ipfs/core/builder.h"
 #include "ipfs/repo/init.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
+#include "ipfs/repo/config/config.h"
+extern int repo_config_write_config_file(char* full_filename, struct RepoConfig* config); /* fs_repo.c, not in a header */
 #include "ipfs/cid/cid.h"
 #include "ipfs/blocks/block.h"
 #include "ipfs/blocks/blockstore.h"
@@ -121,6 +126,7 @@ int64_t ipfs_ffi_init_repo(const char* repo_path) {
 
 typedef struct node_handle {
     struct IpfsNode* node;
+    int online;
 } node_handle_t;
 
 static pthread_mutex_t nodes_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -155,6 +161,31 @@ uint64_t ipfs_ffi_node_start(const char* repo_path, uint8_t online) {
         return 0;
     }
 
+    /* an embedder's online node must actually LISTEN — the daemon spawns
+     * routing->Listen separately, and without it nothing can dial this node
+     * (the pool's in-process model; #49 phase 1) */
+    if (online && node->routing != NULL && node->routing->Listen != NULL &&
+        node->repo != NULL && node->repo->config != NULL &&
+        node->repo->config->addresses != NULL &&
+        node->repo->config->addresses->swarm_head != NULL) {
+        struct MultiAddress* lma =
+            multiaddress_new_from_string(node->repo->config->addresses->swarm_head->item);
+        if (lma != NULL) {
+            struct IpfsNodeListenParams* lp = malloc(sizeof(*lp));
+            if (lp != NULL) {
+                lp->port = multiaddress_get_ip_port(lma);
+                lp->ipv4 = 0;
+                lp->local_node = node;
+                pthread_t ltid;
+                if (pthread_create(&ltid, NULL, node->routing->Listen, lp) == 0)
+                    pthread_detach(ltid);
+                else
+                    free(lp);
+            }
+            multiaddress_free(lma);
+        }
+    }
+
     node_handle_t* h = malloc(sizeof(node_handle_t));
     if (!h) {
         ipfs_node_free(node);
@@ -162,6 +193,7 @@ uint64_t ipfs_ffi_node_start(const char* repo_path, uint8_t online) {
         return 0;
     }
     h->node = node;
+    h->online = online ? 1 : 0;
 
     pthread_mutex_lock(&nodes_mutex);
     uint64_t handle = next_handle++;
@@ -197,7 +229,13 @@ int64_t ipfs_ffi_node_stop(uint64_t handle) {
     nodes[handle - 1] = NULL;
     pthread_mutex_unlock(&nodes_mutex);
 
-    ipfs_node_free(h->node);
+    /* Online nodes run a DETACHED swarm-listen thread with no shutdown
+     * signaling (the daemon's model: the process exits). Freeing the node
+     * under that thread segfaults (ipfs_null_listen UAF) — online nodes are
+     * process-lifetime for now: stop deregisters the handle and leaks the
+     * node deliberately. Phase 5 (#49) owns real shutdown signaling. */
+    if (!(h->online && h->node != NULL))
+        ipfs_node_free(h->node);
     free(h);
     clear_error();
     return 0;
@@ -1362,4 +1400,304 @@ int64_t ipfs_ffi_libp2p_host_connect(uint64_t handle, const char* addr) {
 
 void ipfs_ffi_free_buffer(uint8_t* buf) {
     free(buf);
+}
+
+/* ---------------------------------------------------------------------------
+ * Pubsub (#49 phase 1) — mirrors kubo_pubsub_* 1:1 on the mini-hub
+ * --------------------------------------------------------------------------- */
+
+#include "ipfs/pubsub/pubsub.h"
+
+int64_t ipfs_ffi_pubsub_publish(uint64_t handle, const char* topic, const uint8_t* data, size_t length) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return -1;
+    }
+    if (topic == NULL || topic[0] == 0) {
+        set_error("topic required");
+        return -1;
+    }
+    if (ipfs_pubsub_hub_publish(node, topic, data, length) != 0) {
+        set_error("pubsub publish failed for topic %s", topic);
+        return -1;
+    }
+    clear_error();
+    return 0;
+}
+
+uint64_t ipfs_ffi_pubsub_subscribe(uint64_t handle, const char* topic) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return 0;
+    }
+    uint64_t sub = ipfs_pubsub_local_subscribe(node, topic);
+    if (sub == 0) {
+        set_error("pubsub subscribe failed for topic %s", topic ? topic : "(null)");
+        return 0;
+    }
+    clear_error();
+    return sub;
+}
+
+/* 1 = message delivered (*out malloc'd, caller frees via ipfs_ffi_free_buffer;
+ * *from_out malloc'd peer id string or NULL), 0 = timeout, -1 = error */
+int64_t ipfs_ffi_pubsub_next(uint64_t sub_handle, int64_t timeout_ms,
+                             uint8_t** out, size_t* out_len, char** from_out) {
+    int64_t rc = ipfs_pubsub_local_next(sub_handle, timeout_ms, out, out_len, from_out);
+    if (rc < 0)
+        set_error("pubsub next: bad subscription %llu", (unsigned long long)sub_handle);
+    else
+        clear_error();
+    return rc;
+}
+
+int64_t ipfs_ffi_pubsub_unsubscribe(uint64_t sub_handle) {
+    int64_t rc = ipfs_pubsub_local_unsubscribe(sub_handle);
+    if (rc <= 0) {
+        set_error("pubsub unsubscribe: bad subscription %llu", (unsigned long long)sub_handle);
+        return -1;
+    }
+    clear_error();
+    return 0;
+}
+
+/* {"Strings":[...]} — kubo's shape */
+char* ipfs_ffi_pubsub_peers(uint64_t handle, const char* topic) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return NULL;
+    }
+    char buf[4096];
+    if (!ipfs_pubsub_hub_peers_strings_json(topic, buf, sizeof(buf))) {
+        set_error("pubsub peers failed");
+        return NULL;
+    }
+    clear_error();
+    return strdup(buf);
+}
+
+char* ipfs_ffi_pubsub_ls(uint64_t handle) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return NULL;
+    }
+    char buf[4096];
+    if (!ipfs_pubsub_hub_topics_strings_json(buf, sizeof(buf))) {
+        set_error("pubsub ls failed");
+        return NULL;
+    }
+    clear_error();
+    return strdup(buf);
+}
+
+/* ---------------------------------------------------------------------------
+ * Repo init variants + node api addrs (#49 phase 1)
+ * --------------------------------------------------------------------------- */
+
+/* kubo's networked variant initializes a repo ready for the swarm; ours
+ * always does — this is init_repo under the contract's name. */
+int64_t ipfs_ffi_init_repo_networked(const char* repo_path) {
+    return ipfs_ffi_init_repo(repo_path);
+}
+
+/* init_repo, then apply the embedder's config overrides. v1 honors the keys
+ * embedders actually set: Addresses.API, Addresses.Swarm (strings) and
+ * Bootstrap (array of multiaddr strings). Identity is never overwritten. */
+int64_t ipfs_ffi_init_repo_with_config(const char* repo_path, const char* config_json) {
+    if (ipfs_ffi_init_repo(repo_path) != 0)
+        return -1;
+    if (config_json == NULL || config_json[0] == 0)
+        return 0; /* nothing to override */
+
+    /* The repo config WRITER is not round-trip safe (open->write corrupts
+     * NULL fields), so apply overrides by textual surgery on the generated
+     * config file — its shape is machine-generated and stable. */
+    char cfg_path[600];
+    snprintf(cfg_path, sizeof(cfg_path), "%s/config", repo_path);
+    FILE* f = fopen(cfg_path, "rb");
+    if (f == NULL) {
+        set_error("with_config: cannot read %s", cfg_path);
+        return -1;
+    }
+    fseek(f, 0, SEEK_END);
+    long flen = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char* text = (char*)malloc((size_t)flen + 1);
+    if (text == NULL || fread(text, 1, (size_t)flen, f) != (size_t)flen) {
+        fclose(f);
+        free(text);
+        set_error("with_config: cannot read %s", cfg_path);
+        return -1;
+    }
+    fclose(f);
+    text[flen] = 0;
+
+    jsmn_parser parser;
+    jsmntok_t tokens[256];
+    jsmn_init(&parser);
+    int ntok = jsmn_parse(&parser, config_json, strlen(config_json), tokens, 256);
+    if (ntok < 1 || tokens[0].type != JSMN_OBJECT) {
+        free(text);
+        set_error("with_config: config_json is not a JSON object");
+        return -1;
+    }
+
+    int applied = 0;
+    for (int i = 1; i + 1 < ntok; i++) {
+        if (tokens[i].type != JSMN_STRING)
+            continue;
+        int klen = tokens[i].end - tokens[i].start;
+        const char* key = config_json + tokens[i].start;
+        int v = i + 1;
+        if (klen == 9 && strncmp(key, "Bootstrap", 9) == 0 && tokens[v].type == JSMN_ARRAY) {
+            /* collect the override entries */
+            char arr[2048];
+            size_t ao = 0;
+            ao += snprintf(arr + ao, sizeof(arr) - ao, "[");
+            int count = tokens[v].size;
+            int j = v + 1;
+            for (int c = 0; c < count && j < ntok; c++, j++) {
+                if (tokens[j].type != JSMN_STRING)
+                    break;
+                ao += snprintf(arr + ao, sizeof(arr) - ao, "%s\"%.*s\"",
+                               c ? "," : "", tokens[j].end - tokens[j].start,
+                               config_json + tokens[j].start);
+            }
+            ao += snprintf(arr + ao, sizeof(arr) - ao, "]");
+            /* splice: replace the [ ... ] span following "Bootstrap" in the file */
+            char* bk = strstr(text, "\"Bootstrap\"");
+            if (bk != NULL) {
+                char* ob = strchr(bk, '[');
+                char* cb = ob != NULL ? strchr(ob, ']') : NULL;
+                if (ob != NULL && cb != NULL) {
+                    size_t head = (size_t)(ob - text);
+                    size_t tail = strlen(cb + 1);
+                    size_t newlen = head + ao + tail;
+                    char* nt = (char*)malloc(newlen + 1);
+                    if (nt != NULL) {
+                        memcpy(nt, text, head);
+                        memcpy(nt + head, arr, ao);
+                        memcpy(nt + head + ao, cb + 1, tail + 1);
+                        free(text);
+                        text = nt;
+                        flen = (long)newlen;
+                        applied++;
+                    }
+                }
+            }
+        } else if (klen == 9 && strncmp(key, "Addresses", 9) == 0 && tokens[v].type == JSMN_OBJECT) {
+            int count = tokens[v].size;
+            int j = v + 1;
+            for (int c = 0; c < count && j + 1 < ntok; c++) {
+                int alen = tokens[j].end - tokens[j].start;
+                const char* akey = config_json + tokens[j].start;
+                int aval = j + 1;
+                if (alen == 5 && strncmp(akey, "Swarm", 5) == 0 && tokens[aval].type == JSMN_ARRAY) {
+                    char arr[2048];
+                    size_t ao = 0;
+                    ao += snprintf(arr + ao, sizeof(arr) - ao, "[");
+                    int scount = tokens[aval].size;
+                    int sj = aval + 1;
+                    for (int c = 0; c < scount && sj < ntok; c++, sj++) {
+                        if (tokens[sj].type != JSMN_STRING)
+                            break;
+                        ao += snprintf(arr + ao, sizeof(arr) - ao, "%s\"%.*s\"",
+                                       c ? "," : "", tokens[sj].end - tokens[sj].start,
+                                       config_json + tokens[sj].start);
+                    }
+                    ao += snprintf(arr + ao, sizeof(arr) - ao, "]");
+                    char* bk = strstr(text, "\"Swarm\"");
+                    if (bk != NULL) {
+                        char* ob = strchr(bk, '[');
+                        char* cb = ob != NULL ? strchr(ob, ']') : NULL;
+                        if (ob != NULL && cb != NULL) {
+                            size_t head = (size_t)(ob - text);
+                            size_t tail = strlen(cb + 1);
+                            size_t newlen = head + ao + tail;
+                            char* nt = (char*)malloc(newlen + 1);
+                            if (nt != NULL) {
+                                memcpy(nt, text, head);
+                                memcpy(nt + head, arr, ao);
+                                memcpy(nt + head + ao, cb + 1, tail + 1);
+                                free(text);
+                                text = nt;
+                                flen = (long)newlen;
+                                applied++;
+                            }
+                        }
+                    }
+                } else if (tokens[aval].type == JSMN_STRING &&
+                    ((alen == 3 && strncmp(akey, "API", 3) == 0) ||
+                     (alen == 7 && strncmp(akey, "Gateway", 7) == 0))) {
+                    /* find "API": "<old>" in the file and replace the string */
+                    char pat[32];
+                    snprintf(pat, sizeof(pat), "\"%.*s\":", alen, akey);
+                    char* pk = strstr(text, pat);
+                    if (pk != NULL) {
+                        char* q1 = strchr(pk + strlen(pat), '"');
+                        char* q2 = q1 != NULL ? strchr(q1 + 1, '"') : NULL;
+                        if (q1 != NULL && q2 != NULL) {
+                            int vlen = tokens[aval].end - tokens[aval].start;
+                            size_t head = (size_t)(q1 - text) + 1;
+                            size_t tail = strlen(q2);
+                            size_t newlen = head + (size_t)vlen + tail;
+                            char* nt = (char*)malloc(newlen + 1);
+                            if (nt != NULL) {
+                                memcpy(nt, text, head);
+                                memcpy(nt + head, config_json + tokens[aval].start, (size_t)vlen);
+                                memcpy(nt + head + vlen, q2, tail + 1);
+                                free(text);
+                                text = nt;
+                                flen = (long)newlen;
+                                applied++;
+                            }
+                        }
+                    }
+                }
+                j = aval + 1;
+                while (j < ntok && tokens[j].start < tokens[aval].end)
+                    j++;
+            }
+        }
+        i = v;
+        while (i + 1 < ntok && tokens[i + 1].start < tokens[v].end)
+            i++;
+    }
+    if (applied > 0) {
+        f = fopen(cfg_path, "wb");
+        if (f == NULL || fwrite(text, 1, (size_t)flen, f) != (size_t)flen) {
+            if (f) fclose(f);
+            free(text);
+            set_error("with_config: cannot write %s", cfg_path);
+            return -1;
+        }
+        fclose(f);
+    }
+    free(text);
+    clear_error();
+    return 0;
+}
+
+/* JSON {"Strings":[api multiaddr]} from the node's repo config */
+char* ipfs_ffi_node_api_addrs(uint64_t handle) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL || node->repo == NULL || node->repo->config == NULL ||
+        node->repo->config->addresses == NULL || node->repo->config->addresses->api == NULL) {
+        set_error("no api address for handle %llu", (unsigned long long)handle);
+        return NULL;
+    }
+    const char* api = node->repo->config->addresses->api;
+    size_t n = strlen(api) + 32;
+    char* out = (char*)malloc(n);
+    if (out == NULL) {
+        set_error("out of memory");
+        return NULL;
+    }
+    snprintf(out, n, "{\"Strings\":[\"%s\"]}", api);
+    clear_error();
+    return out;
 }
