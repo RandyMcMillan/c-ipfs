@@ -1097,7 +1097,10 @@ static int ipfs_core_http_process_cat(struct IpfsNode* local_node, struct HttpRe
 	if (cid->codec != CID_DAG_PROTOBUF) {
 		/* non-dag-pb content (dag-cbor, raw, …): emit the raw block bytes —
 		 * the unixfs walk would false-positive protobuf-decode them into
-		 * garbage/empty output (kubo-relay Test 4 dag-cbor cat) */
+		 * garbage/empty output (kubo-relay Test 4 dag-cbor cat). Local
+		 * blockstore first; on a miss fall through to the fetching path —
+		 * get_node wraps fetched non-dag-pb bytes raw (the CI failure was
+		 * emitting 404 for blocks that were fetchable but not yet local). */
 		struct BlockstoreContext bsc;
 		bsc.fs_repo = local_node->repo;
 		struct Block* raw = NULL;
@@ -1106,6 +1109,18 @@ static int ipfs_core_http_process_cat(struct IpfsNode* local_node, struct HttpRe
 				fwrite(raw->data, 1, raw->data_length, response_file);
 			ipfs_block_free(raw);
 			retVal = 1;
+		} else if (local_node->exchange != NULL && local_node->exchange->GetBlock != NULL) {
+			/* not local: fetch directly and emit raw. get_node is NOT used
+			 * here — its dag-pb protobuf decode false-positives on dag-cbor
+			 * bytes and yields an empty node (the cold-cat CI failure). The
+			 * decoded v1 cid encodes a correct want (full binary CID). */
+			struct Block* fb = NULL;
+			if (local_node->exchange->GetBlock(local_node->exchange, cid, &fb) && fb != NULL) {
+				if (fb->data_length > 0)
+					fwrite(fb->data, 1, fb->data_length, response_file);
+				ipfs_block_free(fb);
+				retVal = 1;
+			}
 		}
 	} else {
 		retVal = ipfs_exporter_object_cat_to_file(local_node, cid->hash, cid->hash_length, response_file);
