@@ -1,0 +1,117 @@
+#!/bin/sh
+# Gate: pubsub mesh delivery via the phase-3 announce (#49).
+# A local (HTTP/FFI) subscription announces itself to every live mesh session
+# (meshsub SUBSCRIBE + GRAFT), so peers' hubs forward publishes to us:
+#   1. c-ipfs A subscribes, c-ipfs B publishes -> A receives (cross-node)
+#   2. c-ipfs subscribes, KUBO publishes -> c-ipfs receives (kubo's gossipsub
+#      accepted our announce as a mesh subscription — the money test)
+#   3. KUBO subscribes, c-ipfs publishes -> kubo receives (reverse direction,
+#      via the mini-hub's inbound registration + forwarding)
+#
+#   ./test/scripts/test_pubsub_mesh.sh                      # test 1 only
+#   ./test/scripts/test_pubsub_mesh.sh ./main/ipfs /opt/homebrew/bin/ipfs
+set -e
+cd "$(dirname "$0")/../.."
+CIPFS=${1:-./main/ipfs}
+KUBO=${2:-}
+API_A=5311
+API_B=5322
+SW_A=6311
+SW_B=6322
+KAPI=5411
+KSW=6411
+T=ubWVzaC10ZXN0   # multibase-u of "mesh-test"
+
+DPIDS=""
+cleanup() {
+    for p in $DPIDS; do kill "$p" 2>/dev/null || true; done
+    rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-kubo
+    pkill -f 'pubsub/sub?arg' 2>/dev/null || true
+}
+trap cleanup EXIT
+
+start_cipfs() { # repo apip swp
+    rm -rf "$1"
+    IPFS_PATH=$1 $CIPFS init > /dev/null 2>&1 || IPFS_PATH=$1 $CIPFS init > /dev/null
+    sed -i '' -e "s|/ip4/127.0.0.1/tcp/5001|/ip4/127.0.0.1/tcp/$2|" \
+              -e "s|/tcp/4001|/tcp/$3|g" -e "s|/udp/4001|/udp/$3|g" "$1/config" 2>/dev/null || \
+    sed -i    -e "s|/ip4/127.0.0.1/tcp/5001|/ip4/127.0.0.1/tcp/$2|" \
+              -e "s|/tcp/4001|/tcp/$3|g" -e "s|/udp/4001|/udp/$3|g" "$1/config"
+    IPFS_PATH=$1 $CIPFS daemon > "/tmp/mesh_gate_$(basename $1).log" 2>&1 &
+    DPIDS="$DPIDS $!"
+    for i in $(seq 1 30); do
+        curl -s -m 1 -X POST "http://127.0.0.1:$2/api/v0/version" > /dev/null 2>&1 && break
+        sleep 1
+    done
+}
+
+fail=0
+
+# --- test 1: c-ipfs <-> c-ipfs cross-node delivery -------------------------
+start_cipfs /tmp/mesh-gate-a $API_A $SW_A
+start_cipfs /tmp/mesh-gate-b $API_B $SW_B
+BID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_B/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+curl -s -m 8 -X POST "http://127.0.0.1:$API_A/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_B/p2p/$BID" > /dev/null
+sleep 2
+curl -s -N -m 15 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=$T" > /tmp/mesh_gate_sub1.jsonl 2>&1 &
+SUB1=$!
+sleep 3
+printf '%s' 'cross-node-mesh' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=$T" > /dev/null
+sleep 3
+kill $SUB1 2>/dev/null || true
+if grep -q '"data":"uY3Jvc3Mtbm9kZS1tZXNo"' /tmp/mesh_gate_sub1.jsonl; then
+    echo "PASS: cross-node mesh delivery (A sub <- B pub, via announce)"
+else
+    echo "FAIL: cross-node mesh delivery -> $(cat /tmp/mesh_gate_sub1.jsonl)"
+    fail=1
+fi
+
+# --- tests 2+3: kubo interop ------------------------------------------------
+if [ -n "$KUBO" ]; then
+    rm -rf /tmp/mesh-gate-kubo
+    IPFS_PATH=/tmp/mesh-gate-kubo $KUBO init > /dev/null 2>&1
+    IPFS_PATH=/tmp/mesh-gate-kubo $KUBO config Addresses.API "/ip4/127.0.0.1/tcp/$KAPI"
+    IPFS_PATH=/tmp/mesh-gate-kubo $KUBO config --json Addresses.Swarm "[\"/ip4/127.0.0.1/tcp/$KSW\"]"
+    IPFS_PATH=/tmp/mesh-gate-kubo $KUBO config Addresses.Gateway "/ip4/127.0.0.1/tcp/$((KAPI + 2000))"
+    IPFS_PATH=/tmp/mesh-gate-kubo $KUBO config --json Pubsub.Enabled true
+    IPFS_PATH=/tmp/mesh-gate-kubo $KUBO config --json Bootstrap '[]'
+    IPFS_PATH=/tmp/mesh-gate-kubo $KUBO daemon > /tmp/mesh_gate_kubo.log 2>&1 &
+    DPIDS="$DPIDS $!"
+    for i in $(seq 1 30); do
+        curl -s -m 1 -X POST "http://127.0.0.1:$KAPI/api/v0/version" > /dev/null 2>&1 && break
+        sleep 1
+    done
+    KID=$(curl -s -m 3 -X POST "http://127.0.0.1:$KAPI/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+    curl -s -m 8 -X POST "http://127.0.0.1:$API_A/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$KSW/p2p/$KID" > /dev/null
+    sleep 2
+
+    # 2: c-ipfs sub <- kubo pub
+    curl -s -N -m 15 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=$T" > /tmp/mesh_gate_sub2.jsonl 2>&1 &
+    SUB2=$!
+    sleep 3
+    printf '%s' 'kubo-to-cipfs' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$KAPI/api/v0/pubsub/pub?arg=$T" > /dev/null
+    sleep 3
+    kill $SUB2 2>/dev/null || true
+    if grep -q '"data":"ua3Viby10by1jaXBmcw' /tmp/mesh_gate_sub2.jsonl; then
+        echo "PASS: kubo publish -> c-ipfs sub (kubo accepted our mesh announce)"
+    else
+        echo "FAIL: kubo->c-ipfs -> $(cat /tmp/mesh_gate_sub2.jsonl)"
+        fail=1
+    fi
+
+    # 3: kubo sub <- c-ipfs pub
+    curl -s -N -m 15 -X POST "http://127.0.0.1:$KAPI/api/v0/pubsub/sub?arg=$T" > /tmp/mesh_gate_sub3.jsonl 2>&1 &
+    SUB3=$!
+    sleep 3
+    printf '%s' 'cipfs-to-kubo' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_A/api/v0/pubsub/pub?arg=$T" > /dev/null
+    sleep 3
+    kill $SUB3 2>/dev/null || true
+    if grep -q '"data":"uY2lwZnMtdG8ta3Vibw' /tmp/mesh_gate_sub3.jsonl; then
+        echo "PASS: c-ipfs publish -> kubo sub (mini-hub forwarded to kubo's inbound subscription)"
+    else
+        echo "FAIL: c-ipfs->kubo -> $(cat /tmp/mesh_gate_sub3.jsonl)"
+        fail=1
+    fi
+fi
+
+[ $fail -eq 0 ] && echo "ALL PUBSUB MESH TESTS PASS" || { echo "PUBSUB MESH TESTS FAILED"; exit 1; }

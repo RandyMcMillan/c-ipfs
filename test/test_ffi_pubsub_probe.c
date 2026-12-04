@@ -100,6 +100,30 @@ int main(int argc, char** argv) {
     printf("peers: %s\n", peers);
     ipfs_ffi_free_string(peers);
 
+    /* #49 phase 3: cross-node mesh delivery — B publishes, A receives. A's
+     * FFI subscribe announced itself to B over the meshsub outbound stream,
+     * so B's hub forwards to A (and does not echo A's own publishes back:
+     * the sender is excluded from forwarding). */
+    sleep(2); /* let the announce stream settle */
+    const char* mesh_payload = "{\"share\":\"mesh\",\"nonce\":7}";
+    int got = 0;
+    for (int attempt = 0; attempt < 4 && !got; attempt++) {
+        if (ipfs_ffi_pubsub_publish(hb, "pool-test", (const uint8_t*)mesh_payload, strlen(mesh_payload)) != 0)
+            return fail("cross-node publish");
+        out = NULL; out_len = 0; from = NULL;
+        rc = ipfs_ffi_pubsub_next(sub, 3000, &out, &out_len, &from);
+        if (rc == 1) {
+            if (out_len == strlen(mesh_payload) && memcmp(out, mesh_payload, out_len) == 0)
+                got = 1;
+            ipfs_ffi_free_buffer(out);
+            if (from) ipfs_ffi_free_string(from);
+            out = NULL;
+            from = NULL;
+        }
+    }
+    if (!got) return fail("cross-node delivery (B pub -> A next)");
+    printf("cross-node delivery OK (B published, A received via mesh)\n");
+
     /* unsubscribe stops delivery */
     if (ipfs_ffi_pubsub_unsubscribe(sub) != 0) return fail("unsubscribe");
     if (ipfs_ffi_pubsub_publish(ha, "pool-test", (const uint8_t*)"x", 1) != 0)

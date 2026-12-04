@@ -719,6 +719,25 @@ int ipfs_v2_dial_sessions_snapshot(char ids[][128], int max)
     return n;
 }
 
+/* Find a live cached dialed session by peer id (#49 phase 3: pubsub mesh
+ * announce opens streams on existing sessions). Borrowed reference — the
+ * cache owns it. */
+struct YamuxSession* ipfs_v2_dial_session_find(const char* peer_id)
+{
+    if (peer_id == NULL)
+        return NULL;
+    struct YamuxSession* session = NULL;
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    for (struct v2_session_entry* e = g_v2_sessions; e != NULL; e = e->next) {
+        if (strcmp(e->peer_id, peer_id) == 0) {
+            session = e->session;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+    return session;
+}
+
 struct v2_accept_args {
     struct YamuxSession* session;
     struct IpfsNode* node;
