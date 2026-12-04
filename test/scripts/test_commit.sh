@@ -69,4 +69,39 @@ echo "$STATE" | grep -q "\"last_commit\":\"$C2\"" || fail "state last_commit ($S
 echo "$STATE" | grep -q '"last_root":"Qm' || fail "state last_root"
 echo "PASS: sync state carries last_root + last_commit"
 
+# --- #44 phase 3: quota'd version cache -----------------------------------
+# 5 more commits with --keep 3: the versions file holds exactly 3 entries,
+# and pin/ls shows the 3 newest trees pinned with the older ones unpinned.
+TREES=""
+for i in 1 2 3 4 5; do
+    echo "quota-$i" > "$DIR/doc.txt"
+    OUT=$(IPFS_PATH=$REPO $CIPFS commit "$DIR" -m "quota $i" --keep 3)
+    T=$(echo "$OUT" | grep '^commit:' | awk '{print $5}')
+    [ -n "$T" ] || fail "quota commit $i (no tree in output: $OUT)"
+    TREES="$TREES $T"
+done
+VFILE=$(ls "$REPO"/sync/*.versions 2>/dev/null | head -1)
+[ -n "$VFILE" ] || fail "no .versions file"
+[ "$(wc -l < "$VFILE" | tr -d ' ')" = 3 ] || fail "versions file has $(wc -l < "$VFILE" | tr -d ' ') lines, want 3"
+echo "PASS: versions file holds exactly --keep 3 entries"
+
+# pin/ls via a short-lived daemon on the gate repo
+IPFS_PATH=$REPO $CIPFS daemon > /tmp/commit_gate_daemon.log 2>&1 &
+DPID=$!
+for i in $(seq 1 20); do
+    curl -s -m 1 -X POST http://127.0.0.1:5091/api/v0/version > /dev/null 2>&1 && break
+    sleep 1
+done
+PINS=$(curl -s -m 5 -X POST http://127.0.0.1:5091/api/v0/pin/ls)
+kill $DPID 2>/dev/null; DPID=""
+KEPT=$(echo "$TREES" | tr ' ' '\n' | tail -3)
+DROPPED=$(echo "$TREES" | tr ' ' '\n' | head -2)
+for t in $KEPT; do
+    echo "$PINS" | grep -q "$t" || fail "kept tree $t not pinned"
+done
+for t in $DROPPED; do
+    echo "$PINS" | grep -q "$t" && fail "dropped tree $t still pinned"
+done
+echo "PASS: quota keeps the 3 newest trees pinned, older unpinned"
+
 echo "ALL COMMIT TESTS PASS"

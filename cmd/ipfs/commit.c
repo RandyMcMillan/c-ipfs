@@ -34,6 +34,8 @@
 #include "ipfs/namesys/publisher.h"
 #include "ipfs/namesys/name.h"
 #include "ipfs/nostr/event.h"
+#include "ipfs/pin/pin.h"
+#include "ipfs/nostr/event.h"
 #include "sha256.h"
 #include "hex.h"
 
@@ -84,6 +86,57 @@ static void commit_state_save(const char* path, const char* dir, const char* roo
 	if (f == NULL)
 		return;
 	fprintf(f, "{\"dir\":\"%s\",\"last_root\":\"%s\",\"last_commit\":\"%s\"}\n", dir, root, commit);
+	fclose(f);
+}
+
+/* ---- #44 phase 3: quota'd version cache ---------------------------------
+ * Each commit pins its tree (recursive); <state>.versions lists
+ * "commit_cid tree_cid" newest-first; trees past --keep are unpinned so
+ * repo growth stays bounded. Pinning the TREE (not the commit) keeps old
+ * history from being retained through parent links. */
+static int commit_cid_digest(const char* cidstr, unsigned char* digest, size_t* digest_len);
+
+static void versions_path(const char* state_path, char* out, size_t cap) {
+	snprintf(out, cap, "%s", state_path);
+	char* dot = strrchr(out, '.');
+	if (dot != NULL)
+		*dot = 0;
+	strncat(out, ".versions", cap - strlen(out) - 1);
+}
+
+static void versions_rotate(struct IpfsNode* node, const char* vpath,
+                            const char* commit_cid, const char* tree_cid, int keep) {
+	char lines[256][320];
+	int n = 0;
+	FILE* f = fopen(vpath, "rb");
+	if (f != NULL) {
+		char buf[320];
+		while (n < 256 && fgets(buf, sizeof(buf), f) != NULL) {
+			buf[strcspn(buf, "\r\n")] = 0;
+			if (buf[0] != 0)
+				snprintf(lines[n++], sizeof(lines[0]), "%s", buf);
+		}
+		fclose(f);
+	}
+	/* the new entry takes slot 0; old entries at index >= keep-1 fall off */
+	for (int i = (keep > 0 ? keep - 1 : 0); i < n; i++) {
+		char* sp = strchr(lines[i], ' ');
+		const char* old_tree = sp != NULL ? sp + 1 : NULL;
+		if (old_tree == NULL || old_tree[0] == 0)
+			continue;
+		if (strcmp(old_tree, tree_cid) == 0)
+			continue; /* same tree recommitted — the new pin covers it */
+		unsigned char digest[32];
+		size_t digest_len = 0;
+		if (commit_cid_digest(old_tree, digest, &digest_len))
+			ipfs_pin_rm(node->repo, digest, digest_len);
+	}
+	f = fopen(vpath, "wb");
+	if (f == NULL)
+		return;
+	fprintf(f, "%s %s\n", commit_cid, tree_cid);
+	for (int i = 0; i < n && i < (keep > 0 ? keep - 1 : 0); i++)
+		fprintf(f, "%s\n", lines[i]);
 	fclose(f);
 }
 
@@ -245,14 +298,19 @@ int ipfs_cli_commit(struct CliArguments* args) {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	const char* dir = NULL;
 	const char* message = NULL;
+	int keep = 20;
 	for (int i = args->verb_index + 1; i < args->argc; i++) {
 		if ((strcmp(args->argv[i], "-m") == 0 || strcmp(args->argv[i], "--message") == 0) && i + 1 < args->argc)
 			message = args->argv[++i];
-		else if (args->argv[i][0] != '-')
+		else if (strcmp(args->argv[i], "--keep") == 0 && i + 1 < args->argc) {
+			keep = atoi(args->argv[++i]);
+			if (keep < 1)
+				keep = 1;
+		} else if (args->argv[i][0] != '-')
 			dir = args->argv[i];
 	}
 	if (dir == NULL) {
-		fprintf(stderr, "usage: c-ipfs commit <dir> -m \"message\"\n");
+		fprintf(stderr, "usage: c-ipfs commit <dir> -m \"message\" [--keep N]\n");
 		return 0;
 	}
 	if (message == NULL)
@@ -391,6 +449,18 @@ int ipfs_cli_commit(struct CliArguments* args) {
 		published = ipfs_namesys_publisher_publish(node, commit_cid);
 
 	commit_state_save(state, absdir, root, commit_cid);
+
+	/* #44 phase 3: pin the new tree and enforce the version quota */
+	{
+		unsigned char tdigest[32];
+		size_t tdigest_len = 0;
+		if (commit_cid_digest(root, tdigest, &tdigest_len))
+			ipfs_pin_add(node->repo, tdigest, tdigest_len, Recursive);
+		char vpath[640];
+		versions_path(state, vpath, sizeof(vpath));
+		versions_rotate(node, vpath, commit_cid, root, keep);
+	}
+
 	printf("%s\n", commit_cid);
 	printf("commit: %s -> tree %s (%s)\n", commit_cid, root,
 		published ? (node->mode == MODE_API_AVAILABLE ? "published via daemon" : "IPNS record local") : "IPNS publish FAILED");
