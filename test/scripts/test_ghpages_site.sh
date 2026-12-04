@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # test_ghpages_site.sh — exercise the #40 subcommands (ls / cat CID/path)
 # against the REAL deployed c-ipfs site mirror (gh-pages repo.car).
 #

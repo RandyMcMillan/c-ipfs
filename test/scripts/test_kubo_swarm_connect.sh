@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # Focused CI test: c-ipfs swarm connect to a real Kubo peer.
 # The script exits 0 if the connection succeeds and 1 otherwise.
 # Set DEBUG=1 to enable the protocol debug prints used during development.

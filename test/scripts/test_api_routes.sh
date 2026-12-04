@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # HTTP API routes (#27): refs, ping, routing alias, dns — kubo-compat shapes.
 #
 #  1. refs: direct + recursive on a multi-chunk file; cross-checked against

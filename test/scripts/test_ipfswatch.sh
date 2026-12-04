@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # Gate: ipfswatch (kubo-semantics fs watcher) against a live daemon.
 #   1. --once adds every file under the path and prints kubo-shaped JSON
 #   2. watch mode adds a NEW file within one poll interval

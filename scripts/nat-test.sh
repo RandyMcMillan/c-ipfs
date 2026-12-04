@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # nat-test.sh — one script for the two-machine NAT-traversal test
 # (docs/TESTING_REAL_NAT.md, Topology 1). Run one role per terminal/machine:
 #

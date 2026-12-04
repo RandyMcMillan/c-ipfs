@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # Gate: #44 phase 2 — versioned commit DAG (commit / log / checkout).
 #   1. commit prints a canonical dag-cbor CID (bafyrei…)
 #   2. unchanged tree -> "nothing to commit" (no new commit)

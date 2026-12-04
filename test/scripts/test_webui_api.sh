@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # Gate: the official ipfs-webui's API contract against a live daemon.
 # Replicates the exact calls (and Chromium header set) the webui makes; every
 # check here was a real browser-found bug (#45):

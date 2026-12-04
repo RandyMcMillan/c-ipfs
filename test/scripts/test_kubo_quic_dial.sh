@@ -2,6 +2,7 @@
 # ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
 # Focused CI test: c-ipfs QUIC dial and listen against a real Kubo peer.
 # Exits 0 if both outbound and inbound QUIC connections succeed.
 set -euo pipefail
