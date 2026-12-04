@@ -797,6 +797,20 @@ struct Libp2pPeer* ipfs_routing_online_build_local_peer(struct IpfsRouting* rout
 	// create the local_peer to be attached to the message
 	struct Libp2pPeer* local_peer = libp2p_peer_copy(routing->local_node->identity->peer);
 	local_peer->connection_type = CONNECTION_TYPE_CONNECTED;
+	/* libp2p_peer_copy SHALLOW-copies sessionContext (peer.c), and
+	 * libp2p_peer_free FREES it — when the provide message is freed, the
+	 * shared sessionContext would be freed out from under the identity
+	 * peer, corrupting the heap (the daemon-crash-on-add bug: layout-
+	 * dependent, masked under lldb). The copy never owns it. */
+	local_peer->sessionContext = NULL;
+	/* the copy deep-copied the identity's addrs; we advertise fresh ones
+	 * below, so drop the copies (they leaked here) */
+	while (local_peer->addr_head != NULL) {
+		struct Libp2pLinkedList* dead = local_peer->addr_head;
+		local_peer->addr_head = dead->next;
+		multiaddress_free((struct MultiAddress*)dead->item);
+		free(dead);
+	}
 	local_peer->addr_head = NULL;
 
 	/* Advertise the configured swarm addresses (with the peer id appended)
