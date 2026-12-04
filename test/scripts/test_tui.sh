@@ -27,9 +27,21 @@ c.setdefault('Discovery', {}).setdefault('MDNS', {})['Enabled'] = False
 json.dump(c, open(p, 'w'), indent=2)
 PYEOF
 IPFS_PATH="$R" "$CIPFS" daemon > "$R/daemon.log" 2>&1 & PIDS="$PIDS $!"
-sleep 3
+# wait for the API to actually answer (a fixed sleep raced slow runners:
+# the TUI started before the daemon and the pty capture came back empty)
+for i in $(seq 1 30); do
+    curl -s -m 1 -X POST http://127.0.0.1:5899/api/v0/version >/dev/null 2>&1 && break
+    sleep 1
+done
 
-(sleep 6; printf 'q') | IPFS_PATH="$R" script -q "$LOG" "$CIPFS" tui >/dev/null 2>&1 || true
+# pty probe with one retry: under load `script` can drop the session before
+# the TUI's first frame lands (observed as a Broken pipe on the 'q' writer
+# and an empty capture in CI)
+for attempt in 1 2; do
+    (sleep 6; printf 'q') | IPFS_PATH="$R" script -q "$LOG" "$CIPFS" tui >/dev/null 2>&1 || true
+    grep -aq "c-ipfs watch" "$LOG" && break
+    echo "  tui attempt $attempt rendered nothing, retrying..."
+done
 
 grep -aq "c-ipfs watch" "$LOG" || fail "header not rendered"
 grep -aq "bandwidth" "$LOG" || fail "bandwidth panel missing"
