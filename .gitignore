@@ -94,6 +94,7 @@ test/test_nostr_interop_probe
 test/test_ipfs
 test/test_v2_kubo
 main/ipfs
+main/ipfswatch
 test/test1.txt
 test/test2.txt
 test/scripts/hello.bin

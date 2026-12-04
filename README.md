@@ -47,11 +47,23 @@ be put on PATH; `BIN_NAME=ipfs` if you want the plain name.
 
 - **Terminal dashboard**: `c-ipfs tui` — responsive multi-tab UI (bandwidth
   sparklines, peers master/detail, pubsub, node lifecycle keys), works
-  against a live daemon or offline repo stats.
+  against a live daemon or offline repo stats. (`ipfs watch` is an alias.)
 
-- **Folder sync**: `c-ipfs sync <dir>` (alias `watch`) keeps a directory's
+- **ipfswatch**: `c-ipfswatch <path>...` — kubo-semantics filesystem
+  watcher: adds changed files through the daemon's HTTP API and prints
+  kubo-shaped `{"Name","Hash","Size"}` lines. `--api`, `--interval`,
+  `--once`. Installed as `$(BIN_NAME)watch` (ipfswatch with
+  `BIN_NAME=ipfs`).
+
+- **Folder sync**: `c-ipfs sync <dir>` keeps a directory's
   IPNS name pointing at its freshest tree — add on change, pin, republish.
   Multiple watches per repo supported (one per directory).
+
+- **Mesh tooling**: `scripts/log-gossip.sh` pipes log lines to a gossipsub
+  topic and reads them back (works against c-ipfs and kubo — observe
+  remote machines over the mesh); `scripts/latency-bench.sh` measures
+  connect / swarm-ping / pubsub round-trip / add-cat latency against any
+  peer (LAN or DigitalOcean).
 
 - **Blossom server** (BUD-01/04/05/06) on the gateway port: nostr-authed
   blob upload/serve where small blobs' CIDv1 IS their sha256 — Blossom
@@ -70,7 +82,9 @@ make nat-test ROLE=relay   # two-machine NAT/relay/DCUtR test (see scripts/nat-t
 ```
 
 `make test-all` runs the C battery (157 tests) plus the sync/tui/nostr/
-blossom/webui gates, kubo-interop suites (noise, swarm, relay, IPNS-pubsub,
+blossom/webui/ipfswatch gates, the pubsub surface + mesh gates
+(pubsub-http and pubsub-mesh, both with kubo as the differential control),
+kubo-interop suites (noise, swarm, relay, IPNS-pubsub,
 webui contract as the kubo control, NAT triangle), and helia (JS libp2p)
 interop — each suite skips cleanly when its dependency (kubo, node,
 helia deps, lsquic build) is absent. CI runs the same gates on every push,
