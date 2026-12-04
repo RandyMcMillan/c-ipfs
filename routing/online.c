@@ -56,9 +56,14 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	 * QUIC first, and bailing on the head entry alone loses most of the
 	 * public DHT (the cached-session path is TCP-only today). Fall back to
 	 * a /ws or /wss address (pinning providers) via a fresh ws session. */
-	const char* peer_ma = NULL;
+	/* Collect ALL dialable addrs (up to 4): the peerstore prepends learned
+	 * addrs, and a bogus one (e.g. an ephemeral connection addr stored by
+	 * mistake) at the head must not starve the real listen addr behind it —
+	 * the fresh-dial retries walk the list. */
+	const char* addrs[4];
+	int n_addrs = 0;
 	const char* ws_ma = NULL;
-	for (struct Libp2pLinkedList* cur = peer->addr_head; cur != NULL; cur = cur->next) {
+	for (struct Libp2pLinkedList* cur = peer->addr_head; cur != NULL && n_addrs < 4; cur = cur->next) {
 		struct MultiAddress* ma = (struct MultiAddress*)cur->item;
 		if (ma == NULL || ma->string == NULL)
 			continue;
@@ -69,8 +74,7 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 				if (ws_ma == NULL)
 					ws_ma = ma->string;
 			} else if (strstr(ma->string, "/quic") == NULL) {
-				peer_ma = ma->string;
-				break;
+				addrs[n_addrs++] = ma->string;
 			}
 		} else if (strncmp(ma->string, "/dns4/", 6) == 0 || strncmp(ma->string, "/dns6/", 6) == 0 ||
 		           strncmp(ma->string, "/dns/", 5) == 0) {
@@ -78,8 +82,9 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 				ws_ma = ma->string;
 		}
 	}
-	if (peer_ma == NULL)
-		peer_ma = ws_ma;
+	if (n_addrs == 0 && ws_ma != NULL)
+		addrs[n_addrs++] = ws_ma;
+	const char* peer_ma = n_addrs > 0 ? addrs[0] : NULL;
 	if (peer_ma == NULL) {
 		/* No stored addr — but a live v2 session may exist (session-cache
 		 * lookups are by peer id and never touch the multiaddr; the
@@ -104,16 +109,35 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 		pid[b58_len] = 0;
 	}
 
+	/* Two attempts: the cached session may be dead (kubo idles connections
+	 * out / GO_AWAYs; the cache only finds out when a read fails mid-
+	 * exchange — the intermittent kad reply-leg). Attempt 0 uses the cache,
+	 * attempt 1 drops it and dials fresh — the same pattern bitswap's
+	 * network.c uses. */
+	for (int attempt = 0; attempt <= n_addrs + 1; attempt++) {
 	struct YamuxSession* session = NULL;
-	/* ipfs_v2_dial_cached handles TCP and /ws//wss addresses and caches the
-	 * session either way, so repeat queries to the same peer skip the
-	 * handshake. */
-	if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
-	                        routing->local_node, &session) != 0)
-		session = NULL;
-	if (session == NULL) {
-		DBG_SCOPE("online", "dht_v2: dial_cached failed for %s (%s)\n", pid, peer_ma);
-		return NULL;
+	if (attempt == 0) {
+		if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
+		                        routing->local_node, &session) != 0)
+			session = NULL;
+		if (session == NULL) {
+			DBG_SCOPE("online", "dht_v2: dial_cached failed for %s (%s)\n", pid, peer_ma);
+			return NULL;
+		}
+	} else {
+		/* walk the remaining addrs with fresh dials — the head addr may be
+		 * bogus (ephemeral port learned into the peerstore) */
+		if (attempt > n_addrs) /* attempts: 0=cached, 1..n_addrs=fresh per addr */
+			return NULL;
+		const char* try_ma = attempt <= n_addrs ? addrs[attempt - 1] : NULL;
+		if (try_ma == NULL)
+			return NULL;
+		DBG_SCOPE("online", "dht_v2: fresh dial %s at %s (attempt %d)\n", pid, try_ma, attempt);
+		if (ipfs_v2_dial_fresh(try_ma, pid, &routing->local_node->identity->private_key,
+		                       routing->local_node, &session) != 0)
+			session = NULL;
+		if (session == NULL)
+			continue;
 	}
 	struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
 	if (s == NULL) {
@@ -171,9 +195,11 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 		}
 	}
 	s->close(s);
-	if (ret == NULL)
-		DBG_SCOPE("online", "dht_v2: kad exchange with %s yielded no reply\n", pid);
-	return ret;
+	if (ret != NULL)
+		return ret;
+	DBG_SCOPE("online", "dht_v2: kad exchange with %s yielded no reply (attempt %d)\n", pid, attempt);
+	} /* attempts */
+	return NULL;
 }
 
 /**
