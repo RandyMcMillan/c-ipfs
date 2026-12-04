@@ -13,6 +13,7 @@
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/http_request.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
+#include "ipfs/pin/pin.h"
 #include "ipfs/repo/init.h"
 #include "ipfs/unixfs/unixfs.h"
 
@@ -899,6 +900,11 @@ int ipfs_import_files(struct CliArguments* args) {
 				size_t bytes_written = 0;
 				if (!ipfs_import_file(NULL, current->file_name, &directory_entry, local_node, &bytes_written, recursive))
 					goto exit;
+				/* kubo parity: add pins by default (offline path; the
+				 * daemon path pins in the HTTP add handler). A pin failure
+				 * is logged, not fatal. */
+				if (!ipfs_pin_add(local_node->repo, directory_entry->hash, directory_entry->hash_size, Recursive))
+					fprintf(stderr, "warning: pin failed for the imported root\n");
 				ipfs_import_print_node_results(directory_entry, filename);
 				// cleanup
 				if (path != NULL) {

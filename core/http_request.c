@@ -1886,6 +1886,13 @@ static int ipfs_core_http_process_add(struct IpfsNode* local_node, struct HttpRe
 	unlink(tmpfile);
 	if (!retVal || !node) return 0;
 
+	/* kubo parity: add pins by default — without this, added content
+	 * (ipfswatch's whole purpose) does not survive a repo gc. Recursive
+	 * from the returned root covers the whole imported tree. A pin
+	 * failure is logged, not fatal (the add itself succeeded). */
+	if (!ipfs_pin_add(local_node->repo, node->hash, node->hash_size, Recursive))
+		libp2p_logger_error("http_request", "add: pin failed for the imported root\n");
+
 	char hash_str[256] = {0};
 	if (!ipfs_cid_hash_to_base58(node->hash, node->hash_size, (unsigned char*)hash_str, 256)) {
 		ipfs_hashtable_node_free(node);
