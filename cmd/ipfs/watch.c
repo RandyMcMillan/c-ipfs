@@ -88,15 +88,97 @@ static void watch_scan_dir(struct watch_state* st, const char* dir) {
     closedir(d);
 }
 
-/* POST the file to /api/v0/add as a single multipart part (kubo's shape),
- * streaming the daemon's {"Name","Hash","Size"} JSON to stdout */
-static size_t watch_print_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
-    (void)userdata;
+/* accumulate the daemon's response JSON (and echo it to stdout) */
+struct watch_resp { char buf[1024]; size_t len; };
+static size_t watch_collect_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    struct watch_resp* r = (struct watch_resp*)userdata;
+    size_t n = size * nmemb;
     fwrite(ptr, size, nmemb, stdout);
-    return size * nmemb;
+    if (r != NULL && r->len + n < sizeof(r->buf) - 1) {
+        memcpy(r->buf + r->len, ptr, n);
+        r->len += n;
+        r->buf[r->len] = '\0';
+    }
+    return n;
 }
 
-static int watch_add_file_printing(const char* api, const char* path) {
+/* base64url (unpadded) — for the pubsub topic URL arg (kubo's contract) */
+static void watch_b64u(const char* in, char* out, size_t cap) {
+    static const char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    size_t o = 0, tl = strlen(in);
+    for (size_t i = 0; i < tl && o + 5 < cap; i += 3) {
+        unsigned n = (unsigned char)in[i] << 16;
+        size_t rem = tl - i;
+        if (rem > 1) n |= (unsigned char)in[i + 1] << 8;
+        if (rem > 2) n |= (unsigned char)in[i + 2];
+        out[o++] = TBL[(n >> 18) & 63];
+        out[o++] = TBL[(n >> 12) & 63];
+        if (rem > 1) out[o++] = TBL[(n >> 6) & 63];
+        if (rem > 2) out[o++] = TBL[n & 63];
+    }
+    out[o] = '\0';
+}
+
+/* #51: announce an add on the association topic as {"name","cid"} JSON */
+static void watch_publish_add(const char* api, const char* topic, const char* cid_json) {
+    /* pull the Hash out of the add response */
+    const char* h = strstr(cid_json, "\"Hash\":\"");
+    if (h == NULL)
+        return;
+    h += 8;
+    char cid[128];
+    size_t i = 0;
+    while (h[i] && h[i] != '"' && i < sizeof(cid) - 1) { cid[i] = h[i]; i++; }
+    cid[i] = '\0';
+    if (cid[0] == '\0')
+        return;
+    char payload[512];
+    snprintf(payload, sizeof(payload), "{\"cid\":\"%s\"}", cid);
+    char enc[600];
+    enc[0] = 'u';
+    watch_b64u(topic, enc + 1, sizeof(enc) - 1);
+    char url[768];
+    snprintf(url, sizeof(url), "http://%s/api/v0/pubsub/pub?arg=%s", api, enc);
+    CURL* curl = curl_easy_init();
+    if (curl == NULL)
+        return;
+    curl_mime* mime = curl_mime_init(curl);
+    curl_mimepart* part = curl_mime_addpart(mime);
+    curl_mime_name(part, "file");
+    curl_mime_data(part, payload, strlen(payload));
+    struct curl_slist* hdrs = curl_slist_append(NULL, "Expect:");
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    curl_easy_perform(curl);
+    curl_slist_free_all(hdrs);
+    curl_mime_free(mime);
+    curl_easy_cleanup(curl);
+}
+
+/* join the topic association via the daemon's rendezvous loop (#51) */
+static void watch_join_topic(const char* api, const char* topic) {
+    CURL* curl = curl_easy_init();
+    if (curl == NULL)
+        return;
+    char* earg = curl_easy_escape(curl, topic, (int)strlen(topic));
+    char url[512];
+    snprintf(url, sizeof(url), "http://%s/api/v0/swarm/join?arg=%s", api, earg ? earg : topic);
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    struct watch_resp r; memset(&r, 0, sizeof(r));
+    /* swallow the response body (stdout stays add-lines only) */
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, NULL);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, NULL);
+    curl_easy_perform(curl);
+    if (earg) curl_free(earg);
+    curl_easy_cleanup(curl);
+    fprintf(stderr, "ipfswatch: joined topic association '%s'\n", topic);
+}
+
+static int watch_add_file_printing(const char* api, const char* path, const char* topic) {
     FILE* f = fopen(path, "rb");
     if (f == NULL)
         return 0;
@@ -132,10 +214,12 @@ static int watch_add_file_printing(const char* api, const char* path) {
     curl_mime_data(part, buf, got);
 
     struct curl_slist* hdrs = curl_slist_append(NULL, "Expect:");
+    struct watch_resp resp; memset(&resp, 0, sizeof(resp));
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, watch_print_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, watch_collect_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
     CURLcode rc = curl_easy_perform(curl);
     long code = 0;
@@ -147,6 +231,8 @@ static int watch_add_file_printing(const char* api, const char* path) {
     if (rc == CURLE_OK && code == 200) {
         printf("\n");
         fflush(stdout);
+        if (topic != NULL)
+            watch_publish_add(api, topic, resp.buf);
         return 1;
     }
     fprintf(stderr, "ipfswatch: add failed for %s (curl rc=%d http=%ld)\n", path, (int)rc, code);
@@ -155,6 +241,7 @@ static int watch_add_file_printing(const char* api, const char* path) {
 
 int ipfs_ipfswatch(int argc, char** argv) {
     const char* api = "127.0.0.1:5011";
+    const char* topic = NULL;
     int interval_ms = 1000;
     int once = 0;
     const char* roots[WATCH_MAX_FILES];
@@ -163,6 +250,8 @@ int ipfs_ipfswatch(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--api") == 0 && i + 1 < argc) {
             api = argv[++i];
+        } else if (strcmp(argv[i], "--topic") == 0 && i + 1 < argc) {
+            topic = argv[++i];
         } else if (strcmp(argv[i], "--interval") == 0 && i + 1 < argc) {
             interval_ms = atoi(argv[++i]);
             if (interval_ms < 50)
@@ -188,6 +277,11 @@ int ipfs_ipfswatch(int argc, char** argv) {
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
+    /* #51: join the topic association (DHT rendezvous) so related
+     * watchers find each other; each add is announced on the topic */
+    if (topic != NULL)
+        watch_join_topic(api, topic);
+
     /* the scan states are ~4MB each — heap, not stack */
     struct watch_state* prev = (struct watch_state*)calloc(1, sizeof(*prev));
     struct watch_state* cur = (struct watch_state*)calloc(1, sizeof(*cur));
@@ -203,7 +297,7 @@ int ipfs_ipfswatch(int argc, char** argv) {
             watch_scan_path(prev, roots[r]);
         int ok = 1;
         for (size_t i = 0; i < prev->count; i++)
-            ok &= watch_add_file_printing(api, prev->entries[i].path);
+            ok &= watch_add_file_printing(api, prev->entries[i].path, topic);
         free(prev);
         free(cur);
         return ok ? 1 : 0;
@@ -232,7 +326,7 @@ int ipfs_ipfswatch(int argc, char** argv) {
                 }
             }
             if (changed)
-                watch_add_file_printing(api, cur->entries[i].path);
+                watch_add_file_printing(api, cur->entries[i].path, topic);
         }
         struct watch_state* tmp = prev;
         prev = cur;

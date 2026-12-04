@@ -93,6 +93,7 @@ run_suite kubo-ipns-ps   kubo  ./test/scripts/test_kubo_ipns_pubsub.sh ./main/ip
 run_suite pubsub-http    none  ./test/scripts/test_pubsub_http.sh ./main/ipfs
 run_suite pubsub-http-kubo kubo ./test/scripts/test_pubsub_http.sh ./main/ipfs "$KUBO"
 run_suite pubsub-mesh    kubo  ./test/scripts/test_pubsub_mesh.sh ./main/ipfs "$KUBO"
+run_suite topic-assoc    none  ./test/scripts/test_topic_assoc.sh
 run_suite webui-api-kubo kubo  env REPO=/tmp/webui-api-gate-kubo ./test/scripts/test_webui_api.sh "$KUBO" 5099
 run_suite nat-triangle   kubonode ./test/scripts/test_nat_triangle.sh "$KUBO"
 

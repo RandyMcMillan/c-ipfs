@@ -34,6 +34,7 @@
 #include "ipfs/core/v2_listen.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/pubsub/pubsub.h"
+#include "ipfs/core/topic_assoc.h"
 
 extern void libp2p_v2_logger_info(const char* subsystem, const char* format, ...);
 
@@ -848,6 +849,24 @@ int ipfs_core_http_process_swarm(struct IpfsNode* local_node, struct HttpRequest
 		retVal = ipfs_core_http_process_swarm_connect(local_node, request, response);
 	} else if (strcmp(request->sub_command, "peers") == 0) {
 		retVal = ipfs_core_http_process_swarm_peers(local_node, response);
+	} else if (strcmp(request->sub_command, "join") == 0) {
+		/* #51: topic association — rendezvous on the topic via the DHT */
+		if (request->arguments != NULL && request->arguments->total >= 1) {
+			const char* topic = (char*)libp2p_utils_vector_get(request->arguments, 0);
+			if (topic != NULL && ipfs_topic_assoc_join(local_node, topic)) {
+				*response = ipfs_core_http_response_new();
+				if (*response != NULL) {
+					(*response)->content_type = "application/json";
+					size_t n = strlen(topic) + 64;
+					(*response)->bytes = (uint8_t*)malloc(n);
+					if ((*response)->bytes != NULL) {
+						snprintf((char*)(*response)->bytes, n, "{ \"Strings\": [ \"joined %s\"] }", topic);
+						(*response)->bytes_size = strlen((char*)(*response)->bytes);
+					}
+					retVal = 1;
+				}
+			}
+		}
 	}
 	return retVal;
 }

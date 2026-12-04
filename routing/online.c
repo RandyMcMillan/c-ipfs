@@ -238,7 +238,10 @@ struct KademliaMessage* ipfs_routing_online_send_receive_message(struct IpfsRout
 
 /* Query a peer, preferring the v2 dial-on-demand path (works for strangers)
  * and falling back to the legacy pre-connected session path. */
-static struct KademliaMessage* dht_query_peer(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message) {
+/* exported for the #51 topic-assoc sequential provider query (the parallel
+ * find_remote_providers machinery has a latent lifetime bug — see
+ * topic_assoc.c) */
+struct KademliaMessage* dht_query_peer(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message) {
 	struct KademliaMessage* ret = dht_v2_send_receive(routing, peer, message);
 	if (ret == NULL && peer->sessionContext != NULL)
 		ret = ipfs_routing_online_send_receive_message(routing, peer, message);
@@ -291,6 +294,12 @@ int ipfs_routing_online_announce_nearest(struct IpfsRouting* routing, struct Kad
 
 static const unsigned char* dht_alpha_target = NULL;
 static size_t dht_alpha_target_size = 0;
+/* the alpha-target globals above are shared lookup state: serialize the
+ * lookups that set them (kad maintenance threads, HTTP findprovs and the
+ * #51 topic-assoc passes can otherwise race a freed message key into the
+ * comparator — the moving daemon crash the assoc gate exposed). Intra-
+ * lookup alpha parallelism is unaffected. */
+static pthread_mutex_t dht_lookup_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* kad wire keys are FULL multihashes; callers pass cid->hash, which is the
  * bare 32-byte sha256 digest for CIDv0 but the full multihash for CIDv1.
@@ -384,7 +393,15 @@ static int peer_id_in_vector(struct Libp2pVector* vec, const unsigned char* peer
  * @param peers an array of Peer structs that can provide the hash
  * @returns true(1) on success, otherwise false(0)
  */
+static int find_remote_providers_inner(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers);
 int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers) {
+	pthread_mutex_lock(&dht_lookup_lock);
+	int r = find_remote_providers_inner(routing, key, key_size, peers);
+	pthread_mutex_unlock(&dht_lookup_lock);
+	return r;
+}
+
+static int find_remote_providers_inner(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers) {
 	unsigned char norm_key[64];
 	size_t norm_len = dht_normalize_key(key, key_size, norm_key, sizeof(norm_key));
 	if (norm_len == 0)
@@ -675,7 +692,15 @@ int ipfs_routing_online_ask_peer_for_peer(struct IpfsRouting* routing, struct Li
  * @param peer the result of the search
  * @returns true(1) on success, otherwise false(0)
  */
+static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result);
 int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result) {
+	pthread_mutex_lock(&dht_lookup_lock);
+	int r = find_peer_inner(routing, peer_id, peer_id_size, result);
+	pthread_mutex_unlock(&dht_lookup_lock);
+	return r;
+}
+
+static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result) {
 	/* The wire key and distance math need the RAW multihash; callers pass
 	 * the base58 peer id string (peerstore convention). */
 	unsigned char raw_id[64];
