@@ -63,3 +63,6 @@ int ipfs_namesys_pb_ipns_entry_encode(struct ipns_entry* entry, unsigned char* b
  * @returns true(1) on success, false(0) otherwise
  */
 int ipfs_namesys_pb_ipns_entry_decode(const unsigned char* buffer, size_t buffer_size, struct ipns_entry** entry);
+
+/* kubo's canonical IPNS routing key: "/ipns/b" + base32lower-nopad(mh) */
+int ipfs_namesys_routing_key(const char* name, char* out, size_t cap);

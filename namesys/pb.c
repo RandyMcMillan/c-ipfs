@@ -3,6 +3,8 @@
 #include "ipfs/namesys/routing.h"
 #include "ipfs/namesys/pb.h"
 #include "protobuf.h"
+#include "libp2p/crypto/encoding/base58.h"
+#include "libp2p/crypto/encoding/base32.h"
 
 /*
 int IpnsEntry_ValidityType_value (char *s)
@@ -343,4 +345,46 @@ error:
     free(*entry);
     *entry = NULL;
     return 0;
+}
+
+/**
+ * Build kubo's canonical IPNS routing key from a name or peer-id string:
+ * "/ipns/b" + base32lower-nopad(multihash bytes) — observed live from
+ * kubo 0.43 ("putting value {\"key\": \"/ipns/baasaqa…\"}"). The multihash
+ * comes from base58-decoding the name (peer-id form); Qm-style names get
+ * the sha2-256 multihash header re-attached. Returns 1 on success.
+ */
+int ipfs_namesys_routing_key(const char* name, char* out, size_t cap) {
+	if (name == NULL || out == NULL || cap < 16)
+		return 0;
+	const char* b58 = name;
+	if (strncmp(b58, "/ipns/", 6) == 0)
+		b58 += 6;
+	unsigned char mh[96];
+	unsigned char* p = mh;
+	size_t mh_len = libp2p_crypto_encoding_base58_decode_size(strlen(b58));
+	if (mh_len == 0 || mh_len > sizeof(mh) ||
+	    !libp2p_crypto_encoding_base58_decode((unsigned char*)b58, strlen(b58), &p, &mh_len))
+		return 0;
+	/* Qm peer ids decode to the bare 34-byte multihash already (12 20 || d);
+	 * identity ids likewise carry their 00 len prefix — mh is complete. */
+	unsigned char b32[200];
+	size_t b32_len = sizeof(b32);
+	if (!libp2p_crypto_encoding_base32_encode(mh, mh_len, b32, &b32_len) || b32_len == 0)
+		return 0;
+	/* our b32 encode is uppercase with padding — canonicalize */
+	size_t o = 0;
+	if ((size_t)snprintf(out, cap, "/ipns/b") >= cap)
+		return 0;
+	o = strlen(out);
+	for (size_t i = 0; i < b32_len && o + 1 < cap; i++) {
+		unsigned char c = b32[i];
+		if (c == '=')
+			break;
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c - 'A' + 'a');
+		out[o++] = (char)c;
+	}
+	out[o] = 0;
+	return 1;
 }

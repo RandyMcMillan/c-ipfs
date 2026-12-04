@@ -245,12 +245,16 @@ int ipfs_namesys_resolver_resolve_once(struct IpfsNode* local_node, const char* 
 			return 0;
 	}
 
-	/* kubo's DHT/filestore key for IPNS records is the STRING "/ipns/<b58>" */
+	/* kubo's canonical IPNS routing key: "/ipns/b"+base32lower(mh) (observed
+	 * live from kubo 0.43); the b58-string form is kept as a legacy local
+	 * fallback only */
 	char routing_key[192];
-	if (strncmp(path, "/ipns/", 6) == 0)
-		snprintf(routing_key, sizeof(routing_key), "%s", path);
-	else
-		snprintf(routing_key, sizeof(routing_key), "/ipns/%s", path);
+	if (!ipfs_namesys_routing_key(path, routing_key, sizeof(routing_key))) {
+		if (strncmp(path, "/ipns/", 6) == 0)
+			snprintf(routing_key, sizeof(routing_key), "%s", path);
+		else
+			snprintf(routing_key, sizeof(routing_key), "/ipns/%s", path);
+	}
 
 	// look locally: the kubo-compatible string key first, then the legacy
 	// digest key our older publishers used

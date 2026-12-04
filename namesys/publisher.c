@@ -478,7 +478,8 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 	 * record author is the peer-id MULTIHASH bytes (b58-decoded id) — the
 	 * bare digest we used before is invisible to kubo's lookups (#48.1) */
 	char routing_key[192];
-	snprintf(routing_key, sizeof(routing_key), "/ipns/%s", local_node->identity->peer->id);
+	if (!ipfs_namesys_routing_key(local_node->identity->peer->id, routing_key, sizeof(routing_key)))
+		snprintf(routing_key, sizeof(routing_key), "/ipns/%s", local_node->identity->peer->id);
 	unsigned char peer_mh[96];
 	unsigned char* peer_mh_p = peer_mh;
 	size_t peer_mh_len = libp2p_crypto_encoding_base58_decode_size(local_node->identity->peer->id_size);
