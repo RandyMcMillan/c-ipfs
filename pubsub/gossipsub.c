@@ -567,6 +567,39 @@ int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len,
     return 0;
 }
 
+/* extract the seqno (field 3, exactly 8 bytes) from a Message's bytes —
+ * the seen-cache key half (#49 phase 3 slice 2) */
+int gossipsub_parse_message_seqno(const uint8_t *m, size_t mlen, uint8_t seqno_out[8]) {
+    size_t off = 0;
+    while (off < mlen) {
+        uint64_t key;
+        size_t n = decode_varint(m + off, mlen - off, &key);
+        if (!n) break;
+        off += n;
+        uint32_t field = (uint32_t)(key >> 3);
+        uint8_t wt = (uint8_t)(key & 0x07);
+        if (wt != WIRE_TYPE_LENGTH_DELIMITED) {
+            uint64_t dummy;
+            size_t dn = decode_varint(m + off, mlen - off, &dummy);
+            if (!dn) break;
+            off += dn;
+            continue;
+        }
+        uint64_t flen;
+        n = decode_varint(m + off, mlen - off, &flen);
+        if (!n || off + n + flen > mlen) break;
+        off += n;
+        if (field == 3) {
+            if (flen != 8)
+                return 0;
+            memcpy(seqno_out, m + off, 8);
+            return 1;
+        }
+        off += flen;
+    }
+    return 0;
+}
+
 /* ---- IHAVE/IWANT (gossip pull, #17b-lite) ------------------------------
  * RPC.control = field 3; ControlMessage{ graft=3, prune=4, ihave=5, iwant=6 }
  * ControlIHave{ topicID=1, messageIDs=2 repeated }

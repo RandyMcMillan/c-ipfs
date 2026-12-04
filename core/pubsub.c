@@ -181,6 +181,83 @@ static void pubsub_local_deliver(const uint8_t *topic, size_t topic_len,
 
 static void pubsub_announce_kick(struct IpfsNode *node);
 
+/* ---- #49 phase 3 slice 2a: (from, seqno) seen-cache ----------------------
+ * go-pubsub dedups messages by (from, seqno) before forwarding/delivery;
+ * without it a mesh echo or replay is delivered (and re-forwarded) every
+ * time — for consumers like the pool's BFT clock a replayed message is a
+ * double-counted sample. Key = SHA256(from || seqno); fixed table, 2-minute
+ * TTL (go-pubsub's TimeCacheDuration), probe-8 with expire/oldest eviction. */
+#define PUBSUB_SEEN_SLOTS 4096
+#define PUBSUB_SEEN_PROBE 8
+#define PUBSUB_SEEN_TTL_SECS 120
+
+struct pubsub_seen_slot {
+    uint8_t digest[32];
+    time_t expires; /* 0 = empty */
+};
+static struct pubsub_seen_slot pubsub_seen[PUBSUB_SEEN_SLOTS];
+static pthread_mutex_t pubsub_seen_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int gossipsub_parse_message_seqno(const uint8_t *m, size_t mlen, uint8_t seqno_out[8]);
+extern int libp2p_crypto_hashing_sha256(const unsigned char *data, size_t len, unsigned char *hash);
+
+/* returns 1 when the message was already seen (duplicate), 0 when fresh
+ * (and records it). Messages without a parseable seqno are never deduped. */
+static int pubsub_seen_check_add(const uint8_t *from, size_t from_len,
+                                 const uint8_t *mbytes, size_t mlen) {
+    uint8_t seqno[8];
+    if (from == NULL || from_len == 0 ||
+        !gossipsub_parse_message_seqno(mbytes, mlen, seqno))
+        return 0;
+    uint8_t key_material[128 + 8];
+    if (from_len > 128)
+        return 0;
+    memcpy(key_material, from, from_len);
+    memcpy(key_material + from_len, seqno, 8);
+    uint8_t digest[32];
+    libp2p_crypto_hashing_sha256(key_material, from_len + 8, digest);
+    size_t base = ((size_t)digest[0] << 24 | (size_t)digest[1] << 16 |
+                   (size_t)digest[2] << 8 | (size_t)digest[3]) % PUBSUB_SEEN_SLOTS;
+    time_t now = time(NULL);
+    int dup = 0;
+    pthread_mutex_lock(&pubsub_seen_lock);
+    size_t insert_at = PUBSUB_SEEN_SLOTS; /* sentinel: none found yet */
+    time_t oldest_expiry = 0;
+    size_t oldest_at = base;
+    for (size_t i = 0; i < PUBSUB_SEEN_PROBE; i++) {
+        size_t idx = (base + i) % PUBSUB_SEEN_SLOTS;
+        struct pubsub_seen_slot *s = &pubsub_seen[idx];
+        if (s->expires != 0 && memcmp(s->digest, digest, 32) == 0) {
+            if (s->expires > now) {
+                dup = 1;
+                s->expires = now + PUBSUB_SEEN_TTL_SECS; /* refresh */
+            } else {
+                s->expires = now + PUBSUB_SEEN_TTL_SECS; /* re-add in place */
+            }
+            insert_at = PUBSUB_SEEN_SLOTS; /* handled */
+            break;
+        }
+        if (s->expires <= now && insert_at == PUBSUB_SEEN_SLOTS)
+            insert_at = idx; /* empty or expired: reusable */
+        if (s->expires != 0 && (oldest_expiry == 0 || s->expires < oldest_expiry)) {
+            oldest_expiry = s->expires;
+            oldest_at = idx;
+        }
+    }
+    if (!dup && insert_at != PUBSUB_SEEN_SLOTS) {
+        /* not a dup: insert into the reusable slot, else evict the
+         * soonest-expiring probed slot */
+        if (insert_at == PUBSUB_SEEN_SLOTS || pubsub_seen[insert_at].expires > now)
+            insert_at = (oldest_expiry != 0) ? oldest_at : insert_at;
+        if (insert_at != PUBSUB_SEEN_SLOTS) {
+            memcpy(pubsub_seen[insert_at].digest, digest, 32);
+            pubsub_seen[insert_at].expires = now + PUBSUB_SEEN_TTL_SECS;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_seen_lock);
+    return dup;
+}
+
 uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic) {
     if (topic == NULL || topic[0] == 0 || strlen(topic) >= 128)
         return 0;
@@ -669,6 +746,10 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 } else {
                     libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
                                           (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
+                    if (pubsub_seen_check_add(from, fl, mbytes, mlen)) {
+                        libp2p_v2_logger_info("pubsub", "duplicate (from,seqno) on %.*s via %s — not forwarded/delivered\n",
+                                              (int)tl, topic, peer);
+                    } else {
                     pubsub_hub_forward_peers((struct IpfsNode *)protocol_context, peer,
                                              cur->data, cur->data_size, topic, tl);
                     pubsub_local_deliver(topic, tl, data, dl, peer);
@@ -691,6 +772,7 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                                 free(ev);
                             }
                         }
+                    }
                     }
                 }
             }
@@ -786,6 +868,14 @@ int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint
     size_t rpc_len = 0;
     if (!ipfs_pubsub_build_signed_rpc(node, topic, data, data_len, &rpc, &rpc_len))
         return -1;
+    /* mark our own publish seen so a mesh echo of it is deduped */
+    {
+        const uint8_t *t = NULL, *d = NULL, *f = NULL, *mb = NULL;
+        size_t tl = 0, dl = 0, fx = 0, ml = 0;
+        if (gossipsub_parse_rpc(rpc, rpc_len, &t, &tl, &d, &dl, &f, &fx) == 1 &&
+            gossipsub_parse_rpc_first_message(rpc, rpc_len, &mb, &ml))
+            pubsub_seen_check_add(f, fx, mb, ml);
+    }
     pubsub_hub_forward_peers(node, NULL, rpc, rpc_len, (const uint8_t *)topic, strlen(topic));
     /* local subscribers hear local publishes too (kubo semantics); from =
      * our own peer id */

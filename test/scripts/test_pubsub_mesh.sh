@@ -25,7 +25,7 @@ T=ubWVzaC10ZXN0   # multibase-u of "mesh-test"
 DPIDS=""
 cleanup() {
     for p in $DPIDS; do kill "$p" 2>/dev/null || true; done
-    rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-kubo
+    rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-c /tmp/mesh-gate-kubo
     pkill -f 'pubsub/sub?arg' 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -112,6 +112,33 @@ if [ -n "$KUBO" ]; then
         echo "FAIL: c-ipfs->kubo -> $(cat /tmp/mesh_gate_sub3.jsonl)"
         fail=1
     fi
+fi
+
+# --- test 4: triangle echo dedup ((from,seqno) seen-cache, slice 2a) --------
+# A and C both subscribe; B publishes. Paths B->A and B->C->A both reach A
+# (and symmetrically for C) — the seen-cache must deliver exactly ONCE.
+API_C=5333
+SW_C=6333
+start_cipfs /tmp/mesh-gate-c $API_C $SW_C
+CID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_C/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+curl -s -m 8 -X POST "http://127.0.0.1:$API_A/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
+curl -s -m 8 -X POST "http://127.0.0.1:$API_B/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
+sleep 2
+curl -s -N -m 15 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=tri-dedup" > /tmp/mesh_gate_tri_a.jsonl 2>&1 &
+TRIA=$!
+curl -s -N -m 15 -X POST "http://127.0.0.1:$API_C/api/v0/pubsub/sub?arg=tri-dedup" > /tmp/mesh_gate_tri_c.jsonl 2>&1 &
+TRIC=$!
+sleep 3
+printf '%s' 'echo-check' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=tri-dedup" > /dev/null
+sleep 4
+kill $TRIA $TRIC 2>/dev/null || true
+NA=$(grep -c '"data"' /tmp/mesh_gate_tri_a.jsonl 2>/dev/null || echo 0)
+NC=$(grep -c '"data"' /tmp/mesh_gate_tri_c.jsonl 2>/dev/null || echo 0)
+if [ "$NA" = 1 ] && [ "$NC" = 1 ]; then
+    echo "PASS: triangle echo deduped (exactly one delivery at A and C)"
+else
+    echo "FAIL: triangle dedup -> A=$NA C=$NC (want 1/1)"
+    fail=1
 fi
 
 [ $fail -eq 0 ] && echo "ALL PUBSUB MESH TESTS PASS" || { echo "PUBSUB MESH TESTS FAILED"; exit 1; }
