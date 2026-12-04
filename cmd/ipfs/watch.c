@@ -1,0 +1,241 @@
+/* ipfswatch: kubo-semantics filesystem watcher (see watch.h).
+ * Poll-based (mtime+size snapshots) — portable, no new dependencies. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <curl/curl.h>
+
+#include "ipfs/cmd/ipfs/watch.h"
+
+#define WATCH_MAX_FILES 4096
+#define WATCH_MAX_PATH 1024
+
+struct watch_entry {
+    char path[WATCH_MAX_PATH];
+    time_t mtime;
+    off_t size;
+    int seen; /* scratch flag for the current scan */
+};
+
+struct watch_state {
+    struct watch_entry entries[WATCH_MAX_FILES];
+    size_t count;
+    const char** roots;
+    int root_count;
+};
+
+static void watch_usage(FILE* out) {
+    fprintf(out,
+        "USAGE\n"
+        "  ipfswatch [--api <host:port>] [--interval <ms>] [--once] <path>...\n"
+        "\n"
+        "  Watches paths and adds changed files to the node via the daemon's\n"
+        "  HTTP API, printing one {\"Name\",\"Hash\",\"Size\"} line per add.\n"
+        "\n"
+        "OPTIONS\n"
+        "  --api <host:port>   daemon API (default 127.0.0.1:5011)\n"
+        "  --interval <ms>     poll interval (default 1000)\n"
+        "  --once              add every file under the paths once, then exit\n");
+}
+
+static void watch_scan_dir(struct watch_state* st, const char* dir);
+
+static void watch_note(struct watch_state* st, const char* path, const struct stat* sb) {
+    for (size_t i = 0; i < st->count; i++) {
+        if (strcmp(st->entries[i].path, path) == 0) {
+            st->entries[i].seen = 1;
+            return;
+        }
+    }
+    if (st->count >= WATCH_MAX_FILES)
+        return;
+    snprintf(st->entries[st->count].path, WATCH_MAX_PATH, "%s", path);
+    st->entries[st->count].mtime = sb->st_mtime;
+    st->entries[st->count].size = sb->st_size;
+    st->entries[st->count].seen = 1;
+    st->count++;
+}
+
+static void watch_scan_path(struct watch_state* st, const char* path) {
+    struct stat sb;
+    if (lstat(path, &sb) != 0)
+        return;
+    if (S_ISDIR(sb.st_mode))
+        watch_scan_dir(st, path);
+    else if (S_ISREG(sb.st_mode))
+        watch_note(st, path, &sb);
+}
+
+static void watch_scan_dir(struct watch_state* st, const char* dir) {
+    DIR* d = opendir(dir);
+    if (d == NULL)
+        return;
+    struct dirent* de;
+    char child[WATCH_MAX_PATH];
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+            continue;
+        if (de->d_name[0] == '.')
+            continue; /* dotfiles (and .ipfsignore-style state) stay out */
+        int n = snprintf(child, sizeof(child), "%s/%s", dir, de->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(child))
+            continue;
+        watch_scan_path(st, child);
+    }
+    closedir(d);
+}
+
+/* POST the file to /api/v0/add as a single multipart part (kubo's shape),
+ * streaming the daemon's {"Name","Hash","Size"} JSON to stdout */
+static size_t watch_print_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    (void)userdata;
+    fwrite(ptr, size, nmemb, stdout);
+    return size * nmemb;
+}
+
+static int watch_add_file_printing(const char* api, const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (f == NULL)
+        return 0;
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (len < 0) {
+        fclose(f);
+        return 0;
+    }
+    char* buf = (char*)malloc((size_t)len + 1);
+    if (buf == NULL) {
+        fclose(f);
+        return 0;
+    }
+    size_t got = fread(buf, 1, (size_t)len, f);
+    fclose(f);
+
+    const char* base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+
+    CURL* curl = curl_easy_init();
+    if (curl == NULL) {
+        free(buf);
+        return 0;
+    }
+    char url[256];
+    snprintf(url, sizeof(url), "http://%s/api/v0/add", api);
+    curl_mime* mime = curl_mime_init(curl);
+    curl_mimepart* part = curl_mime_addpart(mime);
+    curl_mime_name(part, "file");
+    curl_mime_filename(part, base);
+    curl_mime_data(part, buf, got);
+
+    struct curl_slist* hdrs = curl_slist_append(NULL, "Expect:");
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, watch_print_cb);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    CURLcode rc = curl_easy_perform(curl);
+    long code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    curl_slist_free_all(hdrs);
+    curl_mime_free(mime);
+    curl_easy_cleanup(curl);
+    free(buf);
+    if (rc == CURLE_OK && code == 200) {
+        printf("\n");
+        fflush(stdout);
+        return 1;
+    }
+    fprintf(stderr, "ipfswatch: add failed for %s (curl rc=%d http=%ld)\n", path, (int)rc, code);
+    return 0;
+}
+
+int ipfs_ipfswatch(int argc, char** argv) {
+    const char* api = "127.0.0.1:5011";
+    int interval_ms = 1000;
+    int once = 0;
+    const char* roots[WATCH_MAX_FILES];
+    int root_count = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--api") == 0 && i + 1 < argc) {
+            api = argv[++i];
+        } else if (strcmp(argv[i], "--interval") == 0 && i + 1 < argc) {
+            interval_ms = atoi(argv[++i]);
+            if (interval_ms < 50)
+                interval_ms = 50;
+        } else if (strcmp(argv[i], "--once") == 0) {
+            once = 1;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            watch_usage(stdout);
+            return 1;
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "ipfswatch: unknown flag %s\n", argv[i]);
+            watch_usage(stderr);
+            return 0;
+        } else {
+            if (root_count < WATCH_MAX_FILES)
+                roots[root_count++] = argv[i];
+        }
+    }
+    if (root_count == 0) {
+        watch_usage(stderr);
+        return 0;
+    }
+
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+
+    /* the scan states are ~4MB each — heap, not stack */
+    struct watch_state* prev = (struct watch_state*)calloc(1, sizeof(*prev));
+    struct watch_state* cur = (struct watch_state*)calloc(1, sizeof(*cur));
+    if (prev == NULL || cur == NULL) {
+        fprintf(stderr, "ipfswatch: out of memory\n");
+        free(prev);
+        free(cur);
+        return 0;
+    }
+
+    if (once) {
+        for (int r = 0; r < root_count; r++)
+            watch_scan_path(prev, roots[r]);
+        int ok = 1;
+        for (size_t i = 0; i < prev->count; i++)
+            ok &= watch_add_file_printing(api, prev->entries[i].path);
+        free(prev);
+        free(cur);
+        return ok ? 1 : 0;
+    }
+
+    /* baseline snapshot (existing files are not re-added — kubo's
+     * ipfswatch adds on CHANGE) */
+    for (int r = 0; r < root_count; r++)
+        watch_scan_path(prev, roots[r]);
+    fprintf(stderr, "ipfswatch: watching %d path(s) via http://%s (interval %dms, %zu file(s))\n",
+            root_count, api, interval_ms, prev->count);
+
+    for (;;) {
+        usleep((useconds_t)interval_ms * 1000);
+        memset(cur, 0, sizeof(*cur));
+        for (int r = 0; r < root_count; r++)
+            watch_scan_path(cur, roots[r]);
+        /* new or changed files */
+        for (size_t i = 0; i < cur->count; i++) {
+            int changed = 1;
+            for (size_t j = 0; j < prev->count; j++) {
+                if (strcmp(cur->entries[i].path, prev->entries[j].path) == 0) {
+                    changed = (cur->entries[i].mtime != prev->entries[j].mtime ||
+                               cur->entries[i].size != prev->entries[j].size);
+                    break;
+                }
+            }
+            if (changed)
+                watch_add_file_printing(api, cur->entries[i].path);
+        }
+        struct watch_state* tmp = prev;
+        prev = cur;
+        cur = tmp;
+    }
+}

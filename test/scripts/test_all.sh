@@ -81,6 +81,7 @@ run_suite nostr-relay    none  ./test/scripts/test_nostr_relay.sh
 run_suite nostr-stream   none  ./test/scripts/test_nostr_stream.sh
 run_suite blossom        none  ./test/scripts/test_blossom.sh
 run_suite ipfsignore     none  ./test/scripts/test_ipfsignore.sh
+run_suite ipfswatch      none  ./test/scripts/test_ipfswatch.sh
 run_suite cid-parity     none  ./test/scripts/test_cid_parity.sh
 run_suite webui-api      none  ./test/scripts/test_webui_api.sh
 

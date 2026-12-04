@@ -84,6 +84,7 @@ install: all
 		echo "hint: sudo make install, or make install PREFIX=~/.local"; \
 		exit 1; }
 	install -m 755 main/ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
+	ln -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)watch
 ifeq ($(shell uname -s),Darwin)
 	install -m 644 c-libp2p/libp2p.dylib $(DESTDIR)$(LIB_DIR)/libp2p.dylib
 	-install_name_tool -add_rpath @loader_path/../lib/c-ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) 2>/dev/null

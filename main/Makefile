@@ -47,6 +47,7 @@ OBJS = main.o \
 	../cmd/ipfs/get.o \
 	../cmd/ipfs/dag.o \
 	../cmd/ipfs/tui.o ../cmd/ipfs/verbs.o ../cmd/ipfs/sync.o ../cmd/ipfs/commit.o \
+	../cmd/ipfs/watch.o \
 	../cmd/ipfs/nostr.o \
 	../cmd/*.o \
 	../commands/argument.o ../commands/command_option.o ../commands/command.o ../commands/cli/parse.o \
@@ -96,6 +97,7 @@ $(V2_OBJS):
 
 ipfs: $(OBJS) $(SECP256K1_AR) $(V2_OBJS) $(NOSTR_LIB)
 	$(CC) -o $@ $(OBJS) $(SECP256K1_AR) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
+	ln -f ipfs ipfswatch
 
 all: ipfs
 

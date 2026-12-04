@@ -16,6 +16,7 @@
 #include "ipfs/cmd/ipfs/get.h"
 #include "ipfs/cmd/ipfs/dag.h"
 #include "ipfs/cmd/ipfs/tui.h"
+#include "ipfs/cmd/ipfs/watch.h"
 #include "ipfs/cmd/ipfs/nostr.h"
 #include "ipfs/namesys/name.h"
 
@@ -41,7 +42,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  log <dir|cid> Walk the commit history (oneline)\n");
 	fprintf(out, "  checkout <cid|/ipns/name> <dir>  Recreate a committed tree\n");
 	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
-	fprintf(out, "  tui           Live node dashboard (ipfswatch-style)\n");
+	fprintf(out, "  tui           Live node dashboard (also: watch)\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
 	fprintf(out, "  id            Show IPFS node identity\n");
 	fprintf(out, "  object get    Get a dag object\n");
@@ -344,6 +345,14 @@ int parse_arguments(int argc, char** argv) {
  */
 int main(int argc, char** argv) {
 	int retVal = 0;
+	/* ipfswatch hardlink: kubo-semantics filesystem watcher (argv[0]
+	 * dispatch — same binary, different tool, like kubo ships) */
+	if (argc > 0 && argv[0] != NULL) {
+		const char* base = strrchr(argv[0], '/');
+		base = base ? base + 1 : argv[0];
+		if (strstr(base, "ipfswatch") != NULL)
+			return ipfs_ipfswatch(argc, argv) ? 0 : 1;
+	}
 	strip_quotes(argc, argv);
 	// CliArguments is the new way to do it. Eventually, all will use this structure
 	struct CliArguments* args = cli_arguments_new(argc, argv);
