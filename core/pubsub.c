@@ -65,7 +65,10 @@ int gossipsub_encode_rpc_iwant(const uint8_t **ids, const size_t *id_lens, size_
                                uint8_t *out, size_t cap);
 typedef struct { char topic_id[128]; } gossip_graft_t;
 int gossipsub_encode_graft(const gossip_graft_t *graft, uint8_t *out_buf, size_t max_len);
+int gossipsub_parse_rpc_subopts(const uint8_t *buf, size_t len,
+                                const uint8_t **topic, size_t *topic_len, int *subscribe);
 int gossipsub_encode_rpc_subscribe(const char *topic, uint8_t *out, size_t cap);
+int gossipsub_encode_rpc_unsubscribe(const char *topic, uint8_t *out, size_t cap);
 int gossipsub_parse_rpc(const uint8_t *buf, size_t len, const uint8_t **topic, size_t *topic_len,
                         const uint8_t **data, size_t *data_len, const uint8_t **from, size_t *from_len);
 
@@ -180,6 +183,7 @@ static void pubsub_local_deliver(const uint8_t *topic, size_t topic_len,
 }
 
 static void pubsub_announce_kick(struct IpfsNode *node);
+static void pubsub_announce_unsubscribe(struct IpfsNode *node, const char *topic);
 
 /* ---- #49 phase 3 slice 2a: (from, seqno) seen-cache ----------------------
  * go-pubsub dedups messages by (from, seqno) before forwarding/delivery;
@@ -336,12 +340,25 @@ int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
 }
 
 int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id) {
+    char dead_topic[128];
+    struct IpfsNode *dead_node = NULL;
+    int last_for_topic = 0;
     pthread_mutex_lock(&pubsub_local_lock);
     struct pubsub_local_sub **pp = &pubsub_local_subs;
     while (*pp != NULL) {
         if ((*pp)->id == sub_id) {
             struct pubsub_local_sub *dead = *pp;
             *pp = dead->next;
+            snprintf(dead_topic, sizeof(dead_topic), "%s", dead->topic);
+            dead_node = dead->node;
+            /* last local sub for this (node, topic)? then the mesh should
+             * hear an unsubscribe (#49 slice 2c) */
+            last_for_topic = 1;
+            for (struct pubsub_local_sub *s = pubsub_local_subs; s != NULL; s = s->next)
+                if (!s->closed && s->node == dead_node && strcmp(s->topic, dead_topic) == 0) {
+                    last_for_topic = 0;
+                    break;
+                }
             pthread_mutex_lock(&dead->lock);
             dead->closed = 1;
             pthread_cond_broadcast(&dead->cond);
@@ -358,6 +375,8 @@ int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id) {
             pthread_mutex_destroy(&dead->lock);
             pthread_cond_destroy(&dead->cond);
             free(dead);
+            if (last_for_topic)
+                pubsub_announce_unsubscribe(dead_node, dead_topic);
             return 1;
         }
         pp = &(*pp)->next;
@@ -576,6 +595,40 @@ static void *pubsub_announce_kick_thread(void *arg) {
     return NULL;
 }
 
+/* last local sub for (node, topic) went away: tell every announced peer
+ * (unsubscribe RPC on our outbound stream) and drop the announce records
+ * so the periodic pass stops re-announcing (#49 slice 2c). */
+static void pubsub_announce_unsubscribe(struct IpfsNode *node, const char *topic) {
+    if (node == NULL || topic == NULL)
+        return;
+    uint8_t buf[512];
+    int l = gossipsub_encode_rpc_unsubscribe(topic, buf, sizeof(buf));
+    for (;;) {
+        struct pubsub_announce_entry *hit = NULL;
+        pthread_mutex_lock(&pubsub_announce_lock);
+        struct pubsub_announce_entry **pp = &pubsub_announce;
+        while (*pp != NULL) {
+            if ((*pp)->node == node && strcmp((*pp)->topic, topic) == 0) {
+                hit = *pp;
+                *pp = hit->next;
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+        pthread_mutex_unlock(&pubsub_announce_lock);
+        if (hit == NULL)
+            break;
+        if (l > 0) {
+            struct pubsub_outbound_entry *o = pubsub_outbound_get(node, hit->peer);
+            if (o != NULL)
+                pubsub_outbound_write(o, buf, (size_t)l);
+        }
+        libp2p_v2_logger_info("pubsub", "announce: unsubscribed from %s on mesh peer %s\n",
+                              topic, hit->peer);
+        free(hit);
+    }
+}
+
 /* kick the announce machinery for a node's local subscriptions: register the
  * node for the periodic pass (started lazily) and run one pass now, off the
  * caller's thread (stream opens block on handshakes). Offline nodes have no
@@ -642,6 +695,22 @@ static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, si
     if (topic == NULL || topic_len == 0 || topic_len >= 128)
         return;
     pthread_mutex_lock(&pubsub_hub_lock);
+    /* bounds (#49 slice 2b): a malicious peer subscribing to endless
+     * topics must not grow our memory without limit — global cap plus a
+     * per-peer cap; over-cap subscribes are ignored (kubo scores/bans;
+     * our slice-2 answer is a hard bound). */
+    size_t total = 0, for_peer = 0;
+    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        total++;
+        if (peer != NULL && strcmp(e->peer, peer) == 0)
+            for_peer++;
+    }
+    if (total >= 4096 || for_peer >= 64) {
+        pthread_mutex_unlock(&pubsub_hub_lock);
+        libp2p_v2_logger_info("pubsub", "hub: subscription from %s IGNORED (caps: total=%zu peer=%zu)\n",
+                              peer ? peer : "?", total, for_peer);
+        return;
+    }
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
         if (e->stream == stream && strlen(e->topic) == topic_len &&
             memcmp(e->topic, topic, topic_len) == 0) {
@@ -672,6 +741,25 @@ static void pubsub_hub_drop_stream(struct Stream *stream) {
             free(dead);
         } else {
             pp = &(*pp)->next;
+        }    }
+    pthread_mutex_unlock(&pubsub_hub_lock);
+}
+
+/* a peer sent SubOpts{subscribe:false} for a topic: drop the matching hub
+ * entries so we stop forwarding to it (#49 slice 2c) */
+static void pubsub_hub_unsubscribe(struct Stream *stream, const uint8_t *topic, size_t topic_len) {
+    if (topic == NULL || topic_len == 0)
+        return;
+    pthread_mutex_lock(&pubsub_hub_lock);
+    struct pubsub_hub_entry **pp = &pubsub_hub;
+    while (*pp != NULL) {
+        struct pubsub_hub_entry *e = *pp;
+        if (e->stream == stream && strlen(e->topic) == topic_len &&
+            memcmp(e->topic, topic, topic_len) == 0) {
+            *pp = e->next;
+            free(e);
+        } else {
+            pp = &e->next;
         }
     }
     pthread_mutex_unlock(&pubsub_hub_lock);
@@ -777,11 +865,28 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 }
             }
             else if (kind == 2) {
+                /* control-size bound (#49 slice 2b; kubo
+                 * WithMaxControlMessageSize = 64KiB): an oversized
+                 * subscription RPC is dropped, not parsed into the hub */
+                if (cur->data_size > 65536) {
+                    libp2p_v2_logger_info("pubsub", "DROPPED oversize control RPC (%zu bytes) from %s\n",
+                                          cur->data_size, peer);
+                } else {
                 const uint8_t *stopic = NULL;
                 size_t stopic_len = 0;
-                gossipsub_parse_rpc(cur->data, cur->data_size, &stopic, &stopic_len, NULL, NULL, NULL, NULL);
-                pubsub_hub_subscribe(stream, stopic, stopic_len, peer);
-                libp2p_v2_logger_info("pubsub", "subscription update from %s\n", peer);
+                int sub_flag = 0;
+                if (gossipsub_parse_rpc_subopts(cur->data, cur->data_size, &stopic, &stopic_len, &sub_flag)) {
+                    if (sub_flag) {
+                        pubsub_hub_subscribe(stream, stopic, stopic_len, peer);
+                        libp2p_v2_logger_info("pubsub", "subscription update from %s\n", peer);
+                    } else {
+                        /* subscribe:false — drop the hub entries for this
+                         * (stream, topic) so we stop forwarding (#49 2c) */
+                        pubsub_hub_unsubscribe(stream, stopic, stopic_len);
+                        libp2p_v2_logger_info("pubsub", "unsubscribe from %s\n", peer);
+                    }
+                }
+                }
             }
         }
         first = 0;

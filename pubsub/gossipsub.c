@@ -291,6 +291,23 @@ int gossipsub_encode_rpc_subscribe(const char *topic, uint8_t *out, size_t cap) 
     return (int)off;
 }
 
+/* unsubscribe = SubOpts{subscribe:false, topicid} — proto3 omits the false
+ * bool, so only the topicid field goes on the wire (#49 slice 2c). */
+int gossipsub_encode_rpc_unsubscribe(const char *topic, uint8_t *out, size_t cap) {
+    size_t off = 0;
+    size_t tlen = strlen(topic);
+    uint8_t sub[300];
+    size_t so = 0;
+    if (cap < tlen + 32 || tlen > 250) return -1;
+    so += encode_tag(2, WIRE_TYPE_LENGTH_DELIMITED, sub + so);
+    so += encode_varint(tlen, sub + so);
+    memcpy(sub + so, topic, tlen); so += tlen;
+    off += encode_tag(1, WIRE_TYPE_LENGTH_DELIMITED, out + off);
+    off += encode_varint(so, out + off);
+    memcpy(out + off, sub, so); off += so;
+    return (int)off;
+}
+
 /* Parse an RPC. For every publish entry, fills topic/data/from (pointers
  * into buf) and returns 1; a subscriptions-only RPC returns 2; anything
  * else returns 0. Signature verification is the caller's job (kubo signs;
@@ -561,6 +578,69 @@ int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len,
             *msg = buf + off;
             *msg_len = (size_t)flen;
             return 1;
+        }
+        off += flen;
+    }
+    return 0;
+}
+
+/* extract the first SubOpts entry's topic and subscribe bool (field 1 of
+ * the RPC's subscriptions; subscribe absent = false per proto3). Returns 1
+ * when a subscription entry was found. (#49 slice 2c) */
+int gossipsub_parse_rpc_subopts(const uint8_t *buf, size_t len,
+                                const uint8_t **topic, size_t *topic_len, int *subscribe) {
+    size_t off = 0;
+    *subscribe = 0;
+    while (off < len) {
+        uint64_t key;
+        size_t n = decode_varint(buf + off, len - off, &key);
+        if (!n) break;
+        off += n;
+        uint32_t field = (uint32_t)(key >> 3);
+        uint8_t wt = (uint8_t)(key & 0x07);
+        if (wt != WIRE_TYPE_LENGTH_DELIMITED) {
+            uint64_t dummy;
+            size_t dn = decode_varint(buf + off, len - off, &dummy);
+            if (!dn) break;
+            off += dn;
+            continue;
+        }
+        uint64_t flen;
+        n = decode_varint(buf + off, len - off, &flen);
+        if (!n || off + n + flen > len) break;
+        off += n;
+        if (field == 1) { /* SubOpts */
+            const uint8_t *sub = buf + off;
+            size_t sub_len = (size_t)flen, so = 0;
+            while (so < sub_len) {
+                uint64_t skey;
+                size_t sn = decode_varint(sub + so, sub_len - so, &skey);
+                if (!sn) break;
+                so += sn;
+                uint32_t sfield = (uint32_t)(skey >> 3);
+                uint8_t swt = (uint8_t)(skey & 0x07);
+                if (swt == WIRE_TYPE_VARINT) {
+                    uint64_t v;
+                    size_t vn = decode_varint(sub + so, sub_len - so, &v);
+                    if (!vn) break;
+                    so += vn;
+                    if (sfield == 1)
+                        *subscribe = v ? 1 : 0;
+                } else if (swt == WIRE_TYPE_LENGTH_DELIMITED) {
+                    uint64_t vlen;
+                    size_t vn = decode_varint(sub + so, sub_len - so, &vlen);
+                    if (!vn || so + vn + vlen > sub_len) break;
+                    so += vn;
+                    if (sfield == 2) {
+                        *topic = sub + so;
+                        *topic_len = (size_t)vlen;
+                    }
+                    so += (size_t)vlen;
+                } else {
+                    break;
+                }
+            }
+            return *topic != NULL && *topic_len > 0;
         }
         off += flen;
     }
