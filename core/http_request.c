@@ -33,6 +33,9 @@
 #include "ipfs/routing/routing.h"
 #include "ipfs/core/v2_listen.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
+#include "ipfs/pubsub/pubsub.h"
+
+extern void libp2p_v2_logger_info(const char* subsystem, const char* format, ...);
 
 #ifndef C_IPFS_VERSION
 #define C_IPFS_VERSION "0.0.0-dev"
@@ -1313,18 +1316,106 @@ static int ipfs_core_http_process_pin_ls(struct IpfsNode* local_node, struct Htt
 
 
 
-/* ---- pubsub API routes (#27/#17): pub into the hub, ls/peers snapshots -- */
+/* ---- pubsub API routes (#27/#17/#49): pub into the hub, ls/peers snapshots,
+ * and the long-lived NDJSON sub stream (kubo shape, #49 phase 2) ---------- */
 
 int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);
 int ipfs_pubsub_hub_topics_json(char *out, size_t cap);
 int ipfs_pubsub_hub_peers_json(char *out, size_t cap);
 
+/* kubo's HTTP pubsub layer carries topics multibase-encoded ('u' + unpadded
+ * base64url); sub envelopes use the same encoding for data/seqno. Ours is a
+ * lenient superset: args that don't decode are used verbatim (the legacy
+ * plain-topic form). Decoded topics are C strings — embedded NULs truncate
+ * (kubo allows arbitrary bytes; documented deviation). */
+static char* pubsub_b64u_encode(const uint8_t* in, size_t in_len) {
+	size_t cap = libp2p_crypto_encoding_base64_encode_size(in_len) + 1;
+	unsigned char* tmp = (unsigned char*)malloc(cap);
+	if (!tmp)
+		return NULL;
+	size_t written = 0;
+	if (!libp2p_crypto_encoding_base64_encode(in, in_len, tmp, cap, &written)) {
+		free(tmp);
+		return NULL;
+	}
+	char* out = (char*)malloc(written + 2);
+	if (!out) {
+		free(tmp);
+		return NULL;
+	}
+	size_t o = 0;
+	out[o++] = 'u';
+	for (size_t i = 0; i < written; i++) {
+		unsigned char c = tmp[i];
+		if (c == '+') c = '-';
+		else if (c == '/') c = '_';
+		else if (c == '=') break;
+		out[o++] = (char)c;
+	}
+	out[o] = '\0';
+	free(tmp);
+	return out;
+}
+
+static char* pubsub_topic_from_arg(const char* arg) {
+	if (arg == NULL)
+		return NULL;
+	if (arg[0] == 'u' && arg[1] != '\0') {
+		size_t raw_len = strlen(arg + 1);
+		size_t padded = raw_len + ((4 - (raw_len % 4)) % 4);
+		char* b64 = (char*)malloc(padded + 1);
+		if (b64) {
+			size_t i;
+			int valid = 1;
+			for (i = 0; i < raw_len; i++) {
+				char c = arg[1 + i];
+				if (c == '-') c = '+';
+				else if (c == '_') c = '/';
+				else if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+				           (c >= '0' && c <= '9')))
+					valid = 0;
+				b64[i] = c;
+			}
+			for (; i < padded; i++)
+				b64[i] = '=';
+			b64[padded] = '\0';
+			if (valid) {
+				size_t cap = libp2p_crypto_encoding_base64_decode_size(padded) + 1;
+				unsigned char* dec = (unsigned char*)malloc(cap);
+				size_t dec_len = 0;
+				if (dec && libp2p_crypto_encoding_base64_decode((unsigned char*)b64, padded, dec, cap, &dec_len) && dec_len > 0 && memchr(dec, 0, dec_len) == NULL) {
+					dec[dec_len] = '\0';
+					free(b64);
+					return (char*)dec;
+				}
+				free(dec);
+			}
+			free(b64);
+		}
+	}
+	return strdup(arg);
+}
+
 static int ipfs_core_http_process_pubsub_pub(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 2)
+	if (!request->arguments || request->arguments->total < 1)
 		return 0;
-	const char* topic = (char*)libp2p_utils_vector_get(request->arguments, 0);
-	const char* message = (char*)libp2p_utils_vector_get(request->arguments, 1);
-	if (ipfs_pubsub_hub_publish(local_node, topic, (const uint8_t*)message, strlen(message)) != 0)
+	char* topic = pubsub_topic_from_arg((char*)libp2p_utils_vector_get(request->arguments, 0));
+	if (topic == NULL)
+		return 0;
+	/* kubo shape: message is the uploaded body (multipart part or raw);
+	 * legacy shape: second positional arg. */
+	const uint8_t* message = NULL;
+	size_t message_len = 0;
+	if (request->data != NULL && request->data_size > 0) {
+		message = request->data;
+		message_len = request->data_size;
+	} else if (request->arguments->total >= 2) {
+		message = (const uint8_t*)libp2p_utils_vector_get(request->arguments, 1);
+		message_len = strlen((const char*)message);
+	}
+	int ok = message != NULL && ipfs_pubsub_hub_publish(local_node, topic, message, message_len) == 0;
+	free(topic);
+	if (!ok)
 		return 0;
 	*response = ipfs_core_http_response_new();
 	if (!*response)
@@ -1348,9 +1439,18 @@ static int ipfs_core_http_process_pubsub_ls(struct IpfsNode* local_node, struct 
 	(*response)->bytes = NULL;
 	(*response)->bytes_size = 0;
 	FILE* out = open_memstream((char**)&(*response)->bytes, &(*response)->bytes_size);
-	char buf[4096];
-	ipfs_pubsub_hub_topics_json(buf, sizeof(buf));
-	fprintf(out, "%s", buf);
+	/* kubo 0.43.1's HTTP ls: {"Strings":[...]} with every topic re-encoded
+	 * as multibase-u base64url (its urlArgsEncoder; the kubo control run of
+	 * test_pubsub_http.sh proved the shape). */
+	char topics[64][128];
+	size_t n = ipfs_pubsub_topics_collect(topics, 64);
+	fprintf(out, "{\"Strings\":[");
+	for (size_t i = 0; i < n; i++) {
+		char* enc = pubsub_b64u_encode((const uint8_t*)topics[i], strlen(topics[i]));
+		fprintf(out, "%s\"%s\"", i ? "," : "", enc ? enc : topics[i]);
+		free(enc);
+	}
+	fprintf(out, "]}");
 	fclose(out);
 	return 1;
 }
@@ -1369,6 +1469,110 @@ static int ipfs_core_http_process_pubsub_peers(struct IpfsNode* local_node, stru
 	ipfs_pubsub_hub_peers_json(buf, sizeof(buf));
 	fprintf(out, "%s", buf);
 	fclose(out);
+	return 1;
+}
+
+/* #49 phase 2: /api/v0/pubsub/sub — long-lived chunked NDJSON stream, one
+ * kubo envelope per line:
+ *   {"from":"<peer id>","data":"u<b64url>","seqno":"u<b64url>","topicIDs":["u<topic>"]}
+ * Takes over the client socket; returns 1 when the request was pubsub/sub
+ * (stream finished, caller closes the socket), 0 for any other request.
+ * api_send_resp_chunks() is NOT usable here: it appends the terminating
+ * zero-chunk on every call. Keepalive: a bare "\n" chunk after 30s idle so
+ * dead clients are detected (kubo sends nothing; NDJSON readers skip the
+ * empty line — documented deviation). Requires SIGPIPE ignored (daemon.c
+ * does; Rust embedders ignore it by default). */
+#define PUBSUB_SUB_KEEPALIVE_TICKS 30
+
+static int pubsub_stream_chunk(int fd, const void* buf, size_t len) {
+	char head[16];
+	int l = snprintf(head, sizeof(head), "%zx\r\n", len);
+	if (l <= 0)
+		return 0;
+	if (write(fd, head, (size_t)l) != l)
+		return 0;
+	if (len > 0 && write(fd, buf, len) != (ssize_t)len)
+		return 0;
+	return write(fd, "\r\n", 2) == 2;
+}
+
+int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpRequest* request, int fd) {
+	if (request == NULL || request->command == NULL || strcmp(request->command, "pubsub") != 0)
+		return 0;
+	if (request->sub_command == NULL || strcmp(request->sub_command, "sub") != 0)
+		return 0;
+	if (request->arguments == NULL || request->arguments->total < 1) {
+		const char* bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+		(void)!write(fd, bad, strlen(bad));
+		return 1;
+	}
+	char* topic = pubsub_topic_from_arg((char*)libp2p_utils_vector_get(request->arguments, 0));
+	char* topic_mb = topic ? pubsub_b64u_encode((const uint8_t*)topic, strlen(topic)) : NULL;
+	uint64_t sid = topic ? ipfs_pubsub_local_subscribe(local_node, topic) : 0;
+	if (topic == NULL || topic_mb == NULL || sid == 0) {
+		if (sid)
+			ipfs_pubsub_local_unsubscribe(sid);
+		free(topic);
+		free(topic_mb);
+		const char* err = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n";
+		(void)!write(fd, err, strlen(err));
+		return 1;
+	}
+	const char* hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nServer: c-ipfs/" C_IPFS_VERSION "\r\nX-Chunked-Output: 1\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n";
+	if (write(fd, hdr, strlen(hdr)) != (ssize_t)strlen(hdr)) {
+		ipfs_pubsub_local_unsubscribe(sid);
+		free(topic);
+		free(topic_mb);
+		return 1;
+	}
+	libp2p_v2_logger_info("pubsub", "http sub: streaming topic %s (handle %llu)", topic, (unsigned long long)sid);
+	int idle_ticks = 0;
+	for (;;) {
+		uint8_t* data = NULL;
+		size_t data_len = 0;
+		char* from = NULL;
+		int64_t r = ipfs_pubsub_local_next(sid, 1000, &data, &data_len, &from);
+		if (r < 0)
+			break; /* unsubscribed under us */
+		if (r == 0) {
+			if (++idle_ticks >= PUBSUB_SUB_KEEPALIVE_TICKS) {
+				if (!pubsub_stream_chunk(fd, "\n", 1))
+					break;
+				idle_ticks = 0;
+			}
+			continue;
+		}
+		idle_ticks = 0;
+		uint8_t seqno[8];
+		arc4random_buf(seqno, sizeof(seqno));
+		char* data_mb = pubsub_b64u_encode(data, data_len);
+		char* seq_mb = pubsub_b64u_encode(seqno, sizeof(seqno));
+		if (data_mb != NULL && seq_mb != NULL) {
+			size_t cap = (from ? strlen(from) : 0) + strlen(data_mb) + strlen(seq_mb) + strlen(topic_mb) + 96;
+			char* line = (char*)malloc(cap);
+			if (line != NULL) {
+				int n = snprintf(line, cap, "{\"from\":\"%s\",\"data\":\"%s\",\"seqno\":\"%s\",\"topicIDs\":[\"%s\"]}\n",
+				                 from ? from : "", data_mb, seq_mb, topic_mb);
+				if (n > 0 && !pubsub_stream_chunk(fd, line, (size_t)n)) {
+					free(line);
+					free(data_mb);
+					free(seq_mb);
+					free(data);
+					free(from);
+					break;
+				}
+				free(line);
+			}
+		}
+		free(data_mb);
+		free(seq_mb);
+		free(data);
+		free(from);
+	}
+	ipfs_pubsub_local_unsubscribe(sid);
+	free(topic);
+	free(topic_mb);
+	libp2p_v2_logger_info("pubsub", "http sub: stream closed");
 	return 1;
 }
 

@@ -598,22 +598,47 @@ int ipfs_pubsub_hub_peers_strings_json(const char *topic, char *out, size_t cap)
     return 1;
 }
 
-/* JSON snapshots for the API: {"Topics":[...]} and {"Peers":{topic:[ids]}} */
-int ipfs_pubsub_hub_topics_json(char *out, size_t cap) {
-    size_t o = 0;
-    o += snprintf(out + o, cap - o, "{\"Topics\":[");
+/* collect the node's subscription topics (hub-registered + local subs,
+ * deduped) into topics[][128]; returns the count. */
+size_t ipfs_pubsub_topics_collect(char (*topics)[128], size_t max) {
+    size_t n = 0;
     pthread_mutex_lock(&pubsub_hub_lock);
-    int first = 1;
-    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
-        /* dedupe: only emit when no earlier entry shares the topic */
+    for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL && n < max; e = e->next) {
         int seen = 0;
-        for (struct pubsub_hub_entry *p = pubsub_hub; p != e; p = p->next)
-            if (strcmp(p->topic, e->topic) == 0) { seen = 1; break; }
-        if (!seen)
-            o += snprintf(out + o, cap - o, "%s\"%s\"", first ? "" : ",", e->topic), first = 0;
+        for (size_t i = 0; i < n; i++)
+            if (strcmp(topics[i], e->topic) == 0) { seen = 1; break; }
+        if (!seen) {
+            snprintf(topics[n], 128, "%s", e->topic);
+            n++;
+        }
     }
     pthread_mutex_unlock(&pubsub_hub_lock);
-    snprintf(out + o, cap - o, "]}");
+    pthread_mutex_lock(&pubsub_local_lock);
+    for (struct pubsub_local_sub *s = pubsub_local_subs; s != NULL && n < max; s = s->next) {
+        if (s->closed)
+            continue;
+        int seen = 0;
+        for (size_t i = 0; i < n; i++)
+            if (strcmp(topics[i], s->topic) == 0) { seen = 1; break; }
+        if (!seen) {
+            snprintf(topics[n], 128, "%s", s->topic);
+            n++;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_local_lock);
+    return n;
+}
+
+/* JSON snapshots for the API: {"Topics":[...]} and {"Peers":{topic:[ids]}} */
+int ipfs_pubsub_hub_topics_json(char *out, size_t cap) {
+    char topics[64][128];
+    size_t n = ipfs_pubsub_topics_collect(topics, 64);
+    size_t o = 0;
+    o += snprintf(out + o, cap - o, "{\"Topics\":[");
+    for (size_t i = 0; i < n && o < cap; i++)
+        o += snprintf(out + o, cap - o, "%s\"%s\"", i ? "," : "", topics[i]);
+    if (o < cap)
+        snprintf(out + o, cap - o, "]}");
     return 1;
 }
 

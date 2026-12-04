@@ -17,6 +17,10 @@ int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id);
 int ipfs_pubsub_hub_topics_strings_json(char *out, size_t cap);
 int ipfs_pubsub_hub_peers_strings_json(const char *topic, char *out, size_t cap);
 
+/* collect the node's subscription topics (hub + local subs, deduped);
+ * topics is an array of max 128-byte slots; returns the count */
+size_t ipfs_pubsub_topics_collect(char (*topics)[128], size_t max);
+
 /* publish into the hub (forwards to mesh subscribers + local subs) */
 struct IpfsNode;
 int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);

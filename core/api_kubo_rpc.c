@@ -5,7 +5,9 @@
 #include <errno.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <poll.h>
+#include <pthread.h>
 
 #include "ipfs/core/api_kubo_rpc.h"
 #include "ipfs/core/api.h"
@@ -15,9 +17,153 @@
 
 #define DEFAULT_HTTP_RPC_PORT 5011
 #define HTTP_RESP_404 "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"
+#define HTTP_RPC_MAX_REQUEST (32 * 1024 * 1024)
+
+/* api.c's multipart helpers (global there) */
+extern char *boundary_find(char *str, char *boundary, char **filename, char **contenttype);
+extern size_t boundary_size(char *str, char *boundary, size_t limit);
 
 static volatile int http_rpc_shutting_down = 0;
 static int http_rpc_server_fd = -1;
+
+static char* find_bytes(char* hay, size_t hay_len, const char* needle, size_t nlen)
+{
+    if (nlen == 0 || hay_len < nlen)
+        return NULL;
+    for (size_t i = 0; i + nlen <= hay_len; i++)
+        if (memcmp(hay + i, needle, nlen) == 0)
+            return hay + i;
+    return NULL;
+}
+
+/* header lookup in the raw request head (case-insensitive name); returns the
+ * value start or NULL. Value runs to end of line (caller bounds it). */
+static const char* header_value(char* head, size_t head_len, const char* name)
+{
+    size_t nlen = strlen(name);
+    char* p = head;
+    char* end = head + head_len;
+    while (p < end) {
+        char* eol = find_bytes(p, (size_t)(end - p), "\r\n", 2);
+        if (!eol)
+            break;
+        if ((size_t)(eol - p) > nlen && strncasecmp(p, name, nlen) == 0 && p[nlen] == ':') {
+            const char* v = p + nlen + 1;
+            while (v < eol && (*v == ' ' || *v == '\t'))
+                v++;
+            return v;
+        }
+        p = eol + 2;
+    }
+    return NULL;
+}
+
+/* Read the whole request: headers, then exactly Content-Length body bytes
+ * (the previous single read() raced curl's header/body segmentation and
+ * silently dropped multipart bodies). */
+static char* read_full_request(int fd, size_t* out_len)
+{
+    size_t cap = 16384, len = 0, need = 0;
+    int have_headers = 0;
+    char* buf = (char*)malloc(cap);
+    if (!buf)
+        return NULL;
+    for (;;) {
+        if (len + 4096 > cap) {
+            if (cap >= HTTP_RPC_MAX_REQUEST)
+                break;
+            cap *= 2;
+            if (cap > HTTP_RPC_MAX_REQUEST)
+                cap = HTTP_RPC_MAX_REQUEST;
+            char* nb = (char*)realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                return NULL;
+            }
+            buf = nb;
+        }
+        ssize_t r = read(fd, buf + len, cap - len);
+        if (r <= 0)
+            break;
+        len += (size_t)r;
+        if (!have_headers) {
+            char* he = find_bytes(buf, len, "\r\n\r\n", 4);
+            if (he) {
+                have_headers = 1;
+                size_t head_len = (size_t)(he - buf) + 4;
+                size_t content_length = 0;
+                const char* cl = header_value(buf, head_len, "Content-Length");
+                if (cl)
+                    content_length = (size_t)strtoul(cl, NULL, 10);
+                need = head_len + content_length;
+            }
+        }
+        if (have_headers && len >= need)
+            break;
+    }
+    if (len == 0) {
+        free(buf);
+        return NULL;
+    }
+    *out_len = len;
+    return buf;
+}
+
+/* multipart/form-data: copy the first part's content (kubo's pubsub pub
+ * uploads the message as a file part). Same helpers + limits as api.c's
+ * listener (text payloads; NUL bytes in binary parts truncate). */
+static uint8_t* multipart_first_part(char* head, size_t head_len, char* body, size_t body_len, size_t* out_len)
+{
+    const char* ct = header_value(head, head_len, "Content-Type");
+    if (!ct || strncasecmp(ct, "multipart/form-data", 19) != 0)
+        return NULL;
+    const char* b = strstr(ct, "boundary=");
+    if (!b)
+        return NULL;
+    b += 9;
+    char boundary[128];
+    size_t i = 0;
+    if (*b == '"')
+        b++;
+    while (b[i] && b[i] != '"' && b[i] != '\r' && b[i] != '\n' && b[i] != ';' && i < sizeof(boundary) - 1) {
+        boundary[i] = b[i];
+        i++;
+    }
+    boundary[i] = '\0';
+    if (i == 0)
+        return NULL;
+    char* content = boundary_find(body, boundary, NULL, NULL);
+    if (!content || content < body || (size_t)(content - body) >= body_len)
+        return NULL;
+    size_t clen = boundary_size(content, boundary, body_len - (size_t)(content - body));
+    if (clen == 0)
+        return NULL;
+    uint8_t* out = (uint8_t*)malloc(clen);
+    if (!out)
+        return NULL;
+    memcpy(out, content, clen);
+    *out_len = clen;
+    return out;
+}
+
+struct pubsub_sub_thread_arg {
+    int fd;
+    struct IpfsNode* node;
+    struct HttpRequest* request;
+};
+
+/* pubsub/sub is a long-lived stream; this listener is serial, so each
+ * stream runs on its own detached thread (owns fd + request). SIGPIPE is
+ * ignored daemon-wide (core/daemon.c). */
+static void* pubsub_sub_thread(void* p)
+{
+    struct pubsub_sub_thread_arg* a = (struct pubsub_sub_thread_arg*)p;
+    ipfs_core_http_pubsub_sub_stream(a->node, a->request, a->fd);
+    ipfs_core_http_request_free(a->request);
+    close(a->fd);
+    free(a);
+    return NULL;
+}
 
 static int send_json_response(int client_fd, int status_code, const char* content_type,
                               const uint8_t* body, size_t body_len)
@@ -79,17 +225,20 @@ static void http_request_from_query(struct HttpRequest* request, const char* que
 }
 
 static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
-    char buffer[8192];
-    ssize_t bytes = read(client_fd, buffer, sizeof(buffer) - 1);
-    if (bytes <= 0) {
+    struct timeval tv = { .tv_sec = 10, .tv_usec = 0 };
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    size_t bytes = 0;
+    char* buffer = read_full_request(client_fd, &bytes);
+    if (!buffer) {
         close(client_fd);
         return;
     }
-    buffer[bytes] = '\0';
 
-    char* line_end = strstr(buffer, "\r\n");
+    char* line_end = find_bytes(buffer, bytes, "\r\n", 2);
     if (!line_end) {
         write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
+        free(buffer);
         close(client_fd);
         return;
     }
@@ -100,12 +249,14 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
     char version[16] = "";
     if (sscanf(buffer, "%15s %4095s %15s", method, path, version) != 3) {
         write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
+        free(buffer);
         close(client_fd);
         return;
     }
 
     if (strncmp(path, "/api/v0/", 8) != 0) {
         write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
+        free(buffer);
         close(client_fd);
         return;
     }
@@ -118,6 +269,7 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
     char* cmd_dup = strdup(cmd_start);
     if (!cmd_dup) {
         write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
+        free(buffer);
         close(client_fd);
         return;
     }
@@ -126,6 +278,7 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
     if (!request) {
         free(cmd_dup);
         write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
+        free(buffer);
         close(client_fd);
         return;
     }
@@ -139,20 +292,44 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 
     http_request_from_query(request, query);
 
-    /* For POST, attach the body as request data. */
+    /* For POST, attach the body as request data (multipart first part when
+     * the client uploads a file, else the raw body). */
     if (strcmp(method, "POST") == 0) {
-        char* body = strstr(line_end + 2, "\r\n\r\n");
+        char* body = find_bytes(line_end + 2, bytes - (size_t)(line_end + 2 - buffer), "\r\n\r\n", 4);
         if (body) {
             body += 4;
-            size_t body_len = bytes - (body - buffer);
+            size_t head_len = (size_t)(body - buffer);
+            size_t body_len = bytes - head_len;
             if (body_len > 0) {
-                request->data = (uint8_t*)malloc(body_len);
-                if (request->data) {
-                    memcpy(request->data, body, body_len);
-                    request->data_size = body_len;
+                request->data = multipart_first_part(buffer, head_len, body, body_len, &request->data_size);
+                if (!request->data) {
+                    request->data = (uint8_t*)malloc(body_len);
+                    if (request->data) {
+                        memcpy(request->data, body, body_len);
+                        request->data_size = body_len;
+                    }
                 }
             }
         }
+    }
+
+    /* pubsub/sub streams on its own thread; it takes fd + request. */
+    if (request->command && strcmp(request->command, "pubsub") == 0 &&
+        request->sub_command && strcmp(request->sub_command, "sub") == 0) {
+        struct pubsub_sub_thread_arg* a = (struct pubsub_sub_thread_arg*)calloc(1, sizeof(*a));
+        if (a) {
+            a->fd = client_fd;
+            a->node = local_node;
+            a->request = request;
+            pthread_t th;
+            if (pthread_create(&th, NULL, pubsub_sub_thread, a) == 0) {
+                pthread_detach(th);
+                free(buffer);
+                return;
+            }
+            free(a);
+        }
+        /* fall through to the normal error path on thread failure */
     }
 
     struct HttpResponse* response = NULL;
@@ -168,6 +345,7 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
     }
 
     ipfs_core_http_request_free(request);
+    free(buffer);
     close(client_fd);
 }
 

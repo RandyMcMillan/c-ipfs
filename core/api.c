@@ -1033,6 +1033,21 @@ void *api_connection_thread (void *ptr)
 				write_cstr (s, HTTP_500);
 				goto quit;
 			}
+		} else if (body_expected > 0 && body_buffered > 0) {
+			/* The whole body arrived with the headers in the first read:
+			 * adopt it here — read_all never runs for single-segment
+			 * requests, silently dropping small POST bodies (multipart
+			 * pubsub pub 404s, #49 phase 2). Mirrors read_all's append. */
+			size_t adopt = body_buffered < body_expected ? body_buffered : body_expected;
+			char *nb = realloc(req.buf, req.size + adopt);
+			if (!nb) {
+				write_cstr (s, HTTP_500);
+				goto quit;
+			}
+			req.buf = nb;
+			memcpy(req.buf + req.body, body, adopt);
+			req.size += adopt;
+			req.body_size = adopt;
 		}
 
 		if (strncmp(req.buf + req.method, "GET", 3)==0) {
@@ -1141,6 +1156,12 @@ void *api_connection_thread (void *ptr)
 			// now do something with the request we have built
 			struct HttpRequest* http_request = api_build_http_request(&req);
 			if (http_request != NULL) {
+				/* #49 phase 2: pubsub/sub streams NDJSON on the socket until
+				 * the client goes away; it writes its own headers+chunks. */
+				if (ipfs_core_http_pubsub_sub_stream(params->this_node, http_request, s)) {
+					ipfs_core_http_request_free(http_request);
+					goto quit;
+				}
 				struct HttpResponse* http_response = NULL;
 				if (!ipfs_core_http_request_process(params->this_node, http_request, &http_response)) {
 					libp2p_logger_error("api", "ipfs_core_http_request_process returned false.\n");
