@@ -1,4 +1,7 @@
 #!/bin/sh
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # Gate: /api/v0/pubsub HTTP surface, kubo 0.43.1 shape (#49 phase 2).
 #   - pub: multipart body (part "file") with a multibase-u topic arg — the
 #     exact shape gnostr-pool's transport sends — plus the legacy two-arg form

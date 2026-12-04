@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # do-public-node.sh — persistent public c-ipfs node on DigitalOcean (#1 infra).
 #
 # One long-lived droplet running c-ipfs as a public, always-on node:

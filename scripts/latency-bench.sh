@@ -1,4 +1,7 @@
 #!/bin/sh
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # latency-bench.sh — transport latency benchmarks for a c-ipfs node:
 # swarm ping RTT to a peer, pubsub publish->receive round trip, and
 # add/cat API round trips. Point API at the local node's HTTP API and

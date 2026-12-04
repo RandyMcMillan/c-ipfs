@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # do-nat-test.sh — real-NAT DCUtR test on DigitalOcean droplets (#24).
 #
 # Topology (the true two-network run docs/TESTING_REAL_NAT.md calls for):

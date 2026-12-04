@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 set -euo pipefail
 
 KUBO_VERSION="${KUBO_VERSION:-v0.43.0}"

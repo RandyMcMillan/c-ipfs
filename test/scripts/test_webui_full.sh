@@ -1,4 +1,7 @@
 #!/bin/sh
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # Full local WebUI interop test (#45): the OFFICIAL ipfs-webui, served
 # same-origin, against a live c-ipfs daemon — no manual steps.
 #

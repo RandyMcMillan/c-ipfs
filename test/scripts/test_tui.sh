@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # TUI smoke test (#36): the dashboard renders live panels in a pty and
 # exits on 'q'. Also guards the API-latency fix (the dashboard is useless
 # if requests stall — asserts the session captured fresh data).

@@ -1,4 +1,7 @@
 #!/bin/sh
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # log-gossip.sh — pipe log lines to a gossipsub topic and read them back,
 # over the node's HTTP API (works against c-ipfs AND kubo with pubsub
 # enabled: topics are sent multibase-u encoded, kubo's URL-arg contract).

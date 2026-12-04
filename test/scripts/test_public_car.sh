@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # Public CAR ingest e2e: download the gh-pages deployment's repo.car over
 # plain HTTPS, import it with c-ipfs `dag import`, then verify a sample of
 # manifest CIDs resolve locally and byte-match the published sizes.

@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # Focused CI test: c-ipfs retrieves a file from a Kubo peer over Bitswap.
 # Exits 0 if the retrieved bytes match the original file.
 set -euo pipefail

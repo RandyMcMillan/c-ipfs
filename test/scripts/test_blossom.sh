@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # Blossom (BUD-01/02/05/06) gate (#39): PUT/GET/list/DELETE against a live
 # daemon's gateway port, small blob (raw block path) + large blob (unixfs
 # path), kubo-style /ipfs/<cid> fetch of the same blob, and auth negatives.

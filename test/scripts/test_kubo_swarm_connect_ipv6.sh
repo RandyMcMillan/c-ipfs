@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # Focused CI test: c-ipfs swarm connect to a Kubo peer over IPv6 loopback.
 # Skips gracefully if the host does not have a usable IPv6 loopback.
 set -euo pipefail

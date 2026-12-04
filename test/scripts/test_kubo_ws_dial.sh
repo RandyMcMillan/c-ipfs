@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # Kubo WebSocket transport interop test.
 # Verifies that c-ipfs can dial a Kubo peer listening on /ws, complete
 # multistream-select, Noise XX, yamux, and receive an Identify response.

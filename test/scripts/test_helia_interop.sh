@@ -1,4 +1,7 @@
 #!/bin/bash
+# ignore any user ~/.curlrc — gates must see stock curl behavior (a curlrc
+# UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
+export CURL_HOME=${CURL_HOME:-/nonexistent}
 # c-ipfs <-> Helia (JS libp2p) interoperability end-to-end:
 #
 #   H = Helia headless relay (helia/server.js, NO_BOOTSTRAP=1, isolated ports)
