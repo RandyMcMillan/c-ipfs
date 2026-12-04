@@ -8,9 +8,11 @@ struct ipns_entry {
     char *value;
     char *signature;
     size_t signature_size;
-    char *data;          /* optional V2 data payload (field 7) */
+    char *data;          /* V2 data payload — canonical CBOR map (spec field 9) */
     size_t data_size;
-    char *pubkey;        /* optional V2 embedded public key (protobuf field 8) */
+    char *signature_v2;  /* signature over "ipns-signature:" + data (spec field 8) */
+    size_t signature_v2_size;
+    char *pubkey;        /* embedded libp2p public key protobuf (spec field 7) */
     size_t pubkey_size;
     int32_t *validityType;
     char *validity;

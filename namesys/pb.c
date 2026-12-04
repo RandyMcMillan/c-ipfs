@@ -152,14 +152,23 @@ int ipfs_namesys_pb_ipns_entry_encode(struct ipns_entry* entry, unsigned char* b
             return 0;
         *bytes_written += bytes_used;
     }
-    if (entry->data && entry->data_size > 0) {
-        if (!protobuf_encode_length_delimited(7, WIRETYPE_LENGTH_DELIMITED, entry->data, entry->data_size,
+    /* spec ipns_entry.proto: 7 = pubKey, 8 = signatureV2, 9 = data.
+     * (This encoder previously wrote data at 7 and pubkey at 8 — a layout no
+     * spec reader accepts; #48.1.) */
+    if (entry->pubkey && entry->pubkey_size > 0) {
+        if (!protobuf_encode_length_delimited(7, WIRETYPE_LENGTH_DELIMITED, entry->pubkey, entry->pubkey_size,
                 buffer + *bytes_written, max_buffer_size - *bytes_written, &bytes_used))
             return 0;
         *bytes_written += bytes_used;
     }
-    if (entry->pubkey && entry->pubkey_size > 0) {
-        if (!protobuf_encode_length_delimited(8, WIRETYPE_LENGTH_DELIMITED, entry->pubkey, entry->pubkey_size,
+    if (entry->signature_v2 && entry->signature_v2_size > 0) {
+        if (!protobuf_encode_length_delimited(8, WIRETYPE_LENGTH_DELIMITED, entry->signature_v2, entry->signature_v2_size,
+                buffer + *bytes_written, max_buffer_size - *bytes_written, &bytes_used))
+            return 0;
+        *bytes_written += bytes_used;
+    }
+    if (entry->data && entry->data_size > 0) {
+        if (!protobuf_encode_length_delimited(9, WIRETYPE_LENGTH_DELIMITED, entry->data, entry->data_size,
                 buffer + *bytes_written, max_buffer_size - *bytes_written, &bytes_used))
             return 0;
         *bytes_written += bytes_used;
@@ -252,7 +261,42 @@ int ipfs_namesys_pb_ipns_entry_decode(const unsigned char* buffer, size_t buffer
                 pos += bytes_read;
                 break;
             }
-            case 7: { // data
+            case 7: { // spec: pubKey — legacy records stored data here
+                char* f7 = NULL;
+                size_t f7_len = 0;
+                if (!protobuf_decode_length_delimited(&buffer[pos], buffer_size - pos, &f7, &f7_len, &bytes_read)) {
+                    goto error;
+                }
+                /* Legacy layout (no field 9, data at 7) always begins with the
+                 * value ("/ipfs/..."); a libp2p pubkey protobuf begins 0x08. */
+                if (f7 != NULL && f7_len > 0 && (unsigned char)f7[0] == 0x08) {
+                    (*entry)->pubkey = f7;
+                    (*entry)->pubkey_size = f7_len;
+                } else if (f7 != NULL) {
+                    (*entry)->data = f7;
+                    (*entry)->data_size = f7_len;
+                }
+                pos += bytes_read;
+                break;
+            }
+            case 8: { // spec: signatureV2 — legacy records stored the pubkey here
+                char* f8 = NULL;
+                size_t f8_len = 0;
+                if (!protobuf_decode_length_delimited(&buffer[pos], buffer_size - pos, &f8, &f8_len, &bytes_read)) {
+                    goto error;
+                }
+                if (f8 != NULL && f8_len > 0 && (unsigned char)f8[0] == 0x08) {
+                    /* legacy pubkey (libp2p protobuf envelope) */
+                    (*entry)->pubkey = f8;
+                    (*entry)->pubkey_size = f8_len;
+                } else if (f8 != NULL) {
+                    (*entry)->signature_v2 = f8;
+                    (*entry)->signature_v2_size = f8_len;
+                }
+                pos += bytes_read;
+                break;
+            }
+            case 9: { // spec: data (canonical V2 CBOR payload)
                 char* data = NULL;
                 size_t data_len = 0;
                 if (!protobuf_decode_length_delimited(&buffer[pos], buffer_size - pos, &data, &data_len, &bytes_read)) {
@@ -262,17 +306,6 @@ int ipfs_namesys_pb_ipns_entry_decode(const unsigned char* buffer, size_t buffer
                     (*entry)->data = data;
                     (*entry)->data_size = data_len;
                 }
-                pos += bytes_read;
-                break;
-            }
-            case 8: { // pubkey
-                char* pubkey = NULL;
-                size_t pubkey_len = 0;
-                if (!protobuf_decode_length_delimited(&buffer[pos], buffer_size - pos, &pubkey, &pubkey_len, &bytes_read)) {
-                    goto error;
-                }
-                (*entry)->pubkey = pubkey;
-                (*entry)->pubkey_size = pubkey_len;
                 pos += bytes_read;
                 break;
             }

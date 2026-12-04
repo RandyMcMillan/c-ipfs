@@ -25,17 +25,21 @@ struct IpnsVerifyEntry {
     uint8_t  value[512];
     size_t   value_len;
     uint64_t sequence;
-    uint64_t validity_nsec;
+    uint64_t validity_nsec;   /* ttl (field 6) */
 
-    // V2 data payload (field 7)
+    // V2 data payload — canonical CBOR (spec field 9; legacy records used 7)
     uint8_t  data_payload[1024];
     size_t   data_payload_len;
 
-    // Signature (field 2)
+    // signatureV1 (field 2)
     uint8_t  signature[256];
     size_t   sig_len;
 
-    // Embedded PublicKey protobuf (field 5)
+    // signatureV2 (spec field 8): sign("ipns-signature:" || data)
+    uint8_t  signature_v2[512];
+    size_t   sig_v2_len;
+
+    // Embedded PublicKey protobuf (spec field 7; legacy records used 8)
     uint8_t  pubkey_raw[4096];
     size_t   pubkey_raw_len;
 

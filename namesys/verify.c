@@ -89,21 +89,44 @@ int ipfs_namesys_verify_entry_parse(const uint8_t *buffer, size_t size, struct I
                         out_entry->value_len = field_len;
                     }
                     break;
-                case 2: // signature
+                case 2: // signatureV1
                     if (field_len <= sizeof(out_entry->signature)) {
                         memcpy(out_entry->signature, ptr, field_len);
                         out_entry->sig_len = field_len;
                     }
                     break;
-                case 5: // pubKey (Libp2p PublicKey Protobuf envelope)
-                case 8: // optional public key (V2 extension)
+                case 5: // legacy verify.c convention: pubkey protobuf (spec field 5 is varint sequence — this branch only sees length-delimited)
                     if (field_len <= sizeof(out_entry->pubkey_raw)) {
                         memcpy(out_entry->pubkey_raw, ptr, field_len);
                         out_entry->pubkey_raw_len = field_len;
                         parse_libp2p_pubkey(ptr, field_len, out_entry);
                     }
                     break;
-                case 7: // data (canonical V2 CBOR payload)
+                case 7: // spec: pubKey (libp2p protobuf, starts 0x08) — legacy records stored data here
+                    if (field_len > 0 && ptr[0] == 0x08) {
+                        if (field_len <= sizeof(out_entry->pubkey_raw)) {
+                            memcpy(out_entry->pubkey_raw, ptr, field_len);
+                            out_entry->pubkey_raw_len = field_len;
+                            parse_libp2p_pubkey(ptr, field_len, out_entry);
+                        }
+                    } else if (field_len < sizeof(out_entry->data_payload)) {
+                        memcpy(out_entry->data_payload, ptr, field_len);
+                        out_entry->data_payload_len = field_len;
+                    }
+                    break;
+                case 8: // spec: signatureV2 — legacy records stored the pubkey protobuf here
+                    if (field_len > 0 && ptr[0] == 0x08) {
+                        if (field_len <= sizeof(out_entry->pubkey_raw)) {
+                            memcpy(out_entry->pubkey_raw, ptr, field_len);
+                            out_entry->pubkey_raw_len = field_len;
+                            parse_libp2p_pubkey(ptr, field_len, out_entry);
+                        }
+                    } else if (field_len <= sizeof(out_entry->signature_v2)) {
+                        memcpy(out_entry->signature_v2, ptr, field_len);
+                        out_entry->sig_v2_len = field_len;
+                    }
+                    break;
+                case 9: // spec: data (canonical V2 CBOR payload)
                     if (field_len < sizeof(out_entry->data_payload)) {
                         memcpy(out_entry->data_payload, ptr, field_len);
                         out_entry->data_payload_len = field_len;
@@ -117,7 +140,7 @@ int ipfs_namesys_verify_entry_parse(const uint8_t *buffer, size_t size, struct I
         } else if (wire_type == 0) {
             uint64_t val = 0;
             if (!read_varint64(&ptr, &remaining, &val)) return 0;
-            if (field_number == 4) out_entry->sequence = val;
+            if (field_number == 5) out_entry->sequence = val;
             if (field_number == 6) out_entry->validity_nsec = val;
         } else {
             return 0;
@@ -131,7 +154,20 @@ int ipfs_namesys_verify_entry_parse(const uint8_t *buffer, size_t size, struct I
  * Verify the signature of a parsed IPNS entry.
  */
 int ipfs_namesys_verify_entry_signature(const struct IpnsVerifyEntry *entry) {
-    if (!entry || entry->sig_len == 0 || entry->data_payload_len == 0) return 0;
+    if (!entry || entry->data_payload_len == 0) return 0;
+    /* spec records carry signatureV2 (field 8); legacy records signed the
+     * prefixed data with the field-2 signature */
+    const uint8_t *sig = NULL;
+    size_t sig_len = 0;
+    if (entry->sig_v2_len > 0) {
+        sig = entry->signature_v2;
+        sig_len = entry->sig_v2_len;
+    } else if (entry->sig_len > 0) {
+        sig = entry->signature;
+        sig_len = entry->sig_len;
+    } else {
+        return 0;
+    }
 
     size_t signed_msg_len = IPNS_SIG_PREFIX_LEN + entry->data_payload_len;
     uint8_t *signed_msg = (uint8_t *)malloc(signed_msg_len);
@@ -144,21 +180,23 @@ int ipfs_namesys_verify_entry_signature(const struct IpnsVerifyEntry *entry) {
 
     switch (entry->key_type) {
         case IPFS_KEY_TYPE_RSA: {
+            if (entry->pubkey_bytes_len == 0)
+                break; /* no key material — fail verification, never hand mbedtls a NULL DER */
             struct RsaPublicKey rsa_pk;
             rsa_pk.der = (unsigned char*)entry->pubkey_bytes;
             rsa_pk.der_length = entry->pubkey_bytes_len;
-            verified = libp2p_crypto_rsa_verify(&rsa_pk, signed_msg, signed_msg_len, entry->signature);
+            verified = libp2p_crypto_rsa_verify(&rsa_pk, signed_msg, signed_msg_len, sig);
             break;
         }
         case IPFS_KEY_TYPE_ED25519:
             verified = ipfs_crypto_verify_ed25519(entry->pubkey_bytes, entry->pubkey_bytes_len,
                                                    signed_msg, signed_msg_len,
-                                                   entry->signature, entry->sig_len);
+                                                   sig, sig_len);
             break;
         case IPFS_KEY_TYPE_SECP256K1:
             verified = ipfs_crypto_verify_secp256k1(entry->pubkey_bytes, entry->pubkey_bytes_len,
                                                      signed_msg, signed_msg_len,
-                                                     entry->signature, entry->sig_len);
+                                                     sig, sig_len);
             break;
         default:
             fprintf(stderr, "[IPNS Crypt] Unsupported public key type: %d\n", entry->key_type);

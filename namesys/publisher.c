@@ -10,6 +10,7 @@
 #include "ipfs/util/errs.h"
 #include "ipfs/util/time.h"
 #include "ipfs/namesys/pb.h"
+#include "ipfs/ipld/dag_cbor.h"
 #include "ipfs/namesys/verify.h"
 #include "ipfs/namesys/publisher.h"
 
@@ -287,37 +288,62 @@ int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
 	*entry->sequence = next_sequence;
 	libp2p_logger_debug("name", "publish: sequence=%llu\n", (unsigned long long)next_sequence);
 
-	// Sign the entry
+	// Sign the entry — spec ipns_entry.proto (#48.1):
+	//   field 2 signatureV1 = sign(value || validity || validityType)  [unprefixed]
+	//   field 9 data        = CBOR map {Value, Validity, ValidityType, Sequence}
+	//   field 8 signatureV2 = sign("ipns-signature:" || data)
+	//   field 7 pubKey      = libp2p pubkey protobuf (RSA)
 	sig_data = ipns_entry_data_for_sig(entry);
-
-    if (sig_data) {
-        entry->data = strdup(sig_data);
-        if (entry->data) {
-            entry->data_size = strlen(sig_data);
-        }
-    }
 	if (!sig_data) {
 		goto exit;
 	}
-	/* V2 records sign "ipns-signature:" + the canonical IPNS record bytes. */
-	if (signed_msg) free(signed_msg);
-	signed_msg = malloc(IPNS_SIG_PREFIX_LEN + (entry->data_size ? entry->data_size : strlen(sig_data)));
-	if (!signed_msg) {
-		goto exit;
-	}
-	memcpy(signed_msg, IPNS_SIG_PREFIX, IPNS_SIG_PREFIX_LEN);
-	if (entry->data && entry->data_size > 0) {
-		memcpy(signed_msg + IPNS_SIG_PREFIX_LEN, entry->data, entry->data_size);
-	} else {
-		memcpy(signed_msg + IPNS_SIG_PREFIX_LEN, sig_data, strlen(sig_data));
-	}
-	const size_t signed_msg_len = IPNS_SIG_PREFIX_LEN + (entry->data_size ? entry->data_size : strlen(sig_data));
-	if (!libp2p_crypto_rsa_sign(&local_node->identity->private_key, signed_msg, signed_msg_len, &signature, &signature_size)) {
+	/* V1 signature: unprefixed concatenation (kubo verifies exactly this). */
+	if (!libp2p_crypto_rsa_sign(&local_node->identity->private_key, sig_data, strlen(sig_data), &signature, &signature_size)) {
 		goto exit;
 	}
 	entry->signature = (char*)signature;
 	entry->signature_size = signature_size;
 	signature = NULL; // ownership transferred to entry
+
+	/* V2 data payload: CBOR map of the signed fields. */
+	{
+		struct DagCborValue* dmap = dag_cbor_value_new_map();
+		if (dmap == NULL)
+			goto exit;
+		dag_cbor_value_map_set(dmap, "Value",
+			dag_cbor_value_new_bytes((const uint8_t*)entry->value, entry->value ? strlen(entry->value) : 0));
+		dag_cbor_value_map_set(dmap, "Validity",
+			dag_cbor_value_new_bytes((const uint8_t*)entry->validity, entry->validity ? strlen(entry->validity) : 0));
+		dag_cbor_value_map_set(dmap, "ValidityType",
+			dag_cbor_value_new_int(entry->validityType ? *entry->validityType : 0));
+		dag_cbor_value_map_set(dmap, "Sequence",
+			dag_cbor_value_new_int(entry->sequence ? (int64_t)*entry->sequence : 0));
+		uint8_t* cbor = NULL;
+		size_t cbor_len = 0;
+		int cok = dag_cbor_encode(dmap, &cbor, &cbor_len);
+		dag_cbor_value_free(dmap);
+		if (!cok || cbor == NULL)
+			goto exit;
+		entry->data = (char*)cbor;
+		entry->data_size = cbor_len;
+	}
+
+	/* V2 signature: "ipns-signature:" + the data payload bytes. */
+	if (signed_msg) free(signed_msg);
+	signed_msg = malloc(IPNS_SIG_PREFIX_LEN + entry->data_size);
+	if (!signed_msg) {
+		goto exit;
+	}
+	memcpy(signed_msg, IPNS_SIG_PREFIX, IPNS_SIG_PREFIX_LEN);
+	memcpy(signed_msg + IPNS_SIG_PREFIX_LEN, entry->data, entry->data_size);
+	const size_t signed_msg_len = IPNS_SIG_PREFIX_LEN + entry->data_size;
+	unsigned char* signature_v2 = NULL;
+	size_t signature_v2_size = 0;
+	if (!libp2p_crypto_rsa_sign(&local_node->identity->private_key, signed_msg, signed_msg_len, &signature_v2, &signature_v2_size)) {
+		goto exit;
+	}
+	entry->signature_v2 = (char*)signature_v2;
+	entry->signature_v2_size = signature_v2_size;
 
 	/* Embed the publisher's public key for IPNS V2 verification. */
 	struct PublicKey publisher_public_key;

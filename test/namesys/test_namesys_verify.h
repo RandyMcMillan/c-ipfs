@@ -11,7 +11,7 @@
  * Build a minimal IPNS entry protobuf:
  * Field 1 (value): "test-value"
  * Field 2 (signature): 64 zero bytes
- * Field 4 (sequence): 42
+ * Field 5 (sequence): 42 (spec field number)
  * Field 5 (pubKey): libp2p PublicKey protobuf with Ed25519 type + 32-byte key
  * Field 7 (data): "test-data"
  */
@@ -31,8 +31,8 @@ static size_t build_ipns_entry_protobuf(uint8_t *buf, size_t buf_len) {
     memset(&buf[offset], 0, 64);
     offset += 64;
 
-    // Field 4: sequence = 42
-    buf[offset++] = (4 << 3) | 0;
+    // Field 5: sequence = 42 (spec: 4=validity bytes, 5=sequence varint)
+    buf[offset++] = (5 << 3) | 0;
     buf[offset++] = 42;
 
     // Field 5: pubKey = libp2p PublicKey protobuf
@@ -252,8 +252,8 @@ int test_namesys_verify_entry_signature_valid_ed25519(void) {
     memcpy(&buf[offset], sig, sig_len);
     offset += sig_len;
 
-    // Field 4: sequence = 1
-    buf[offset++] = (4 << 3) | 0;
+    // Field 5: sequence = 1 (spec field number)
+    buf[offset++] = (5 << 3) | 0;
     buf[offset++] = 1;
 
     // Field 5: pubKey = libp2p PublicKey protobuf (Ed25519 type + 32-byte key)
@@ -411,7 +411,7 @@ int test_namesys_verify_entry_signature_valid_rsa(void) {
     memcpy(&buf[offset], sig, sig_len);
     offset += sig_len;
 
-    buf[offset++] = (4 << 3) | 0;
+    buf[offset++] = (5 << 3) | 0;
     buf[offset++] = 1;
 
     struct PublicKey public_key;
