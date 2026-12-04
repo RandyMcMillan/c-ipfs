@@ -157,8 +157,12 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 							if (r <= 0) break;
 							got += (size_t)r;
 						}
-						if (got == (size_t)v)
-							libp2p_message_protobuf_decode(frame, got, &ret);
+						if (got == (size_t)v) {
+							if (!libp2p_message_protobuf_decode(frame, got, &ret))
+								DBG_SCOPE("online", "dht_v2: reply frame (%zu bytes) failed to decode\n", got);
+						} else {
+							DBG_SCOPE("online", "dht_v2: reply frame short read %zu/%llu\n", got, (unsigned long long)v);
+						}
 						free(frame);
 					}
 				}
@@ -1003,6 +1007,24 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 			struct PeerEntry* pe = (struct PeerEntry*)e->item;
 			if (pe == NULL || pe->peer == NULL || pe->peer->id == NULL)
 				continue;
+			/* skip ourselves and all-'1' placeholder ids (base58 of
+			 * zero-filled ids from session registration) — they crowd the
+			 * ask budget out and dialing self loops the query back.
+			 * peer->id is id_size bytes, NOT NUL-terminated: never strcmp. */
+			if (routing->local_node->identity != NULL && routing->local_node->identity->peer != NULL &&
+			    routing->local_node->identity->peer->id != NULL) {
+				const char* self_id = routing->local_node->identity->peer->id;
+				size_t self_len = strlen(self_id);
+				if (pe->peer->id_size == self_len && memcmp(pe->peer->id, self_id, self_len) == 0)
+					continue;
+			}
+			{
+				size_t ones = 0;
+				while (ones < pe->peer->id_size && pe->peer->id[ones] == '1')
+					ones++;
+				if (ones > 20)
+					continue;
+			}
 			/* no is_connected filter: v2-session peers don't always carry the
 			 * legacy connection_type flag (#42); get_peer_value fails fast on
 			 * genuinely unreachable peers */
