@@ -60,6 +60,7 @@ struct HttpRequest* ipfs_core_http_request_new() {
 		result->arguments = libp2p_utils_vector_new(1);
 		result->data = NULL;
 		result->data_size = 0;
+		result->filename = NULL;
 	}
 	return result;
 }
@@ -89,6 +90,8 @@ void ipfs_core_http_request_free(struct HttpRequest* request) {
 		}
 		if (request->data != NULL)
 			free(request->data);
+		if (request->filename != NULL)
+			free(request->filename);
 		free(request);
 	}
 }
@@ -1924,14 +1927,36 @@ static int ipfs_core_http_process_add(struct IpfsNode* local_node, struct HttpRe
 	if (!*response) return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
-	int bytes_needed = 128 + strlen(hash_str);
+	/* kubo parity: Name echoes the uploaded part's filename (basename),
+	 * empty for raw-body posts. JSON-escaped. */
+	char name_esc[512];
+	{
+		const char* nm = request->filename != NULL ? request->filename : "";
+		const char* slash = strrchr(nm, '/');
+		if (slash != NULL)
+			nm = slash + 1;
+		size_t o = 0;
+		for (const char* s = nm; *s != '\0' && o + 7 < sizeof(name_esc); s++) {
+			unsigned char c = (unsigned char)*s;
+			if (c == '"' || c == '\\') {
+				name_esc[o++] = '\\';
+				name_esc[o++] = (char)c;
+			} else if (c < 0x20) {
+				o += snprintf(name_esc + o, sizeof(name_esc) - o, "\\u%04x", c);
+			} else {
+				name_esc[o++] = (char)c;
+			}
+		}
+		name_esc[o] = '\0';
+	}
+	int bytes_needed = 128 + strlen(hash_str) + (int)strlen(name_esc);
 	res->bytes = (uint8_t*)malloc(bytes_needed);
 	if (!res->bytes) {
 		ipfs_core_http_response_free(res);
 		*response = NULL;
 		return 0;
 	}
-	snprintf((char*)res->bytes, bytes_needed, "{\"Name\":\"\",\"Hash\":\"%s\",\"Size\":\"%zu\"}", hash_str, bytes_written);
+	snprintf((char*)res->bytes, bytes_needed, "{\"Name\":\"%s\",\"Hash\":\"%s\",\"Size\":\"%zu\"}", name_esc, hash_str, bytes_written);
 	res->bytes_size = strlen((char*)res->bytes);
 	return 1;
 }

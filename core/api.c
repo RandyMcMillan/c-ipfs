@@ -852,6 +852,8 @@ struct HttpRequest* api_build_http_request(struct s_request* req) {
 				memcpy(request->data, req->buf + req->boundary, req->boundary_size);
 				request->data_size = req->boundary_size;
 			}
+			if (req->filename != NULL)
+				request->filename = strdup(req->filename);
 		} else if (req->body_size > 0) {
 			request->data = (uint8_t*)malloc(req->body_size);
 			if (request->data) {
@@ -1120,7 +1122,8 @@ void *api_connection_thread (void *ptr)
 						memcpy(boundary, p, len);
 						boundary[len] = '\0';
 
-						p = boundary_find(req.buf + req.body, boundary, NULL, NULL);
+						req.filename = NULL;
+						p = boundary_find(req.buf + req.body, boundary, &req.filename, NULL);
 						if (p) {
 							req.boundary_size = boundary_size(p, boundary, req.size - (p - req.buf));
 							if (req.boundary_size > 0) {

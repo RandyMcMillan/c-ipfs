@@ -43,6 +43,7 @@ struct s_request {
 	size_t body_size;
 	int boundary;
 	size_t boundary_size;
+	char *filename; // multipart part's filename, borrowed from buf (NULL if none)
 };
 
 #define API_V0_START	"/api/v0/"

@@ -20,6 +20,7 @@ struct HttpRequest {
 	struct Libp2pVector* arguments; // a collection of chars that are arguments
 	uint8_t* data; // POST body or multipart file data
 	size_t data_size;
+	char* filename; // multipart file part's filename (owned), or NULL
 };
 
 /***

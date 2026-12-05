@@ -112,7 +112,7 @@ static char* read_full_request(int fd, size_t* out_len)
 /* multipart/form-data: copy the first part's content (kubo's pubsub pub
  * uploads the message as a file part). Same helpers + limits as api.c's
  * listener (text payloads; NUL bytes in binary parts truncate). */
-static uint8_t* multipart_first_part(char* head, size_t head_len, char* body, size_t body_len, size_t* out_len)
+static uint8_t* multipart_first_part(char* head, size_t head_len, char* body, size_t body_len, size_t* out_len, char** fname_out)
 {
     const char* ct = header_value(head, head_len, "Content-Type");
     if (!ct || strncasecmp(ct, "multipart/form-data", 19) != 0)
@@ -132,7 +132,7 @@ static uint8_t* multipart_first_part(char* head, size_t head_len, char* body, si
     boundary[i] = '\0';
     if (i == 0)
         return NULL;
-    char* content = boundary_find(body, boundary, NULL, NULL);
+    char* content = boundary_find(body, boundary, fname_out, NULL);
     if (!content || content < body || (size_t)(content - body) >= body_len)
         return NULL;
     size_t clen = boundary_size(content, boundary, body_len - (size_t)(content - body));
@@ -301,7 +301,10 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
             size_t head_len = (size_t)(body - buffer);
             size_t body_len = bytes - head_len;
             if (body_len > 0) {
-                request->data = multipart_first_part(buffer, head_len, body, body_len, &request->data_size);
+                char* part_fname = NULL;
+                request->data = multipart_first_part(buffer, head_len, body, body_len, &request->data_size, &part_fname);
+                if (request->data && part_fname != NULL)
+                    request->filename = strdup(part_fname);
                 if (!request->data) {
                     request->data = (uint8_t*)malloc(body_len);
                     if (request->data) {
