@@ -19,7 +19,7 @@ gcc -O0 -Iinclude -Ic-libp2p/include -Ic-libp2p/v2/include -Ic-libp2p/c-multihas
     -Ic-libnostr/include -Ic-libnostr/build/include -std=gnu99 \
     -I/opt/homebrew/opt/openssl/include \
     -o "$PROBE" test/test_ffi_pubsub_probe.c \
-    blocks/*.o car/*.o cid/*.o cmd/cli.o cmd/ipfs/init.o cmd/ipfs/id.o cmd/ipfs/get.o \
+    blocks/*.o bitcoin/*.o car/*.o cid/*.o cmd/cli.o cmd/ipfs/init.o cmd/ipfs/id.o cmd/ipfs/get.o \
     cmd/ipfs/dag.o cmd/ipfs/tui.o cmd/ipfs/verbs.o cmd/ipfs/sync.o cmd/ipfs/commit.o cmd/ipfs/nostr.o \
     commands/*.o commands/cli/*.o \
     core/*.o crypto/*.o datastore/*.o dnslink/*.o exchange/bitswap/*.o ffi/*.o flatfs/*.o \
