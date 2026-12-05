@@ -568,6 +568,8 @@ static void pubsub_outbound_drop(struct pubsub_outbound_entry *e) {
  * until something else re-dialed.) NOTE: blocks for the dial timeout on
  * the caller's thread (announce loop or inbound handler) — acceptable for
  * the mini-hub; async re-dial is #17b-proper territory. */
+static pthread_mutex_t pubsub_redial_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static struct YamuxSession *pubsub_redial(struct IpfsNode *node, const char *peer) {
     if (node == NULL || node->peerstore == NULL || node->identity == NULL)
         return NULL;
@@ -584,10 +586,22 @@ static struct YamuxSession *pubsub_redial(struct IpfsNode *node, const char *pee
     char *p2p = strstr(base, "/p2p/");
     if (p2p != NULL)
         *p2p = 0;
+    /* Serialize + re-check (#49 heal gate): concurrent announce passes
+     * (loop + session-up kick) double-dialed, and two same-direction
+     * sessions get superseded to death — both readers exited the same
+     * second and the heal never converged. dial_cached's own cache check
+     * races the same way, so the re-check must happen under our lock. */
     struct YamuxSession *session = NULL;
-    if (ipfs_v2_dial_cached(base, peer, &node->identity->private_key, node, &session) != 0)
-        return NULL;
-    libp2p_v2_logger_info("pubsub", "re-dialed %s on demand (session was gone)\n", peer);
+    pthread_mutex_lock(&pubsub_redial_lock);
+    session = ipfs_v2_listen_session_find(node, peer);
+    if (session == NULL)
+        session = ipfs_v2_dial_session_find(node, peer);
+    if (session == NULL &&
+        ipfs_v2_dial_cached(base, peer, &node->identity->private_key, node, &session) != 0)
+        session = NULL;
+    pthread_mutex_unlock(&pubsub_redial_lock);
+    if (session != NULL)
+        libp2p_v2_logger_info("pubsub", "re-dialed %s on demand (session was gone)\n", peer);
     return session;
 }
 
