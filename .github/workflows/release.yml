@@ -1,0 +1,135 @@
+name: Release
+
+# Publishes binaries and artifacts when a release tag lands.
+# Convention (AGENTS.md §Releases): every `release: vX.Y.Z` commit gets a
+# lightweight tag `vX.Y.Z`; pushing that tag triggers this workflow.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)publish, e.g. v0.1.54
+        type: string
+        required: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  HAS_LSQUIC: true
+
+jobs:
+  verify:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Tag must match VERSION file
+        id: ver
+        shell: bash
+        run: |
+          VERSION=$(cat VERSION)
+          if [ "$VERSION" != "${TAG#v}" ]; then
+            echo "error: tag $TAG does not match VERSION file ($VERSION)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  create-release:
+    needs: verify
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release (empty, notes generated)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists; uploading into it"
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag
+          fi
+
+  build:
+    needs: [verify, create-release]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ env.TAG }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/prepare-repo
+
+      - uses: ./.github/actions/install-build-deps
+
+      - name: Install patchelf (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        # make install uses patchelf to set the $ORIGIN/../lib/c-ipfs rpath;
+        # without it the shipped binary cannot find the bundled libp2p.
+        run: sudo apt-get install -y patchelf
+
+      - name: Build c-ipfs (clean, no shared cache)
+        shell: bash
+        run: make clean all
+
+      - uses: ./.github/actions/smoke-test-ipfs
+
+      - name: Stage install tree
+        shell: bash
+        run: make install PREFIX="$GITHUB_WORKSPACE/stage" BIN_NAME=c-ipfs
+
+      - name: Package tarball + checksum
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -e
+          case "$(uname -s)" in
+            Linux)  os=linux ;;
+            Darwin) os=darwin ;;
+            *) echo "unsupported OS: $(uname -s)"; exit 1 ;;
+          esac
+          case "$(uname -m)" in
+            x86_64)        arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "unsupported arch: $(uname -m)"; exit 1 ;;
+          esac
+          pkg="c-ipfs_${VERSION}_${os}_${arch}"
+          rm -rf "dist/$pkg"
+          mkdir -p dist
+          cp -R stage "dist/$pkg"
+          cp LICENSE README.md "dist/$pkg/"
+          tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+          (cd dist && shasum -a 256 "$pkg.tar.gz" > "$pkg.tar.gz.sha256")
+          ls -l dist
+
+      - name: Upload artifacts to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: gh release upload "$TAG" dist/*.tar.gz dist/*.sha256 --clobber
