@@ -148,6 +148,32 @@ jobs:
           (cd dist && shasum -a 256 "$pkg.tar.gz" > "$pkg.tar.gz.sha256")
           ls -l dist
 
+      - name: Verify packaged tarball (extract, rpath assertions, run)
+        shell: bash
+        run: |
+          set -e
+          t=$(mktemp -d)
+          tar -C "$t" -xzf dist/*.tar.gz
+          pkgroot=$(echo "$t"/c-ipfs_*)
+          # Both binaries must carry the install rpath — v0.1.54 shipped
+          # c-ipfswatch without it (the hardlink predated the
+          # install_name_tool/patchelf rewrite of the main binary).
+          case "$(uname -s)" in
+            Darwin)
+              for b in c-ipfs c-ipfswatch; do
+                otool -l "$pkgroot/bin/$b" | grep -q '@loader_path/../lib/c-ipfs' || { echo "error: $b missing install rpath"; exit 1; }
+              done
+              ;;
+            Linux)
+              for b in c-ipfs c-ipfswatch; do
+                readelf -d "$pkgroot/bin/$b" | grep -qF "\$ORIGIN/../lib/c-ipfs" || { echo "error: $b missing install rpath"; exit 1; }
+              done
+              ;;
+          esac
+          # End-to-end: the extracted binary must locate the bundled libp2p.
+          IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" init >/dev/null
+          IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" version
+
       - name: Upload artifacts to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
