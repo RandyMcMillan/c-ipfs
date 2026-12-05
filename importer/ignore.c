@@ -45,33 +45,57 @@ int ipfs_ignore_rules_empty(const struct IpfsIgnoreRules* rules) {
 int ipfs_ignore_rules_add_line(struct IpfsIgnoreRules* rules, const char* line, const char* base_rel) {
 	if (rules == NULL || line == NULL)
 		return 0;
-	/* trim trailing whitespace/CR */
 	char buf[1024];
 	snprintf(buf, sizeof(buf), "%s", line);
+	/* trim EOL always; other trailing whitespace only when not
+	 * backslash-escaped (git's trailing-space rule — the matcher
+	 * unescapes "\ " to a literal space) */
 	size_t len = strlen(buf);
-	while (len > 0 && (buf[len-1] == '\n' || buf[len-1] == '\r' || buf[len-1] == ' ' || buf[len-1] == '\t'))
+	while (len > 0 && (buf[len-1] == '\n' || buf[len-1] == '\r'))
 		buf[--len] = '\0';
-	if (len == 0 || buf[0] == '#')
+	while (len > 0 && (buf[len-1] == ' ' || buf[len-1] == '\t')) {
+		size_t bs = 0, i = len - 1;
+		while (i > 0 && buf[i-1] == '\\') {
+			bs++;
+			i--;
+		}
+		if (bs % 2 == 1)
+			break;
+		buf[--len] = '\0';
+	}
+	if (len == 0)
 		return 0;
 
 	struct ignore_rule* r = (struct ignore_rule*)calloc(1, sizeof(*r));
 	if (r == NULL)
 		return 0;
-	const char* p = buf;
+	char* p = buf;
 	if (*p == '!') {
 		r->negated = 1;
 		p++;
 	}
-	if (*p == '\\' && (p[1] == '#' || p[1] == '!'))
-		p++; /* escaped leading marker */
-	len = strlen(p);
-	if (len == 0 || *p == '#') {
+	if (p[0] == '\\' && (p[1] == '#' || p[1] == '!')) {
+		p++; /* escaped leading marker: a literal, not comment/negation */
+	} else if (*p == '#') {
 		free(r);
 		return 0;
 	}
-	/* kubo's matcher has no gitignore dir-only semantics: a trailing '/'
-	 * stays in the pattern, where it matches nothing (relpaths never end
-	 * with '/'). Mirrored deliberately for CID parity. */
+	len = strlen(p);
+	if (len == 0) {
+		free(r);
+		return 0;
+	}
+	/* git dir-only rule: a trailing '/' restricts the match to
+	 * directories (gitignore alignment, owner decision 2026-12-04 —
+	 * replaces the old deliberate match-nothing behavior) */
+	if (p[len-1] == '/') {
+		r->dir_only = 1;
+		p[--len] = '\0';
+		if (len == 0) {
+			free(r);
+			return 0;
+		}
+	}
 	if (p[0] == '/') {
 		r->anchored = 1;
 		p++;
@@ -113,7 +137,44 @@ int ipfs_ignore_rules_load_file(struct IpfsIgnoreRules* rules, const char* path,
 	return added;
 }
 
-/* glob match within one path segment: * ? and literal chars */
+/* [...] character class per wildmatch: optional '!'/'^' negation, 'a-z'
+ * ranges, ']' literal when first, backslash escapes. On success sets
+ * *end_out past the closing ']' and returns 0/1 for no-match/match;
+ * returns -1 when the class is unterminated ('[' is then a literal). */
+static int class_match_one(const char* pat, char c, const char** end_out) {
+	const char* p = pat + 1;
+	int negate = 0, matched = 0, first = 1, have_prev = 0;
+	char prev = 0;
+	if (*p == '!' || *p == '^') {
+		negate = 1;
+		p++;
+	}
+	while (*p != '\0' && (first || *p != ']')) {
+		first = 0;
+		if (*p == '\\' && p[1] != '\0')
+			p++;
+		if (*p == '-' && have_prev && p[1] != '\0' && p[1] != ']') {
+			char hi = p[1];
+			if ((unsigned char)c >= (unsigned char)prev && (unsigned char)c <= (unsigned char)hi)
+				matched = 1;
+			p += 2;
+			have_prev = 0;
+			prev = 0;
+			continue;
+		}
+		if (*p == c)
+			matched = 1;
+		prev = *p;
+		have_prev = 1;
+		p++;
+	}
+	if (*p != ']')
+		return -1;
+	*end_out = p + 1;
+	return matched != negate;
+}
+
+/* glob match within one path segment: * ? [...] and literal chars */
 static int seg_match(const char* pat, const char* str) {
 	if (*pat == '\0')
 		return *str == '\0';
@@ -127,6 +188,17 @@ static int seg_match(const char* pat, const char* str) {
 	}
 	if (*pat == '?')
 		return *str != '\0' && seg_match(pat + 1, str + 1);
+	if (*pat == '[') {
+		if (*str == '\0')
+			return 0;
+		const char* after = NULL;
+		int m = class_match_one(pat, *str, &after);
+		if (m < 0)
+			return *str == '[' && seg_match(pat + 1, str + 1);
+		if (!m)
+			return 0;
+		return seg_match(after, str + 1);
+	}
 	if (*pat == '\\' && pat[1] != '\0')
 		pat++; /* escaped literal */
 	return *pat == *str && seg_match(pat + 1, str + 1);

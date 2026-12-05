@@ -5,14 +5,18 @@
 /**
  * gitignore-style ignore rules for recursive add (#35).
  *
- * Supported syntax (gitignore subset, kubo-compatible):
+ * Supported syntax (gitignore subset, aligned with git's conventions per
+ * the owner decision of 2026-12-04):
  *   - one pattern per line; blank lines and '#' comments skipped
- *   - '!' negates (last matching rule wins)
+ *   - '!' negates (last matching rule wins); '\#' and '\!' escape a
+ *     leading literal marker; backslash escapes any char in a pattern
+ *   - trailing whitespace is stripped unless backslash-escaped
  *   - trailing '/' restricts the rule to directories
  *   - a pattern without '/' matches the basename at any depth
  *   - a pattern with '/' is anchored to the rules' base directory
  *   - '*' matches within a path segment, '?' one character, '**' any
- *     number of whole segments
+ *     number of whole segments, '[...]' character classes with ranges
+ *     and '!'/'^' negation
  */
 struct IpfsIgnoreRules;
 

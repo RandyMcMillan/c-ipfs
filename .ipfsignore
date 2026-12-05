@@ -2,10 +2,10 @@
 # `c-ipfs sync`, and `ipfswatch`. Syntax: gitignore subset — one pattern
 # per line; lines starting with '#' are comments and blank lines are
 # skipped; '*' within a path segment, '**' across segments, '?' one char,
-# '!' re-includes (last match wins), patterns without '/' match basenames
-# at any depth, patterns with '/' anchor to this file's directory. No
-# trailing-'/' dir rules (they match nothing in our matcher). This file
-# itself is never added.
+# '[...]' classes, '!' re-includes (last match wins), '\' escapes a
+# literal, trailing '/' restricts a rule to directories, patterns without
+# '/' match basenames at any depth, patterns with '/' anchor to this
+# file's directory. This file itself is never added.
 #
 # The repo's .gitignore is whitelist-style (ignore-everything + re-include),
 # which does not translate to this matcher — so this is an explicit

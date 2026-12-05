@@ -45,10 +45,11 @@ static void watch_usage(FILE* out) {
         "  --once              add every file under the paths once, then exit\n");
 }
 
-/* per-root .ipfsignore state — our #35 convention (gitignore subset; NOT a
- * kubo feature — kubo has no .ipfsignore at all): the rules file lives at
- * the walk root, patterns filter the walk, and edits are picked up on the
- * next scan (mtime+size checked per cycle). */
+/* per-root .ipfsignore state — our #35 convention (kubo has experimental
+ * --ignore-rules-path but never auto-reads the file; probe-verified
+ * 2026-12-04): the rules file lives at the walk root, patterns filter the
+ * walk, and edits are picked up on the next scan (mtime+size per cycle;
+ * stat follows a symlinked .ipfsignore, e.g. -> .gitignore). */
 struct watch_ignore {
     struct IpfsIgnoreRules* rules;
     time_t mtime;
