@@ -17,6 +17,14 @@ typedef struct {
     long height;        /* median advertised tip height, -1 when unknown */
     int responders;     /* how many peers answered the handshake */
     int agree;          /* responders within +/-2 blocks of the median */
+    /* PoW-verified tip from the getheaders walk (the crawler pattern):
+     * every walked header's linkage + target verified; tip_hash is in
+     * display byte order reversed (internal order) */
+    int have_tip;
+    long tip_height;    /* height derived from the header walk */
+    unsigned char tip_hash[32];
+    int tip_agree;      /* other responders whose walked tip matched exactly */
+    int pow_verified;   /* headers that passed the PoW target check */
 } IpfsBtcCadence;
 
 /* Query up to n_hosts bitcoin nodes (hostnames or IPs; each on `port`,

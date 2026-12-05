@@ -19,6 +19,12 @@ int main(void) {
     printf("responders=%d agree=%d median_height=%ld\n", c.responders, c.agree, c.height);
     if (c.responders == 0) { printf("SKIP: no bitcoin seeds reachable\n"); return 77; }
     if (!ok) { printf("FAIL: no height consensus\n"); return 1; }
+    if (!c.have_tip || c.pow_verified < 1) { printf("FAIL: no PoW-verified tip walk\n"); return 1; }
+    if (c.tip_agree < 1) { printf("FAIL: no second responder agreed on the tip hash\n"); return 1; }
+    printf("tip: height %ld hash ", c.tip_height);
+    for (int i = 31; i >= 0; i--) printf("%02x", c.tip_hash[i]);
+    printf(" (%d headers PoW-verified, %d peers agree on the exact tip)\n",
+           c.pow_verified, c.tip_agree + 1);
     printf("PASS: bitcoin cadence height %ld (%d/%d agree)\n", c.height, c.agree, c.responders);
     return 0;
 }
