@@ -7,7 +7,7 @@ endif
 
 LFLAGS = 
 DEPS = 
-OBJS = errs.o time.o thread_pool.o errs_impl.o
+OBJS = errs.o time.o thread_pool.o errs_impl.o weeble.o
 
 %.o: %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CFLAGS)

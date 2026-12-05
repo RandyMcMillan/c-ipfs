@@ -77,7 +77,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../security/secio_noise_fallback.o \
 	../routing/nostr_hybrid_routing.o ../routing/dht_server_api.o \
 	../unixfs/unixfs.o ../unixfs/hamt.o \
-	../util/thread_pool.o ../util/time.o ../util/errs.o ../util/errs_impl.o \
+	../util/thread_pool.o ../util/time.o ../util/errs.o ../util/errs_impl.o ../util/weeble.o \
 	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o \
 	../rbsr/rbsr.o \
 	../nostril/sha256.o \
