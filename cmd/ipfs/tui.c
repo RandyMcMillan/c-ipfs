@@ -868,7 +868,7 @@ static void tui_rebuild(ui_t *u) {
 
 static int tui_help(void) {
 	printf(
-"c-ipfs tui — live node dashboard (alias: watch) — #43\n"
+"c-ipfs tui — live node dashboard — #43\n"
 "\n"
 "USAGE\n"
 "  c-ipfs tui [--help]\n"

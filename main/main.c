@@ -42,7 +42,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  log <dir|cid> Walk the commit history (oneline)\n");
 	fprintf(out, "  checkout <cid|/ipns/name> <dir>  Recreate a committed tree\n");
 	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
-	fprintf(out, "  tui           Live node dashboard (also: watch)\n");
+	fprintf(out, "  tui           Live node dashboard\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
 	fprintf(out, "  id            Show IPFS node identity\n");
 	fprintf(out, "  object get    Get a dag object\n");
@@ -331,7 +331,7 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("dag", argv[index]) == 0) {
 		return DAG;
 	}
-	if (strcmp("tui", argv[index]) == 0 || strcmp("watch", argv[index]) == 0) {
+	if (strcmp("tui", argv[index]) == 0) {
 		return TUI;
 	}
 	if (strcmp("version", argv[index]) == 0) {
