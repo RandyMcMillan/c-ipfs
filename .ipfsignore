@@ -1,0 +1,48 @@
+# .ipfsignore — c-ipfs's own convention (#35), honored by `c-ipfs add -r`,
+# `c-ipfs sync`, and `ipfswatch`. Syntax: gitignore subset — '*' within a
+# path segment, '**' across segments, '?' one char, '!' re-includes (last
+# match wins), patterns without '/' match basenames at any depth, patterns
+# with '/' anchor to this file's directory. No trailing-'/' dir rules
+# (they match nothing in our matcher). This file itself is never added.
+#
+# The repo's .gitignore is whitelist-style (ignore-everything + re-include),
+# which does not translate to this matcher — so this is an explicit
+# build-artifact blacklist instead. Nothing matched here is tracked in git.
+
+# in-tree build artifacts (every module compiles next to its sources)
+*.o
+*.d
+*.a
+*.dylib
+*.so
+*.o.tmp
+*.dSYM
+
+# built binaries (test sources keep their extensions and are re-included)
+/main/ipfs
+/main/ipfswatch
+/test/test_*
+!/test/*.c
+!/test/*.h
+!/test/*.sh
+!/test/*.md
+
+# vendored-dependency build trees (their sources stay)
+/boringssl/build-c-ipfs
+/libwebsockets/build-c-ipfs
+/c-libnostr/build
+
+# node tooling
+node_modules
+
+# runtime / scratch / OS junk
+.DS_Store
+*.log
+.genkit
+/tmp
+/test/tmp
+NEXT_PLAN.md
+test1.txt
+
+# VCS metadata (top-level .git dir and submodule .git files)
+.git
