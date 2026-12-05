@@ -453,4 +453,165 @@ int test_ffi_libp2p_host_connect_self(void) {
     return ret == 0;
 }
 
+/* ---------------------------------------------------------------------------
+ * #49 phase 5: start_api / start_gateway on FFI node handles
+ * --------------------------------------------------------------------------- */
+
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+static int ffi_http_get(uint16_t port, const char* path, char* out, size_t out_len) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin_port = htons(port);
+    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return 0;
+    }
+    char req[512];
+    int rn = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", path);
+    if (write(fd, req, (size_t)rn) != rn) {
+        close(fd);
+        return 0;
+    }
+    size_t total = 0;
+    for (;;) {
+        if (total >= out_len - 1) break;
+        ssize_t n = read(fd, out + total, out_len - 1 - total);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    out[total] = '\0';
+    close(fd);
+    return 1;
+}
+
+static int ffi_port_closed(uint16_t port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin_port = htons(port);
+    int rc = connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+    close(fd);
+    return rc != 0;
+}
+
+static int ffi_parse_port(const char* multiaddr, uint16_t* port, char* ip, size_t ip_len) {
+    unsigned int p = 0;
+    if (sscanf(multiaddr, "/ip4/%63[^/]/tcp/%u", ip, &p) != 2 || p == 0 || p > 65535)
+        return 0;
+    (void)ip_len;
+    *port = (uint16_t)p;
+    return 1;
+}
+
+static uint64_t ffi_boot_node(const char* path) {
+    rmrf(path);
+    if (ipfs_ffi_init_repo(path) != 0)
+        return 0;
+    return ipfs_ffi_node_start(path, 0);
+}
+
+int test_ffi_start_api_gateway(void) {
+    const char* tmp_a = "./tmp/test-ffi-api-a";
+    const char* tmp_b = "./tmp/test-ffi-api-b";
+    const char* tmp_c = "./tmp/test-ffi-api-c";
+    uint64_t a = 0, b = 0, c = 0;
+    char* addr_a = NULL, *addr_b = NULL, *gw_b = NULL, *api_addrs = NULL;
+    char* pid_a = NULL, *pid_b = NULL;
+    int ok = 0;
+    char buf[8192];
+    char ip[64];
+    uint16_t port_a = 0, port_b = 0, gw_port = 0;
+
+    a = ffi_boot_node(tmp_a);
+    b = ffi_boot_node(tmp_b);
+    if (!a || !b) goto out;
+
+    /* two nodes, each on an ephemeral loopback API port */
+    addr_a = ipfs_ffi_node_start_api(a, "/ip4/127.0.0.1/tcp/0");
+    addr_b = ipfs_ffi_node_start_api(b, "/ip4/127.0.0.1/tcp/0");
+    if (!addr_a || !addr_b) goto out;
+    if (!ffi_parse_port(addr_a, &port_a, ip, sizeof(ip)) || strcmp(ip, "127.0.0.1") != 0) goto out;
+    if (!ffi_parse_port(addr_b, &port_b, ip, sizeof(ip)) || strcmp(ip, "127.0.0.1") != 0) goto out;
+    if (port_a == port_b) goto out;
+
+    /* api_addrs reports the LIVE bound addr, not the config default */
+    api_addrs = ipfs_ffi_node_api_addrs(a);
+    if (!api_addrs || !strstr(api_addrs, addr_a)) goto out;
+
+    /* /api/v0/id on both, distinct peer ids */
+    pid_a = ipfs_ffi_node_peer_id(a);
+    pid_b = ipfs_ffi_node_peer_id(b);
+    if (!pid_a || !pid_b || strcmp(pid_a, pid_b) == 0) goto out;
+    if (!ffi_http_get(port_a, "/api/v0/id", buf, sizeof(buf))) goto out;
+    if (!strstr(buf, "200 OK") || !strstr(buf, pid_a)) goto out;
+    if (!ffi_http_get(port_b, "/api/v0/id", buf, sizeof(buf))) goto out;
+    if (!strstr(buf, "200 OK") || !strstr(buf, pid_b)) goto out;
+
+    /* pubsub ls on both (the pool's dashboard call) */
+    if (!ffi_http_get(port_a, "/api/v0/pubsub/ls", buf, sizeof(buf))) goto out;
+    if (!strstr(buf, "200 OK") || !strstr(buf, "Strings")) goto out;
+    if (!ffi_http_get(port_b, "/api/v0/pubsub/ls", buf, sizeof(buf))) goto out;
+    if (!strstr(buf, "200 OK") || !strstr(buf, "Strings")) goto out;
+
+    /* gateway on B: add content via FFI, fetch it back over HTTP */
+    gw_b = ipfs_ffi_node_start_gateway(b, "/ip4/127.0.0.1/tcp/0");
+    if (!gw_b) goto out;
+    if (!ffi_parse_port(gw_b, &gw_port, ip, sizeof(ip))) goto out;
+    {
+        const char* payload = "phase5 gateway payload";
+        char* cid = ipfs_ffi_unixfs_add_bytes(b, (const uint8_t*)payload, strlen(payload));
+        if (!cid) goto out;
+        char path[256];
+        snprintf(path, sizeof(path), "/ipfs/%s", cid);
+        ipfs_ffi_free_string(cid);
+        if (!ffi_http_get(gw_port, path, buf, sizeof(buf))) goto out;
+        if (!strstr(buf, "200 OK") || !strstr(buf, payload)) goto out;
+    }
+
+    /* clean stop: node_stop tears the listeners down (ports refuse) */
+    ipfs_ffi_node_stop(a); a = 0;
+    if (!ffi_port_closed(port_a)) goto out;
+    ipfs_ffi_node_stop(b); b = 0;
+    if (!ffi_port_closed(port_b) || !ffi_port_closed(gw_port)) goto out;
+
+    /* loopback guard: non-loopback API bind refused without the opt-in */
+    c = ffi_boot_node(tmp_c);
+    if (!c) goto out;
+    if (ipfs_ffi_node_start_api(c, "/ip4/0.0.0.0/tcp/0") != NULL) goto out;
+    if (strstr(ipfs_ffi_last_error(), "non-loopback") == NULL) goto out;
+    setenv("IPFS_FFI_ALLOW_NON_LOOPBACK_API", "1", 1);
+    char* addr_c = ipfs_ffi_node_start_api(c, "/ip4/0.0.0.0/tcp/0");
+    unsetenv("IPFS_FFI_ALLOW_NON_LOOPBACK_API");
+    if (!addr_c || strncmp(addr_c, "/ip4/0.0.0.0/tcp/", 17) != 0) {
+        if (addr_c) ipfs_ffi_free_string(addr_c);
+        goto out;
+    }
+    ipfs_ffi_free_string(addr_c);
+    ipfs_ffi_node_stop(c); c = 0;
+
+    ok = 1;
+out:
+    if (addr_a) ipfs_ffi_free_string(addr_a);
+    if (addr_b) ipfs_ffi_free_string(addr_b);
+    if (gw_b) ipfs_ffi_free_string(gw_b);
+    if (api_addrs) ipfs_ffi_free_string(api_addrs);
+    if (pid_a) ipfs_ffi_free_string(pid_a);
+    if (pid_b) ipfs_ffi_free_string(pid_b);
+    if (a) ipfs_ffi_node_stop(a);
+    if (b) ipfs_ffi_node_stop(b);
+    if (c) ipfs_ffi_node_stop(c);
+    return ok;
+}
+
 #endif /* TEST_FFI_H */

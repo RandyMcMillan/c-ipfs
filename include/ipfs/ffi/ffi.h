@@ -42,6 +42,13 @@ char* ipfs_ffi_node_peer_id(uint64_t handle);
 char* ipfs_ffi_node_listening_addrs(uint64_t handle);
 char* ipfs_ffi_node_id(uint64_t handle);
 
+/**
+ * JSON {"Strings":[api multiaddr]} — the LIVE bound address when the node
+ * has a running API listener (#49 phase 5), else the repo config
+ * Addresses.API value. Caller frees with ipfs_ffi_free_string.
+ */
+char* ipfs_ffi_node_api_addrs(uint64_t handle);
+
 /* ---------------------------------------------------------------------------
  * Swarm
  * --------------------------------------------------------------------------- */
@@ -104,6 +111,29 @@ int64_t ipfs_ffi_libp2p_host_close(uint64_t handle);
 char* ipfs_ffi_libp2p_host_peer_id(uint64_t handle);
 char* ipfs_ffi_libp2p_host_listening_addrs(uint64_t handle);
 int64_t ipfs_ffi_libp2p_host_connect(uint64_t handle, const char* addr);
+
+/* ---------------------------------------------------------------------------
+ * Serving (#49 phase 5)
+ * --------------------------------------------------------------------------- */
+
+/**
+ * kubo_node_start_api analogue: starts the node's writable CoreAPI listener.
+ * multiaddr is "/ip4/<ip>/tcp/<port>" (port 0 = ephemeral); NULL falls back
+ * to the repo config Addresses.API, then 127.0.0.1:5011. Loopback-only
+ * unless IPFS_FFI_ALLOW_NON_LOOPBACK_API is set (the CoreAPI is WRITABLE —
+ * gnostr-pool hard rule). Returns the bound multiaddr (caller frees with
+ * ipfs_ffi_free_string), or NULL with ipfs_ffi_last_error().
+ */
+char* ipfs_ffi_node_start_api(uint64_t handle, const char* multiaddr);
+
+/**
+ * kubo_node_start_gateway analogue: starts the node's gateway listener
+ * (/ipfs/, /ipns/, Blossom routes — no writable CoreAPI; safe to bind
+ * publicly by design). multiaddr NULL falls back to repo config
+ * Addresses.Gateway. Returns the bound multiaddr (caller frees with
+ * ipfs_ffi_free_string), or NULL with ipfs_ffi_last_error().
+ */
+char* ipfs_ffi_node_start_gateway(uint64_t handle, const char* multiaddr);
 
 /* ---------------------------------------------------------------------------
  * Commands (#49 phase 4)

@@ -324,6 +324,7 @@ int build_test_collection() {
 	add_test("test_ffi_block_put_get_stat", test_ffi_block_put_get_stat, 1);
 	add_test("test_ffi_node_id", test_ffi_node_id, 1);
 	add_test("test_ffi_run_command_on_node", test_ffi_run_command_on_node, 1);
+	add_test("test_ffi_start_api_gateway", test_ffi_start_api_gateway, 1);
 	add_test("test_ffi_empty_add_cat", test_ffi_empty_add_cat, 1);
 	add_test("test_ffi_nostr_generate_key", test_ffi_nostr_generate_key, 1);
 	add_test("test_ffi_nostr_get_public_key", test_ffi_nostr_get_public_key, 1);

@@ -17,6 +17,8 @@
 #include "ipfs/core/null.h"
 #include "ipfs/core/daemon.h"
 #include "ipfs/core/http_request.h"
+#include "ipfs/core/api_kubo_rpc.h"
+#include "ipfs/core/gateway.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/core/builder.h"
 #include "ipfs/repo/init.h"
@@ -230,11 +232,19 @@ int64_t ipfs_ffi_node_stop(uint64_t handle) {
     nodes[handle - 1] = NULL;
     pthread_mutex_unlock(&nodes_mutex);
 
+    /* Listeners hold the node pointer — stop serving before anything else
+     * (#49 phase 5). */
+    if (h->node != NULL) {
+        ipfs_http_rpc_stop(h->node);
+        ipfs_gateway_stop(h->node);
+    }
+
     /* Online nodes run a DETACHED swarm-listen thread with no shutdown
      * signaling (the daemon's model: the process exits). Freeing the node
      * under that thread segfaults (ipfs_null_listen UAF) — online nodes are
      * process-lifetime for now: stop deregisters the handle and leaks the
-     * node deliberately. Phase 5 (#49) owns real shutdown signaling. */
+     * node deliberately. The API/gateway listeners above DO stop cleanly;
+     * the swarm listener shutdown is the remaining piece. */
     if (!(h->online && h->node != NULL))
         ipfs_node_free(h->node);
     free(h);
@@ -1683,15 +1693,27 @@ int64_t ipfs_ffi_init_repo_with_config(const char* repo_path, const char* config
     return 0;
 }
 
-/* JSON {"Strings":[api multiaddr]} from the node's repo config */
+/* JSON {"Strings":[api multiaddr]} — the LIVE bound address when the node
+ * has a running API listener (#49 phase 5), else the repo config value. */
 char* ipfs_ffi_node_api_addrs(uint64_t handle) {
     struct IpfsNode* node = node_lookup(handle);
-    if (node == NULL || node->repo == NULL || node->repo->config == NULL ||
-        node->repo->config->addresses == NULL || node->repo->config->addresses->api == NULL) {
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return NULL;
+    }
+    char bound[128];
+    const char* api = NULL;
+    if (ipfs_http_rpc_bound_addr(node, bound, sizeof(bound))) {
+        api = bound;
+    } else if (node->repo != NULL && node->repo->config != NULL &&
+               node->repo->config->addresses != NULL &&
+               node->repo->config->addresses->api != NULL) {
+        api = node->repo->config->addresses->api;
+    }
+    if (api == NULL) {
         set_error("no api address for handle %llu", (unsigned long long)handle);
         return NULL;
     }
-    const char* api = node->repo->config->addresses->api;
     size_t n = strlen(api) + 32;
     char* out = (char*)malloc(n);
     if (out == NULL) {
@@ -1701,6 +1723,69 @@ char* ipfs_ffi_node_api_addrs(uint64_t handle) {
     snprintf(out, n, "{\"Strings\":[\"%s\"]}", api);
     clear_error();
     return out;
+}
+
+/* ---------------------------------------------------------------------------
+ * Serving (#49 phase 5)
+ * --------------------------------------------------------------------------- */
+
+/* The writable CoreAPI must never bind off-loopback for an embedder unless
+ * it explicitly opts in (gnostr-pool hard rule — its AGENTS.md §Security:
+ * "Node::start_api exposes the WRITABLE Kubo CoreAPI — bind loopback only,
+ * never a public address"). */
+static int ffi_api_loopback_only(void) {
+    const char* v = getenv("IPFS_FFI_ALLOW_NON_LOOPBACK_API");
+    return !(v != NULL && v[0] != '\0' && strcmp(v, "0") != 0);
+}
+
+/* kubo_node_start_api analogue: starts the node's CoreAPI listener.
+ * multiaddr "/ip4/<ip>/tcp/<port>" (port 0 = ephemeral); NULL → repo config
+ * Addresses.API → 127.0.0.1:5011. Loopback-only unless
+ * IPFS_FFI_ALLOW_NON_LOOPBACK_API is set. Returns the bound multiaddr
+ * (caller frees with ipfs_ffi_free_string), NULL on failure. */
+char* ipfs_ffi_node_start_api(uint64_t handle, const char* multiaddr) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return NULL;
+    }
+    if (!ipfs_http_rpc_start(node, multiaddr, ffi_api_loopback_only())) {
+        set_error("start_api failed for handle %llu (bad address, port in use, non-loopback refused, or already running)",
+                  (unsigned long long)handle);
+        return NULL;
+    }
+    char bound[128];
+    if (!ipfs_http_rpc_bound_addr(node, bound, sizeof(bound))) {
+        set_error("start_api succeeded but bound addr unreadable");
+        return NULL;
+    }
+    clear_error();
+    return strdup(bound);
+}
+
+/* kubo_node_start_gateway analogue: starts the node's gateway listener
+ * (/ipfs/, /ipns/, Blossom — no writable CoreAPI; the pool's public-safe
+ * server, so no loopback guard here). multiaddr NULL → repo config
+ * Addresses.Gateway. Returns the bound multiaddr (caller frees with
+ * ipfs_ffi_free_string), NULL on failure. */
+char* ipfs_ffi_node_start_gateway(uint64_t handle, const char* multiaddr) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return NULL;
+    }
+    if (!ipfs_gateway_start(node, multiaddr, 0)) {
+        set_error("start_gateway failed for handle %llu (bad address, port in use, or already running)",
+                  (unsigned long long)handle);
+        return NULL;
+    }
+    char bound[128];
+    if (!ipfs_gateway_bound_addr(node, bound, sizeof(bound))) {
+        set_error("start_gateway succeeded but bound addr unreadable");
+        return NULL;
+    }
+    clear_error();
+    return strdup(bound);
 }
 
 /* ---------------------------------------------------------------------------
