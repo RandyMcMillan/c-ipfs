@@ -82,12 +82,8 @@ int ipfs_daemon_start(char* repo_path) {
     }
 
     /* Dedicated HTTP gateway on Addresses.Gateway (/ipfs/, /ipns/ serving);
-     * exits immediately when no Gateway address is configured. */
-    {
-        pthread_t gw_tid;
-        if (pthread_create(&gw_tid, NULL, ipfs_gateway_listen_thread, (void*)local_node) == 0)
-            pthread_detach(gw_tid);
-    }
+     * no-op when no Gateway address is configured. */
+    ipfs_gateway_start(local_node, NULL, 0);
 
     /* mDNS LAN discovery (Discovery.MDNS.Enabled, kubo default true):
      * announces us on 224.0.0.251:5353 and dials discovered peers. */

@@ -12,7 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
 #include <pthread.h>
+#include <poll.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -124,61 +126,66 @@ static void *gateway_connection_thread(void *arg) {
 	return NULL;
 }
 
-void *ipfs_gateway_listen_thread(void *arg) {
-	struct IpfsNode* local_node = (struct IpfsNode*)arg;
-	const char* gw = NULL;
-	if (local_node->repo && local_node->repo->config &&
-	    local_node->repo->config->addresses && local_node->repo->config->addresses->gateway)
-		gw = local_node->repo->config->addresses->gateway;
-	if (gw == NULL) {
-		libp2p_logger_info("gateway", "No Addresses.Gateway configured; gateway listener disabled.\n");
-		return NULL;
-	}
+/* ---------------------------------------------------------------------------
+ * Listener instances (#49 phase 5b)
+ *
+ * Same per-node instance model as the API listener: the embedder boots N
+ * in-process nodes, each optionally serving its own gateway. The daemon's
+ * config-driven listener is a wrapper over this machinery.
+ * --------------------------------------------------------------------------- */
 
-	/* /ip4/<ip>/tcp/<port> */
-	char ip[64];
-	unsigned int port = 0;
-	if (sscanf(gw, "/ip4/%63[^/]/tcp/%u", ip, &port) != 2 || port == 0) {
-		libp2p_logger_error("gateway", "Unsupported Gateway address '%s' (need /ip4/<ip>/tcp/<port>).\n", gw);
-		return NULL;
-	}
-	if (strcmp(ip, "0.0.0.0") == 0)
-		strcpy(ip, "0.0.0.0");
+#define GATEWAY_MAX_INSTANCES 8
 
-	int s = socket(AF_INET, SOCK_STREAM, 0);
-	if (s < 0) {
-		libp2p_logger_error("gateway", "socket() failed.\n");
-		return NULL;
-	}
-	int one = 1;
-	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	struct sockaddr_in addr;
-	memset(&addr, 0, sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_port = htons((uint16_t)port);
-	if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {
-		libp2p_logger_error("gateway", "Bad gateway IP '%s'.\n", ip);
-		close(s);
-		return NULL;
-	}
-	if (bind(s, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(s, 16) < 0) {
-		libp2p_logger_error("gateway", "bind/listen on %s:%u failed (in use?).\n", ip, port);
-		close(s);
-		return NULL;
-	}
-	libp2p_logger_info("gateway", "HTTP gateway listening on %s:%u (/ipfs/, /ipns/)\n", ip, port);
+struct gateway_instance {
+	struct IpfsNode* node;
+	int server_fd;
+	volatile int shutting_down;
+	char bound_ip[64];
+	uint16_t bound_port;
+	pthread_t thread;
+};
 
-	for (;;) {
-		int fd = accept(s, NULL, NULL);
-		if (fd < 0)
+static struct gateway_instance* gateway_instances[GATEWAY_MAX_INSTANCES];
+static pthread_mutex_t gateway_registry_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct gateway_instance* gateway_instance_for_node_locked(struct IpfsNode* node)
+{
+	for (int i = 0; i < GATEWAY_MAX_INSTANCES; i++)
+		if (gateway_instances[i] && gateway_instances[i]->node == node)
+			return gateway_instances[i];
+	return NULL;
+}
+
+static void* gateway_accept_loop(void* arg)
+{
+	struct gateway_instance* inst = (struct gateway_instance*)arg;
+
+	while (!inst->shutting_down) {
+		struct pollfd pfd = { .fd = inst->server_fd, .events = POLLIN };
+		int ready = poll(&pfd, 1, 1000);
+		if (ready < 0) {
+			if (errno == EINTR)
+				continue;
 			break;
+		}
+		if (ready == 0)
+			continue;
+		if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+			break; /* stop() shut the fd down */
+
+		int fd = accept(inst->server_fd, NULL, NULL);
+		if (fd < 0) {
+			if (inst->shutting_down)
+				break;
+			continue;
+		}
 		struct gateway_conn_param* params = (struct gateway_conn_param*)malloc(sizeof(struct gateway_conn_param));
 		if (params == NULL) {
 			close(fd);
 			continue;
 		}
 		params->socket = fd;
-		params->this_node = local_node;
+		params->this_node = inst->node;
 		/* Blossom PUTs run the unixfs importer on this thread; its chunk
 		 * frames (256KB) overflow the default 512KB secondary-thread
 		 * stack on macOS. Give gateway connections room. */
@@ -194,6 +201,144 @@ void *ipfs_gateway_listen_thread(void *arg) {
 		}
 		pthread_attr_destroy(&attr);
 	}
-	close(s);
+
+	/* The owning thread closes — stop() only shutdown()s. */
+	close(inst->server_fd);
+	inst->server_fd = -1;
 	return NULL;
+}
+
+int ipfs_gateway_start(struct IpfsNode* node, const char* addr, int loopback_only)
+{
+	if (node == NULL)
+		return 0;
+
+	const char* effective = addr;
+	if (effective == NULL && node->repo && node->repo->config &&
+	    node->repo->config->addresses && node->repo->config->addresses->gateway)
+		effective = node->repo->config->addresses->gateway;
+	if (effective == NULL) {
+		libp2p_logger_info("gateway", "No Addresses.Gateway configured; gateway listener disabled.\n");
+		return 0;
+	}
+
+	/* /ip4/<ip>/tcp/<port> (port 0 = ephemeral) */
+	char ip[64];
+	unsigned int port = 0;
+	if (sscanf(effective, "/ip4/%63[^/]/tcp/%u", ip, &port) != 2 || port > 65535) {
+		libp2p_logger_error("gateway", "Unsupported Gateway address '%s' (need /ip4/<ip>/tcp/<port>).\n", effective);
+		return 0;
+	}
+
+	if (loopback_only && strncmp(ip, "127.", 4) != 0) {
+		libp2p_logger_error("gateway", "refusing non-loopback bind %s (loopback_only set)\n", ip);
+		return 0;
+	}
+
+	struct gateway_instance* inst = (struct gateway_instance*)calloc(1, sizeof(*inst));
+	if (inst == NULL)
+		return 0;
+	inst->node = node;
+	snprintf(inst->bound_ip, sizeof(inst->bound_ip), "%s", ip);
+
+	pthread_mutex_lock(&gateway_registry_lock);
+	if (gateway_instance_for_node_locked(node) != NULL) {
+		pthread_mutex_unlock(&gateway_registry_lock);
+		libp2p_logger_error("gateway", "node already has a gateway listener\n");
+		free(inst);
+		return 0;
+	}
+	int slot = -1;
+	for (int i = 0; i < GATEWAY_MAX_INSTANCES; i++)
+		if (!gateway_instances[i]) { slot = i; break; }
+	if (slot < 0) {
+		pthread_mutex_unlock(&gateway_registry_lock);
+		libp2p_logger_error("gateway", "instance registry full (max %d)\n", GATEWAY_MAX_INSTANCES);
+		free(inst);
+		return 0;
+	}
+
+	int s = socket(AF_INET, SOCK_STREAM, 0);
+	if (s < 0) {
+		pthread_mutex_unlock(&gateway_registry_lock);
+		libp2p_logger_error("gateway", "socket() failed.\n");
+		free(inst);
+		return 0;
+	}
+	int one = 1;
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons((uint16_t)port);
+	if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) {
+		pthread_mutex_unlock(&gateway_registry_lock);
+		libp2p_logger_error("gateway", "Bad gateway IP '%s'.\n", ip);
+		close(s);
+		free(inst);
+		return 0;
+	}
+	if (bind(s, (struct sockaddr*)&sa, sizeof(sa)) < 0 || listen(s, 16) < 0) {
+		pthread_mutex_unlock(&gateway_registry_lock);
+		libp2p_logger_error("gateway", "bind/listen on %s:%u failed (in use?).\n", ip, port);
+		close(s);
+		free(inst);
+		return 0;
+	}
+	if (port == 0) {
+		struct sockaddr_in actual;
+		socklen_t alen = sizeof(actual);
+		if (getsockname(s, (struct sockaddr*)&actual, &alen) == 0)
+			port = ntohs(actual.sin_port);
+	}
+	inst->server_fd = s;
+	inst->bound_port = (uint16_t)port;
+	gateway_instances[slot] = inst;
+	pthread_mutex_unlock(&gateway_registry_lock);
+
+	if (pthread_create(&inst->thread, NULL, gateway_accept_loop, inst) != 0) {
+		pthread_mutex_lock(&gateway_registry_lock);
+		for (int i = 0; i < GATEWAY_MAX_INSTANCES; i++)
+			if (gateway_instances[i] == inst) gateway_instances[i] = NULL;
+		pthread_mutex_unlock(&gateway_registry_lock);
+		close(s);
+		free(inst);
+		return 0;
+	}
+
+	libp2p_logger_info("gateway", "HTTP gateway listening on %s:%u (/ipfs/, /ipns/)\n", ip, port);
+	return 1;
+}
+
+int ipfs_gateway_stop(struct IpfsNode* node)
+{
+	pthread_mutex_lock(&gateway_registry_lock);
+	struct gateway_instance* inst = gateway_instance_for_node_locked(node);
+	if (inst) {
+		for (int i = 0; i < GATEWAY_MAX_INSTANCES; i++)
+			if (gateway_instances[i] == inst) gateway_instances[i] = NULL;
+	}
+	pthread_mutex_unlock(&gateway_registry_lock);
+	if (inst == NULL)
+		return 0;
+
+	inst->shutting_down = 1;
+	if (inst->server_fd >= 0)
+		shutdown(inst->server_fd, SHUT_RDWR); /* wakes poll; owner closes */
+	pthread_join(inst->thread, NULL);
+	free(inst);
+	return 1;
+}
+
+int ipfs_gateway_bound_addr(struct IpfsNode* node, char* out, size_t out_len)
+{
+	pthread_mutex_lock(&gateway_registry_lock);
+	struct gateway_instance* inst = gateway_instance_for_node_locked(node);
+	int ok = 0;
+	if (inst) {
+		int n = snprintf(out, out_len, "/ip4/%s/tcp/%u", inst->bound_ip, inst->bound_port);
+		ok = (n > 0 && (size_t)n < out_len);
+	}
+	pthread_mutex_unlock(&gateway_registry_lock);
+	return ok;
 }
