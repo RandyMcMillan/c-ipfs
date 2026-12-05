@@ -39,6 +39,12 @@ T=ubWVzaC10ZXN0   # multibase-u of "mesh-test"
 DPIDS=""
 cleanup() {
     for p in $DPIDS; do kill "$p" 2>/dev/null || true; done
+    # wait for actual death before removing repos: a live process plus a
+    # removed/recreated repo = two LMDB mmaps = SIGBUS on macOS (pool review)
+    for p in $DPIDS; do
+        for i in $(seq 1 10); do kill -0 "$p" 2>/dev/null || break; sleep 1; done
+        kill -9 "$p" 2>/dev/null || true
+    done
     rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-c /tmp/mesh-gate-d /tmp/mesh-gate-e /tmp/mesh-gate-f /tmp/mesh-gate-kubo
     pkill -f 'pubsub/sub?arg' 2>/dev/null || true
 }
@@ -251,7 +257,7 @@ fi
 # restarted on the SAME repo (same peer id, new sessions); B re-publishes.
 # A's announce pass must re-register the subscription on the healed session
 # and delivery must resume within the 60s re-announce cadence.
-curl -s -N -m 140 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=heal-topic" > /tmp/mesh_gate_heal.jsonl 2>&1 &
+curl -s -N -m 170 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=heal-topic" > /tmp/mesh_gate_heal.jsonl 2>&1 &
 HEAL=$!
 sleep 3
 printf '%s' 'pre-partition' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=heal-topic" > /dev/null
@@ -263,8 +269,12 @@ else
     echo "FAIL: pre-partition delivery -> $(cat /tmp/mesh_gate_heal.jsonl)"
     fail=1
 fi
-kill $BPID 2>/dev/null || true; sleep 1; kill -9 $BPID 2>/dev/null || true
-sleep 2
+kill $BPID 2>/dev/null || true
+# the old daemon must be fully dead before the restart: two live processes
+# on one repo = two LMDB mmaps = SIGBUS on macOS (pool review 2026-12-05)
+for i in $(seq 1 10); do kill -0 $BPID 2>/dev/null || break; sleep 1; done
+kill -9 $BPID 2>/dev/null || true
+for i in $(seq 1 5); do kill -0 $BPID 2>/dev/null || break; sleep 1; done
 IPFS_PATH=/tmp/mesh-gate-b $CIPFS daemon >> /tmp/mesh_gate_mesh-gate-b.log 2>&1 &
 BPID=$!
 DPIDS="$DPIDS $BPID"
@@ -277,7 +287,9 @@ done
 printf '%s' 'post-heal' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=heal-topic" > /dev/null
 PH=$(printf 'post-heal' | base64 | tr '+/' '-_' | tr -d '=')
 GOT=0
-for i in $(seq 1 100); do
+# worst case: a re-dial pass fires while B is still down (dial refused) and
+# the next pass is 60s later — 150s covers two passes + republish margin
+for i in $(seq 1 150); do
     if grep -q "\"data\":\"u$PH\"" /tmp/mesh_gate_heal.jsonl 2>/dev/null; then
         GOT=1
         break
@@ -292,7 +304,7 @@ kill $HEAL 2>/dev/null || true
 if [ "$GOT" = 1 ]; then
     echo "PASS: partition heal — subscriber re-dialed the restarted publisher; delivery resumed with no manual reconnect"
 else
-    echo "FAIL: partition heal — no delivery within 100s of restart"
+    echo "FAIL: partition heal — no delivery within 150s of restart"
     fail=1
 fi
 

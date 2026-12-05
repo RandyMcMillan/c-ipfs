@@ -11,6 +11,13 @@ cd "$(dirname "$0")/../.."
 
 [ -f main/main.o ] || { echo "SKIP: build main first (make all)"; exit 0; }
 
+# the probe links nostril's objects; the root Makefile's prepare (any root
+# make, e.g. make install) deletes them for platform hygiene — rebuild when
+# absent instead of failing the link
+if [ ! -f nostril/sha256.o ] || [ ! -f nostril/libsecp256k1.a ]; then
+    make -C nostril -j1 config.h sha256.o libsecp256k1.a > /dev/null 2>&1 || true
+fi
+
 PROBE=/tmp/ffi_pubsub_probe
 # link exactly like main/Makefile does (minus main.o — the probe has main)
 gcc -O0 -Iinclude -Ic-libp2p/include -Ic-libp2p/v2/include -Ic-libp2p/c-multihash/include \
