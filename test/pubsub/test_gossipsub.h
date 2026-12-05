@@ -188,42 +188,49 @@ exit:
     return retVal;
 }
 
-/* #49 phase 3 slice 2d: invalid-signature strike/ban registry (core/pubsub.c) */
-int ipfs_pubsub_sig_banned(const char *peer);
-int ipfs_pubsub_sig_strike(const char *peer);
-void ipfs_pubsub_sig_reset(const char *peer);
+/* #49 phase 3 slice 2d: invalid-signature strike/ban registry (core/pubsub.c)
+ * — per-(node, peer) state; the node keys here are compare-only, never
+ * dereferenced. */
+struct IpfsNode;
+int ipfs_pubsub_sig_banned(struct IpfsNode *node, const char *peer);
+int ipfs_pubsub_sig_strike(struct IpfsNode *node, const char *peer);
+void ipfs_pubsub_sig_reset(struct IpfsNode *node, const char *peer);
 
 int test_gossipsub_sig_strike_ban(void) {
+    struct IpfsNode *na = (struct IpfsNode *)0x10000;
+    struct IpfsNode *nb = (struct IpfsNode *)0x20000;
     const char *pa = "sig-ban-peer-A";
     const char *pb = "sig-ban-peer-B";
     const char *pc = "sig-ban-peer-C";
 
     /* fresh peers are not banned */
-    if (ipfs_pubsub_sig_banned(pa)) return 0;
+    if (ipfs_pubsub_sig_banned(na, pa)) return 0;
 
     /* 9 strikes inside the window: not banned */
     for (int i = 0; i < 9; i++)
-        if (ipfs_pubsub_sig_strike(pa)) return 0;
-    if (ipfs_pubsub_sig_banned(pa)) return 0;
+        if (ipfs_pubsub_sig_strike(na, pa)) return 0;
+    if (ipfs_pubsub_sig_banned(na, pa)) return 0;
 
     /* the 10th strike bans */
-    if (!ipfs_pubsub_sig_strike(pa)) return 0;
-    if (!ipfs_pubsub_sig_banned(pa)) return 0;
+    if (!ipfs_pubsub_sig_strike(na, pa)) return 0;
+    if (!ipfs_pubsub_sig_banned(na, pa)) return 0;
 
-    /* isolation: peer B unaffected */
-    if (ipfs_pubsub_sig_banned(pb)) return 0;
+    /* isolation: another peer on the same node, and the SAME peer id on
+     * another node, are both unaffected */
+    if (ipfs_pubsub_sig_banned(na, pb)) return 0;
+    if (ipfs_pubsub_sig_banned(nb, pa)) return 0;
 
     /* reset clears strikes: C with 5 strikes, reset, 9 more -> not banned */
     for (int i = 0; i < 5; i++)
-        ipfs_pubsub_sig_strike(pc);
-    ipfs_pubsub_sig_reset(pc);
+        ipfs_pubsub_sig_strike(na, pc);
+    ipfs_pubsub_sig_reset(na, pc);
     for (int i = 0; i < 9; i++)
-        if (ipfs_pubsub_sig_strike(pc)) return 0;
-    if (ipfs_pubsub_sig_banned(pc)) return 0;
+        if (ipfs_pubsub_sig_strike(na, pc)) return 0;
+    if (ipfs_pubsub_sig_banned(na, pc)) return 0;
 
     /* an active ban stands despite reset (the ban is not strike state) */
-    ipfs_pubsub_sig_reset(pa);
-    if (!ipfs_pubsub_sig_banned(pa)) return 0;
+    ipfs_pubsub_sig_reset(na, pa);
+    if (!ipfs_pubsub_sig_banned(na, pa)) return 0;
 
     return 1;
 }

@@ -142,16 +142,21 @@ static struct pubsub_local_sub *pubsub_local_subs = NULL;
 static pthread_mutex_t pubsub_local_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t pubsub_local_next_id = 1;
 
-/* deliver a message to every local subscriber of the topic. `from` is the
- * ORIGINATOR's peer id (never the transport peer — a relay hop must not
- * rewrite attribution), seqno the envelope's original seqno (NULL = none). */
-static void pubsub_local_deliver(const uint8_t *topic, size_t topic_len,
+/* deliver a message to every local subscriber OF THIS NODE on the topic.
+ * `from` is the ORIGINATOR's peer id (never the transport peer — a relay
+ * hop must not rewrite attribution), seqno the envelope's original seqno
+ * (NULL = none). Node-scoped (#49 wire-routing): in the embedder model N
+ * nodes share the process — delivery to another node's subscribers must go
+ * over the WIRE, never through this process-global list. */
+static void pubsub_local_deliver(struct IpfsNode *node, const uint8_t *topic, size_t topic_len,
                                  const uint8_t *data, size_t data_len, const char *from,
                                  const uint8_t *seqno) {
-    if (topic == NULL || topic_len == 0 || data == NULL)
+    if (node == NULL || topic == NULL || topic_len == 0 || data == NULL)
         return;
     pthread_mutex_lock(&pubsub_local_lock);
     for (struct pubsub_local_sub *s = pubsub_local_subs; s != NULL; s = s->next) {
+        if (s->node != node)
+            continue;
         if (s->closed || strlen(s->topic) != topic_len || memcmp(s->topic, topic, topic_len) != 0)
             continue;
         struct pubsub_local_msg *m = (struct pubsub_local_msg *)calloc(1, sizeof(*m));
@@ -215,20 +220,28 @@ int gossipsub_parse_message_seqno(const uint8_t *m, size_t mlen, uint8_t seqno_o
 extern int libp2p_crypto_hashing_sha256(const unsigned char *data, size_t len, unsigned char *hash);
 
 /* returns 1 when the message was already seen (duplicate), 0 when fresh
- * (and records it). Messages without a parseable seqno are never deduped. */
-static int pubsub_seen_check_add(const uint8_t *from, size_t from_len,
+ * (and records it). Messages without a parseable seqno are never deduped.
+ * Per-node state (#49 wire-routing): the key includes OUR peer id — a
+ * publish seeded by node A must not dedup the wire copy arriving at node B
+ * in the same process. */
+static int pubsub_seen_check_add(struct IpfsNode *node, const uint8_t *from, size_t from_len,
                                  const uint8_t *mbytes, size_t mlen) {
     uint8_t seqno[8];
     if (from == NULL || from_len == 0 ||
         !gossipsub_parse_message_seqno(mbytes, mlen, seqno))
         return 0;
-    uint8_t key_material[128 + 8];
-    if (from_len > 128)
+    const char *self = (node != NULL && node->identity != NULL &&
+                        node->identity->peer != NULL && node->identity->peer->id != NULL)
+                           ? node->identity->peer->id : "";
+    size_t self_len = strlen(self);
+    uint8_t key_material[128 + 128 + 8];
+    if (from_len > 128 || self_len > 128)
         return 0;
-    memcpy(key_material, from, from_len);
-    memcpy(key_material + from_len, seqno, 8);
+    memcpy(key_material, self, self_len);
+    memcpy(key_material + self_len, from, from_len);
+    memcpy(key_material + self_len + from_len, seqno, 8);
     uint8_t digest[32];
-    libp2p_crypto_hashing_sha256(key_material, from_len + 8, digest);
+    libp2p_crypto_hashing_sha256(key_material, self_len + from_len + 8, digest);
     size_t base = ((size_t)digest[0] << 24 | (size_t)digest[1] << 16 |
                    (size_t)digest[2] << 8 | (size_t)digest[3]) % PUBSUB_SEEN_SLOTS;
     time_t now = time(NULL);
@@ -288,6 +301,7 @@ static int pubsub_seen_check_add(const uint8_t *from, size_t from_len,
 #define PUBSUB_SIG_PEER_MAX 256
 
 struct pubsub_sig_peer {
+    struct IpfsNode *node;  /* bans are per (node, peer) — embedder model */
     char peer[128];
     int strikes;
     time_t window_start;
@@ -297,17 +311,18 @@ struct pubsub_sig_peer {
 static struct pubsub_sig_peer pubsub_sig_peers[PUBSUB_SIG_PEER_MAX];
 static pthread_mutex_t pubsub_sig_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static struct pubsub_sig_peer* pubsub_sig_find_locked(const char *peer, time_t now) {
+static struct pubsub_sig_peer* pubsub_sig_find_locked(struct IpfsNode *node, const char *peer, time_t now) {
     struct pubsub_sig_peer *free_slot = NULL;
     for (int i = 0; i < PUBSUB_SIG_PEER_MAX; i++) {
         struct pubsub_sig_peer *e = &pubsub_sig_peers[i];
-        if (e->used && strcmp(e->peer, peer) == 0)
+        if (e->used && e->node == node && strcmp(e->peer, peer) == 0)
             return e;
         if (!free_slot && (!e->used || (e->banned_until <= now && e->window_start + PUBSUB_SIG_STRIKE_WINDOW_SECS <= now)))
             free_slot = e; /* empty, or expired ban + stale window: reusable */
     }
     if (free_slot != NULL) {
         memset(free_slot, 0, sizeof(*free_slot));
+        free_slot->node = node;
         snprintf(free_slot->peer, sizeof(free_slot->peer), "%s", peer);
         free_slot->used = 1;
         return free_slot;
@@ -315,8 +330,9 @@ static struct pubsub_sig_peer* pubsub_sig_find_locked(const char *peer, time_t n
     return NULL; /* table full of live entries: peer untracked (logged by caller) */
 }
 
-/* cheap pre-verify check: 1 = peer is banned, drop without verifying */
-int ipfs_pubsub_sig_banned(const char *peer) {
+/* cheap pre-verify check: 1 = peer is banned (on this node), drop without
+ * verifying */
+int ipfs_pubsub_sig_banned(struct IpfsNode *node, const char *peer) {
     if (peer == NULL)
         return 0;
     time_t now = time(NULL);
@@ -324,7 +340,7 @@ int ipfs_pubsub_sig_banned(const char *peer) {
     pthread_mutex_lock(&pubsub_sig_lock);
     for (int i = 0; i < PUBSUB_SIG_PEER_MAX; i++) {
         struct pubsub_sig_peer *e = &pubsub_sig_peers[i];
-        if (e->used && e->banned_until > now && strcmp(e->peer, peer) == 0) {
+        if (e->used && e->node == node && e->banned_until > now && strcmp(e->peer, peer) == 0) {
             banned = 1;
             break;
         }
@@ -334,13 +350,13 @@ int ipfs_pubsub_sig_banned(const char *peer) {
 }
 
 /* record an invalid signature; returns 1 when this strike bans the peer */
-int ipfs_pubsub_sig_strike(const char *peer) {
+int ipfs_pubsub_sig_strike(struct IpfsNode *node, const char *peer) {
     if (peer == NULL)
         return 0;
     time_t now = time(NULL);
     int banned_now = 0;
     pthread_mutex_lock(&pubsub_sig_lock);
-    struct pubsub_sig_peer *e = pubsub_sig_find_locked(peer, now);
+    struct pubsub_sig_peer *e = pubsub_sig_find_locked(node, peer, now);
     if (e != NULL) {
         if (e->window_start + PUBSUB_SIG_STRIKE_WINDOW_SECS <= now) {
             e->window_start = now;
@@ -357,13 +373,13 @@ int ipfs_pubsub_sig_strike(const char *peer) {
 }
 
 /* a valid publish clears the peer's slate */
-void ipfs_pubsub_sig_reset(const char *peer) {
+void ipfs_pubsub_sig_reset(struct IpfsNode *node, const char *peer) {
     if (peer == NULL)
         return;
     pthread_mutex_lock(&pubsub_sig_lock);
     for (int i = 0; i < PUBSUB_SIG_PEER_MAX; i++) {
         struct pubsub_sig_peer *e = &pubsub_sig_peers[i];
-        if (e->used && strcmp(e->peer, peer) == 0) {
+        if (e->used && e->node == node && strcmp(e->peer, peer) == 0) {
             e->strikes = 0;
             e->window_start = 0;
             break;
@@ -803,6 +819,7 @@ int ipfs_pubsub_shutdown_handler(void *context) {
  * Full mesh management (heartbeat/scoring) is #17b; this is the
  * forwarding core. */
 struct pubsub_hub_entry {
+    struct IpfsNode *node;  /* the node whose inbound stream registered this */
     struct Stream *stream;
     char topic[128];
     char peer[128];
@@ -811,16 +828,18 @@ struct pubsub_hub_entry {
 static struct pubsub_hub_entry *pubsub_hub = NULL;
 static pthread_mutex_t pubsub_hub_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, size_t topic_len, const char *peer) {
+static void pubsub_hub_subscribe(struct IpfsNode *node, struct Stream *stream, const uint8_t *topic, size_t topic_len, const char *peer) {
     if (topic == NULL || topic_len == 0 || topic_len >= 128)
         return;
     pthread_mutex_lock(&pubsub_hub_lock);
     /* bounds (#49 slice 2b): a malicious peer subscribing to endless
-     * topics must not grow our memory without limit — global cap plus a
-     * per-peer cap; over-cap subscribes are ignored (kubo scores/bans;
-     * our slice-2 answer is a hard bound). */
+     * topics must not grow our memory without limit — per-node cap plus a
+     * per-(node,peer) cap; over-cap subscribes are ignored (kubo
+     * scores/bans; our slice-2 answer is a hard bound). */
     size_t total = 0, for_peer = 0;
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        if (e->node != node)
+            continue;
         total++;
         if (peer != NULL && strcmp(e->peer, peer) == 0)
             for_peer++;
@@ -832,7 +851,7 @@ static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, si
         return;
     }
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
-        if (e->stream == stream && strlen(e->topic) == topic_len &&
+        if (e->node == node && e->stream == stream && strlen(e->topic) == topic_len &&
             memcmp(e->topic, topic, topic_len) == 0) {
             pthread_mutex_unlock(&pubsub_hub_lock);
             return; /* already registered */
@@ -840,6 +859,7 @@ static void pubsub_hub_subscribe(struct Stream *stream, const uint8_t *topic, si
     }
     struct pubsub_hub_entry *e = (struct pubsub_hub_entry *)calloc(1, sizeof(*e));
     if (e != NULL) {
+        e->node = node;
         e->stream = stream;
         memcpy(e->topic, topic, topic_len);
         if (peer != NULL)
@@ -900,6 +920,8 @@ static void pubsub_hub_forward_peers(struct IpfsNode *node, const char *exclude_
     size_t np = 0;
     pthread_mutex_lock(&pubsub_hub_lock);
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL && np < 64; e = e->next) {
+        if (e->node != node)
+            continue; /* forward only within the receiving node's mesh */
         if (strlen(e->topic) != topic_len || memcmp(e->topic, topic, topic_len) != 0)
             continue;
         if (exclude_peer != NULL && strcmp(e->peer, exclude_peer) == 0)
@@ -947,23 +969,23 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 /* strict signature policy (#17): drop unverifiable publishes */
                 const uint8_t *mbytes = NULL;
                 size_t mlen = 0;
-                if (ipfs_pubsub_sig_banned(peer)) {
+                if (ipfs_pubsub_sig_banned((struct IpfsNode *)protocol_context, peer)) {
                     /* slice 2d: banned peer — drop BEFORE the RSA verify;
                      * the verify is the CPU cost the ban exists to avoid */
                     libp2p_v2_logger_info("pubsub", "DROPPED publish on %.*s via %s: peer banned (invalid-sig flood)\n",
                                           (int)tl, topic, peer);
                 } else if (!gossipsub_parse_rpc_first_message(cur->data, cur->data_size, &mbytes, &mlen) ||
                     !gossipsub_verify_message_bytes(mbytes, mlen)) {
-                    if (ipfs_pubsub_sig_strike(peer))
+                    if (ipfs_pubsub_sig_strike((struct IpfsNode *)protocol_context, peer))
                         libp2p_v2_logger_info("pubsub", "peer %s BANNED for %ds after %d invalid signatures in %ds\n",
                                               peer, PUBSUB_SIG_BAN_SECS, PUBSUB_SIG_STRIKE_MAX, PUBSUB_SIG_STRIKE_WINDOW_SECS);
                     libp2p_v2_logger_info("pubsub", "DROPPED message on %.*s via %s: signature invalid\n",
                                           (int)tl, topic, peer);
                 } else {
-                    ipfs_pubsub_sig_reset(peer);
+                    ipfs_pubsub_sig_reset((struct IpfsNode *)protocol_context, peer);
                     libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
                                           (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
-                    if (pubsub_seen_check_add(from, fl, mbytes, mlen)) {
+                    if (pubsub_seen_check_add((struct IpfsNode *)protocol_context, from, fl, mbytes, mlen)) {
                         libp2p_v2_logger_info("pubsub", "duplicate (from,seqno) on %.*s via %s — not forwarded/delivered\n",
                                               (int)tl, topic, peer);
                     } else {
@@ -988,7 +1010,7 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                         }
                         uint8_t oseq[8];
                         int ohas = gossipsub_parse_message_seqno(mbytes, mlen, oseq);
-                        pubsub_local_deliver(topic, tl, data, dl, originator, ohas ? oseq : NULL);
+                        pubsub_local_deliver((struct IpfsNode *)protocol_context, topic, tl, data, dl, originator, ohas ? oseq : NULL);
                     }
                     /* #37b bridge: nostr event JSON published on the "nostr"
                      * topic feeds the node's event store. Inbound only — the
@@ -1026,7 +1048,7 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 int sub_flag = 0;
                 if (gossipsub_parse_rpc_subopts(cur->data, cur->data_size, &stopic, &stopic_len, &sub_flag)) {
                     if (sub_flag) {
-                        pubsub_hub_subscribe(stream, stopic, stopic_len, peer);
+                        pubsub_hub_subscribe((struct IpfsNode *)protocol_context, stream, stopic, stopic_len, peer);
                         libp2p_v2_logger_info("pubsub", "subscription update from %s\n", peer);
                     } else {
                         /* subscribe:false — drop the hub entries for this
@@ -1136,7 +1158,7 @@ int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint
         size_t tl = 0, dl = 0, fx = 0, ml = 0;
         if (gossipsub_parse_rpc(rpc, rpc_len, &t, &tl, &d, &dl, &f, &fx) == 1 &&
             gossipsub_parse_rpc_first_message(rpc, rpc_len, &mb, &ml))
-            pubsub_seen_check_add(f, fx, mb, ml);
+            pubsub_seen_check_add(node, f, fx, mb, ml);
     }
     pubsub_hub_forward_peers(node, NULL, rpc, rpc_len, (const uint8_t *)topic, strlen(topic));
     /* local subscribers hear local publishes too (kubo semantics); from =
@@ -1151,7 +1173,7 @@ int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint
         if (gossipsub_parse_rpc_first_message(rpc, rpc_len, &mb2, &ml2) &&
             gossipsub_parse_message_seqno(mb2, ml2, sq))
             has = 1;
-        pubsub_local_deliver((const uint8_t *)topic, strlen(topic), data, data_len, self,
+        pubsub_local_deliver(node, (const uint8_t *)topic, strlen(topic), data, data_len, self,
                              has ? sq : NULL);
     }
     free(rpc);
@@ -1159,16 +1181,20 @@ int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint
 }
 
 /* kubo-shaped snapshots (#49): {"Strings":[...]} like kubo's pubsub ls/peers */
-int ipfs_pubsub_hub_topics_strings_json(char *out, size_t cap) {
+/* node != NULL scopes both listings to that node's mesh + subscriptions
+ * (#49 wire-routing: the FFI serves N nodes from one process). */
+int ipfs_pubsub_hub_topics_strings_json(struct IpfsNode *node, char *out, size_t cap) {
     size_t o = 0;
     o += snprintf(out + o, cap - o, "{\"Strings\":[");
     pthread_mutex_lock(&pubsub_hub_lock);
     int first = 1;
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue;
         /* unique topics only */
         int dup = 0;
         for (struct pubsub_hub_entry *p = pubsub_hub; p != e; p = p->next)
-            if (strcmp(p->topic, e->topic) == 0) { dup = 1; break; }
+            if ((node == NULL || p->node == node) && strcmp(p->topic, e->topic) == 0) { dup = 1; break; }
         if (dup)
             continue;
         o += snprintf(out + o, cap - o, "%s\"%s\"", first ? "" : ",", e->topic);
@@ -1178,11 +1204,13 @@ int ipfs_pubsub_hub_topics_strings_json(char *out, size_t cap) {
     /* local subscriptions are topics too */
     pthread_mutex_lock(&pubsub_local_lock);
     for (struct pubsub_local_sub *s = pubsub_local_subs; s != NULL; s = s->next) {
+        if (node != NULL && s->node != node)
+            continue;
         int dup = 0;
         for (struct pubsub_hub_entry *p = pubsub_hub; p != NULL; p = p->next)
-            if (strcmp(p->topic, s->topic) == 0) { dup = 1; break; }
+            if ((node == NULL || p->node == node) && strcmp(p->topic, s->topic) == 0) { dup = 1; break; }
         for (struct pubsub_local_sub *p = pubsub_local_subs; !dup && p != s; p = p->next)
-            if (strcmp(p->topic, s->topic) == 0) { dup = 1; break; }
+            if ((node == NULL || p->node == node) && strcmp(p->topic, s->topic) == 0) { dup = 1; break; }
         if (dup)
             continue;
         o += snprintf(out + o, cap - o, "%s\"%s\"", first ? "" : ",", s->topic);
@@ -1193,12 +1221,14 @@ int ipfs_pubsub_hub_topics_strings_json(char *out, size_t cap) {
     return 1;
 }
 
-int ipfs_pubsub_hub_peers_strings_json(const char *topic, char *out, size_t cap) {
+int ipfs_pubsub_hub_peers_strings_json(struct IpfsNode *node, const char *topic, char *out, size_t cap) {
     size_t o = 0;
     o += snprintf(out + o, cap - o, "{\"Strings\":[");
     pthread_mutex_lock(&pubsub_hub_lock);
     int first = 1;
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue;
         if (topic != NULL && strcmp(e->topic, topic) != 0)
             continue;
         if (e->peer[0] == 0 || strcmp(e->peer, "?") == 0)
@@ -1213,10 +1243,12 @@ int ipfs_pubsub_hub_peers_strings_json(const char *topic, char *out, size_t cap)
 
 /* collect the node's subscription topics (hub-registered + local subs,
  * deduped) into topics[][128]; returns the count. */
-size_t ipfs_pubsub_topics_collect(char (*topics)[128], size_t max) {
+size_t ipfs_pubsub_topics_collect(struct IpfsNode *node, char (*topics)[128], size_t max) {
     size_t n = 0;
     pthread_mutex_lock(&pubsub_hub_lock);
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL && n < max; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue;
         int seen = 0;
         for (size_t i = 0; i < n; i++)
             if (strcmp(topics[i], e->topic) == 0) { seen = 1; break; }
@@ -1228,6 +1260,8 @@ size_t ipfs_pubsub_topics_collect(char (*topics)[128], size_t max) {
     pthread_mutex_unlock(&pubsub_hub_lock);
     pthread_mutex_lock(&pubsub_local_lock);
     for (struct pubsub_local_sub *s = pubsub_local_subs; s != NULL && n < max; s = s->next) {
+        if (node != NULL && s->node != node)
+            continue;
         if (s->closed)
             continue;
         int seen = 0;
@@ -1243,9 +1277,9 @@ size_t ipfs_pubsub_topics_collect(char (*topics)[128], size_t max) {
 }
 
 /* JSON snapshots for the API: {"Topics":[...]} and {"Peers":{topic:[ids]}} */
-int ipfs_pubsub_hub_topics_json(char *out, size_t cap) {
+int ipfs_pubsub_hub_topics_json(struct IpfsNode *node, char *out, size_t cap) {
     char topics[64][128];
-    size_t n = ipfs_pubsub_topics_collect(topics, 64);
+    size_t n = ipfs_pubsub_topics_collect(node, topics, 64);
     size_t o = 0;
     o += snprintf(out + o, cap - o, "{\"Topics\":[");
     for (size_t i = 0; i < n && o < cap; i++)
@@ -1255,22 +1289,24 @@ int ipfs_pubsub_hub_topics_json(char *out, size_t cap) {
     return 1;
 }
 
-int ipfs_pubsub_hub_peers_json(char *out, size_t cap) {
+int ipfs_pubsub_hub_peers_json(struct IpfsNode *node, char *out, size_t cap) {
     size_t o = 0;
     o += snprintf(out + o, cap - o, "{\"Peers\":{");
     pthread_mutex_lock(&pubsub_hub_lock);
     int firstt = 1;
     for (struct pubsub_hub_entry *e = pubsub_hub; e != NULL; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue;
         int seen = 0;
         for (struct pubsub_hub_entry *p = pubsub_hub; p != e; p = p->next)
-            if (strcmp(p->topic, e->topic) == 0) { seen = 1; break; }
+            if ((node == NULL || p->node == node) && strcmp(p->topic, e->topic) == 0) { seen = 1; break; }
         if (seen)
             continue;
         o += snprintf(out + o, cap - o, "%s\"%s\":[", firstt ? "" : ",", e->topic);
         firstt = 0;
         int firstp = 1;
         for (struct pubsub_hub_entry *p = pubsub_hub; p != NULL; p = p->next)
-            if (strcmp(p->topic, e->topic) == 0 && p->peer[0] != '\0')
+            if ((node == NULL || p->node == node) && strcmp(p->topic, e->topic) == 0 && p->peer[0] != '\0')
                 o += snprintf(out + o, cap - o, "%s\"%s\"", firstp ? "" : ",", p->peer), firstp = 0;
         o += snprintf(out + o, cap - o, "]");
     }

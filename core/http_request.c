@@ -1343,8 +1343,8 @@ static int ipfs_core_http_process_pin_ls(struct IpfsNode* local_node, struct Htt
  * and the long-lived NDJSON sub stream (kubo shape, #49 phase 2) ---------- */
 
 int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);
-int ipfs_pubsub_hub_topics_json(char *out, size_t cap);
-int ipfs_pubsub_hub_peers_json(char *out, size_t cap);
+int ipfs_pubsub_hub_topics_json(struct IpfsNode *node, char *out, size_t cap);
+int ipfs_pubsub_hub_peers_json(struct IpfsNode *node, char *out, size_t cap);
 
 /* kubo's HTTP pubsub layer carries topics multibase-encoded ('u' + unpadded
  * base64url); sub envelopes use the same encoding for data/seqno. Ours is a
@@ -1453,7 +1453,6 @@ static int ipfs_core_http_process_pubsub_pub(struct IpfsNode* local_node, struct
 }
 
 static int ipfs_core_http_process_pubsub_ls(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
 	if (!*response)
@@ -1466,7 +1465,7 @@ static int ipfs_core_http_process_pubsub_ls(struct IpfsNode* local_node, struct 
 	 * as multibase-u base64url (its urlArgsEncoder; the kubo control run of
 	 * test_pubsub_http.sh proved the shape). */
 	char topics[64][128];
-	size_t n = ipfs_pubsub_topics_collect(topics, 64);
+	size_t n = ipfs_pubsub_topics_collect(local_node, topics, 64);
 	fprintf(out, "{\"Strings\":[");
 	for (size_t i = 0; i < n; i++) {
 		char* enc = pubsub_b64u_encode((const uint8_t*)topics[i], strlen(topics[i]));
@@ -1479,7 +1478,6 @@ static int ipfs_core_http_process_pubsub_ls(struct IpfsNode* local_node, struct 
 }
 
 static int ipfs_core_http_process_pubsub_peers(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
 	if (!*response)
@@ -1489,7 +1487,7 @@ static int ipfs_core_http_process_pubsub_peers(struct IpfsNode* local_node, stru
 	(*response)->bytes_size = 0;
 	FILE* out = open_memstream((char**)&(*response)->bytes, &(*response)->bytes_size);
 	char buf[8192];
-	ipfs_pubsub_hub_peers_json(buf, sizeof(buf));
+	ipfs_pubsub_hub_peers_json(local_node, buf, sizeof(buf));
 	fprintf(out, "%s", buf);
 	fclose(out);
 	return 1;

@@ -15,13 +15,16 @@ int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
                                uint8_t *seqno_out, int *has_seqno_out);
 int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id);
 
-/* kubo-shaped JSON snapshots: {"Strings":[...]} */
-int ipfs_pubsub_hub_topics_strings_json(char *out, size_t cap);
-int ipfs_pubsub_hub_peers_strings_json(const char *topic, char *out, size_t cap);
+/* kubo-shaped JSON snapshots: {"Strings":[...]}. node != NULL scopes the
+ * listing to that node's mesh + subscriptions (#49 wire-routing — the FFI
+ * serves N nodes from one process); NULL = process-wide (legacy). */
+int ipfs_pubsub_hub_topics_strings_json(struct IpfsNode *node, char *out, size_t cap);
+int ipfs_pubsub_hub_peers_strings_json(struct IpfsNode *node, const char *topic, char *out, size_t cap);
 
 /* collect the node's subscription topics (hub + local subs, deduped);
- * topics is an array of max 128-byte slots; returns the count */
-size_t ipfs_pubsub_topics_collect(char (*topics)[128], size_t max);
+ * topics is an array of max 128-byte slots; returns the count.
+ * node != NULL scopes to that node. */
+size_t ipfs_pubsub_topics_collect(struct IpfsNode *node, char (*topics)[128], size_t max);
 
 /* publish into the hub (forwards to mesh subscribers + local subs).
  * Kubo-style return: 0 on success, -1 on failure (e.g. signing). */
@@ -29,9 +32,9 @@ struct IpfsNode;
 int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);
 
 /* invalid-signature strike/ban (#49 phase 3 slice 2d) — internal, exposed
- * for tests. banned: cheap pre-verify check; strike: record an invalid
- * signature (1 = this strike banned the peer); reset: valid publish clears
- * the peer's strikes (an active ban stands). */
-int ipfs_pubsub_sig_banned(const char *peer);
-int ipfs_pubsub_sig_strike(const char *peer);
-void ipfs_pubsub_sig_reset(const char *peer);
+ * for tests. Per-(node, peer) state. banned: cheap pre-verify check;
+ * strike: record an invalid signature (1 = this strike banned the peer);
+ * reset: valid publish clears the peer's strikes (an active ban stands). */
+int ipfs_pubsub_sig_banned(struct IpfsNode *node, const char *peer);
+int ipfs_pubsub_sig_strike(struct IpfsNode *node, const char *peer);
+void ipfs_pubsub_sig_reset(struct IpfsNode *node, const char *peer);

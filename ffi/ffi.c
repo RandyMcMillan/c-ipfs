@@ -19,6 +19,8 @@
 #include "ipfs/core/http_request.h"
 #include "ipfs/core/api_kubo_rpc.h"
 #include "ipfs/core/gateway.h"
+#include "ipfs/core/v2_listen.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/core/builder.h"
 #include "ipfs/repo/init.h"
@@ -384,6 +386,42 @@ int64_t ipfs_ffi_node_connect(uint64_t handle, const char* addr) {
         return -1;
     }
 
+    /* v2 first (mirrors ipfs_core_http_process_swarm_connect): the pubsub
+     * mesh machinery (announce/forward) only sees v2 sessions — a legacy
+     * dialer connection leaves the node wire-invisible (pool re-eval
+     * 2026-12-05: connect "succeeded" but no v2 session, peers empty). */
+    {
+        char* peer_id_str = multiaddress_get_peer_id(ma);
+        const char* p2p = strstr(addr, "/p2p/");
+        if (p2p != NULL && peer_id_str != NULL && node->identity != NULL &&
+            strstr(addr, "/quic-v1") == NULL && strstr(addr, "/ws") == NULL) {
+            size_t base_len = (size_t)(p2p - addr);
+            char* base = (char*)malloc(base_len + 1);
+            if (base != NULL) {
+                memcpy(base, addr, base_len);
+                base[base_len] = 0;
+                if (ipfs_v2_dial_cached(base, peer_id_str, &node->identity->private_key,
+                                        node, NULL) == 0) {
+                    struct Libp2pPeer* v2_peer = libp2p_peer_new_from_multiaddress(ma);
+                    if (v2_peer != NULL) {
+                        /* the session is live; mark it so peerstore readers
+                         * (swarm peers, DHT seeding) see it */
+                        v2_peer->connection_type = CONNECTION_TYPE_CONNECTED;
+                        libp2p_peerstore_add_peer(node->peerstore, v2_peer);
+                    }
+                    free(base);
+                    free(peer_id_str);
+                    multiaddress_free(ma);
+                    clear_error();
+                    return 0;
+                }
+                free(base);
+            }
+        }
+        if (peer_id_str != NULL)
+            free(peer_id_str);
+    }
+
     struct Libp2pPeer* peer = libp2p_peer_new_from_multiaddress(ma);
     multiaddress_free(ma);
     if (!peer) {
@@ -411,45 +449,55 @@ char* ipfs_ffi_swarm_peers(uint64_t handle) {
         set_error("invalid handle %llu", (unsigned long long)handle);
         return NULL;
     }
-    if (!node->peerstore) {
-        return strdup("");
-    }
 
-    /* Count connected peers */
-    size_t total = 0;
-    struct Libp2pLinkedList* curr = node->peerstore->head_entry;
-    while (curr) {
-        struct PeerEntry* entry = (struct PeerEntry*)curr->item;
-        if (entry && entry->peer && entry->peer->connection_type == CONNECTION_TYPE_CONNECTED) {
-            total += (entry->peer->id ? strlen(entry->peer->id) : 0) + 1 + 64;
+    /* Live v2 sessions (inbound listener + dialed cache) are the
+     * authoritative connection list; the peerstore's connection_type flag
+     * only tracks legacy sessions reliably (#42b). Merge both, deduped —
+     * same rule as ipfs_core_http_process_swarm_peers. Newline-joined peer
+     * ids (our documented format). */
+    char ids[96][128];
+    size_t n = 0;
+    if (node->peerstore) {
+        for (struct Libp2pLinkedList* curr = node->peerstore->head_entry; curr && n < 96; curr = curr->next) {
+            struct PeerEntry* entry = (struct PeerEntry*)curr->item;
+            if (entry && entry->peer && entry->peer->id &&
+                entry->peer->connection_type == CONNECTION_TYPE_CONNECTED) {
+                snprintf(ids[n], 128, "%s", entry->peer->id);
+                n++;
+            }
         }
-        curr = curr->next;
     }
-    if (total == 0) {
-        return strdup("");
+    {
+        char v2_ids[64][128];
+        int n_v2 = 0;
+        n_v2 += ipfs_v2_listen_sessions_snapshot(v2_ids, 64);
+        n_v2 += ipfs_v2_dial_sessions_snapshot(v2_ids + n_v2, 64 - n_v2);
+        for (int i = 0; i < n_v2 && n < 96; i++) {
+            int dup = 0;
+            for (size_t j = 0; j < n; j++)
+                if (strcmp(ids[j], v2_ids[i]) == 0) { dup = 1; break; }
+            if (!dup) {
+                snprintf(ids[n], 128, "%s", v2_ids[i]);
+                n++;
+            }
+        }
     }
 
-    char* result = malloc(total + 1);
+    size_t cap = 1;
+    for (size_t i = 0; i < n; i++)
+        cap += strlen(ids[i]) + 1;
+    char* result = malloc(cap);
     if (!result) {
         set_error("out of memory");
         return NULL;
     }
     result[0] = '\0';
-
-    curr = node->peerstore->head_entry;
-    while (curr) {
-        struct PeerEntry* entry = (struct PeerEntry*)curr->item;
-        if (entry && entry->peer && entry->peer->connection_type == CONNECTION_TYPE_CONNECTED) {
-            strcat(result, entry->peer->id ? entry->peer->id : "?");
+    for (size_t i = 0; i < n; i++) {
+        if (i > 0)
             strcat(result, "\n");
-        }
-        curr = curr->next;
+        strcat(result, ids[i]);
     }
-    /* Trim trailing newline */
-    size_t len = strlen(result);
-    if (len > 0 && result[len - 1] == '\n') {
-        result[len - 1] = '\0';
-    }
+    clear_error();
     return result;
 }
 
@@ -1482,7 +1530,7 @@ char* ipfs_ffi_pubsub_peers(uint64_t handle, const char* topic) {
         return NULL;
     }
     char buf[4096];
-    if (!ipfs_pubsub_hub_peers_strings_json(topic, buf, sizeof(buf))) {
+    if (!ipfs_pubsub_hub_peers_strings_json(node, topic, buf, sizeof(buf))) {
         set_error("pubsub peers failed");
         return NULL;
     }
@@ -1497,7 +1545,7 @@ char* ipfs_ffi_pubsub_ls(uint64_t handle) {
         return NULL;
     }
     char buf[4096];
-    if (!ipfs_pubsub_hub_topics_strings_json(buf, sizeof(buf))) {
+    if (!ipfs_pubsub_hub_topics_strings_json(node, buf, sizeof(buf))) {
         set_error("pubsub ls failed");
         return NULL;
     }
