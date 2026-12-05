@@ -23,9 +23,6 @@
 extern char *boundary_find(char *str, char *boundary, char **filename, char **contenttype);
 extern size_t boundary_size(char *str, char *boundary, size_t limit);
 
-static volatile int http_rpc_shutting_down = 0;
-static int http_rpc_server_fd = -1;
-
 static char* find_bytes(char* hay, size_t hay_len, const char* needle, size_t nlen)
 {
     if (nlen == 0 || hay_len < nlen)
@@ -352,14 +349,56 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
     close(client_fd);
 }
 
-int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
-    if (!local_node)
-        return -1;
+/* ---------------------------------------------------------------------------
+ * Listener instances (#49 phase 5)
+ *
+ * The API listener used to be a process-wide singleton (two globals: one
+ * fd, one shutdown flag). The embedder model (gnostr-pool) boots N
+ * in-process nodes, each needing its own loopback CoreAPI — so listeners
+ * are now per-node instances in a small registry. The legacy blocking
+ * entry point (daemon + older tests) is a wrapper over the same machinery.
+ * --------------------------------------------------------------------------- */
 
-    http_rpc_shutting_down = 0;
+#define HTTP_RPC_MAX_INSTANCES 8
 
+struct http_rpc_instance {
+    struct IpfsNode* node;
+    int server_fd;
+    volatile int shutting_down;
+    char bound_ip[64];
+    uint16_t bound_port;
+    pthread_t thread;
+    int own_thread; /* 1: accept loop runs on inst->thread; 0: caller's thread (legacy) */
+};
+
+static struct http_rpc_instance* rpc_instances[HTTP_RPC_MAX_INSTANCES];
+static pthread_mutex_t rpc_registry_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct http_rpc_instance* rpc_instance_for_node_locked(struct IpfsNode* node)
+{
+    for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
+        if (rpc_instances[i] && rpc_instances[i]->node == node)
+            return rpc_instances[i];
+    return NULL;
+}
+
+/* "/ip4/<ip>/tcp/<port>" — same minimal parse as the gateway listener.
+ * port 0 is allowed (ephemeral). */
+static int rpc_parse_addr(const char* addr, char* ip, size_t ip_len, uint16_t* port)
+{
+    unsigned int p = 0;
+    if (sscanf(addr, "/ip4/%63[^/]/tcp/%u", ip, &p) != 2 || p > 65535)
+        return 0;
+    (void)ip_len;
+    *port = (uint16_t)p;
+    return 1;
+}
+
+static int rpc_bind_listen(const char* ip, uint16_t port, uint16_t* bound_port)
+{
     int server_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (server_fd < 0) return -1;
+    if (server_fd < 0)
+        return -1;
 
     int opt = 1;
     setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
@@ -367,47 +406,229 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
-    addr.sin_port = htons(port ? port : DEFAULT_HTTP_RPC_PORT);
-
-    if (bind(server_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, ip, &addr.sin_addr) != 1) {
         close(server_fd);
         return -1;
     }
 
+    if (bind(server_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+        close(server_fd);
+        return -1;
+    }
     if (listen(server_fd, 16) < 0) {
         close(server_fd);
         return -1;
     }
 
-    printf("[HTTP RPC] Listening for Kubo API requests on port %d\n", port ? port : DEFAULT_HTTP_RPC_PORT);
+    if (port == 0) {
+        struct sockaddr_in actual;
+        socklen_t alen = sizeof(actual);
+        if (getsockname(server_fd, (struct sockaddr*)&actual, &alen) == 0)
+            *bound_port = ntohs(actual.sin_port);
+    } else {
+        *bound_port = port;
+    }
+    return server_fd;
+}
 
-    http_rpc_server_fd = server_fd;
+static void* rpc_accept_loop(void* arg)
+{
+    struct http_rpc_instance* inst = (struct http_rpc_instance*)arg;
 
-    while (!http_rpc_shutting_down) {
-        struct pollfd pfd = { .fd = server_fd, .events = POLLIN };
-        int ready = poll(&pfd, 1, 1000); // 1s timeout to check shutdown flag
+    while (!inst->shutting_down) {
+        struct pollfd pfd = { .fd = inst->server_fd, .events = POLLIN };
+        int ready = poll(&pfd, 1, 1000); /* 1s timeout to re-check the flag */
         if (ready < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR)
+                continue;
             break;
         }
-        if (ready == 0) continue;
+        if (ready == 0)
+            continue;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
+            break; /* stop() shut the fd down */
 
-        int client_fd = accept(server_fd, NULL, NULL);
+        int client_fd = accept(inst->server_fd, NULL, NULL);
         if (client_fd >= 0) {
-            handle_http_client(client_fd, local_node);
+            handle_http_client(client_fd, inst->node);
+        } else if (inst->shutting_down) {
+            break;
         }
     }
 
-    close(server_fd);
-    http_rpc_server_fd = -1;
+    /* The owning thread closes — stop() only shutdown()s, so the fd number
+     * can never be reused under a poller on another thread. */
+    close(inst->server_fd);
+    inst->server_fd = -1;
+    return NULL;
+}
+
+int ipfs_http_rpc_start(struct IpfsNode* node, const char* addr, int loopback_only)
+{
+    if (!node)
+        return 0;
+
+    char ip[64] = "127.0.0.1";
+    uint16_t port = DEFAULT_HTTP_RPC_PORT;
+    const char* effective = addr;
+    if (!effective && node->repo && node->repo->config &&
+        node->repo->config->addresses && node->repo->config->addresses->api)
+        effective = node->repo->config->addresses->api;
+    if (effective && !rpc_parse_addr(effective, ip, sizeof(ip), &port)) {
+        libp2p_logger_error("api", "http rpc: unsupported address '%s' (need /ip4/<ip>/tcp/<port>)\n", effective);
+        return 0;
+    }
+
+    if (loopback_only && strncmp(ip, "127.", 4) != 0) {
+        libp2p_logger_error("api", "http rpc: refusing non-loopback bind %s (writable CoreAPI; loopback only)\n", ip);
+        return 0;
+    }
+
+    struct http_rpc_instance* inst = (struct http_rpc_instance*)calloc(1, sizeof(*inst));
+    if (!inst)
+        return 0;
+    inst->node = node;
+    inst->own_thread = 1;
+    snprintf(inst->bound_ip, sizeof(inst->bound_ip), "%s", ip);
+
+    pthread_mutex_lock(&rpc_registry_lock);
+    if (rpc_instance_for_node_locked(node) != NULL) {
+        pthread_mutex_unlock(&rpc_registry_lock);
+        libp2p_logger_error("api", "http rpc: node already has an API listener\n");
+        free(inst);
+        return 0;
+    }
+    int slot = -1;
+    for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
+        if (!rpc_instances[i]) { slot = i; break; }
+    if (slot < 0) {
+        pthread_mutex_unlock(&rpc_registry_lock);
+        libp2p_logger_error("api", "http rpc: instance registry full (max %d)\n", HTTP_RPC_MAX_INSTANCES);
+        free(inst);
+        return 0;
+    }
+
+    inst->server_fd = rpc_bind_listen(ip, port, &inst->bound_port);
+    if (inst->server_fd < 0) {
+        pthread_mutex_unlock(&rpc_registry_lock);
+        libp2p_logger_error("api", "http rpc: bind/listen on %s:%u failed (in use?)\n", ip, port);
+        free(inst);
+        return 0;
+    }
+    rpc_instances[slot] = inst;
+    pthread_mutex_unlock(&rpc_registry_lock);
+
+    if (pthread_create(&inst->thread, NULL, rpc_accept_loop, inst) != 0) {
+        pthread_mutex_lock(&rpc_registry_lock);
+        for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
+            if (rpc_instances[i] == inst) rpc_instances[i] = NULL;
+        pthread_mutex_unlock(&rpc_registry_lock);
+        close(inst->server_fd);
+        free(inst);
+        return 0;
+    }
+
+    printf("[HTTP RPC] Listening for Kubo API requests on %s:%u\n", inst->bound_ip, inst->bound_port);
+    return 1;
+}
+
+int ipfs_http_rpc_stop(struct IpfsNode* node)
+{
+    pthread_mutex_lock(&rpc_registry_lock);
+    struct http_rpc_instance* inst = rpc_instance_for_node_locked(node);
+    if (inst) {
+        for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
+            if (rpc_instances[i] == inst) rpc_instances[i] = NULL;
+    }
+    pthread_mutex_unlock(&rpc_registry_lock);
+    if (!inst)
+        return 0;
+
+    inst->shutting_down = 1;
+    if (inst->server_fd >= 0)
+        shutdown(inst->server_fd, SHUT_RDWR); /* wakes poll; owner closes */
+    if (inst->own_thread)
+        pthread_join(inst->thread, NULL);
+    free(inst);
+    return 1;
+}
+
+int ipfs_http_rpc_bound_addr(struct IpfsNode* node, char* out, size_t out_len)
+{
+    pthread_mutex_lock(&rpc_registry_lock);
+    struct http_rpc_instance* inst = rpc_instance_for_node_locked(node);
+    int ok = 0;
+    if (inst) {
+        int n = snprintf(out, out_len, "/ip4/%s/tcp/%u", inst->bound_ip, inst->bound_port);
+        ok = (n > 0 && (size_t)n < out_len);
+    }
+    pthread_mutex_unlock(&rpc_registry_lock);
+    return ok;
+}
+
+/* Legacy blocking form: the accept loop runs on the CALLER's thread until
+ * ipfs_stop_http_rpc_server() signals it (daemon + older tests). */
+int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
+    if (!local_node)
+        return -1;
+
+    struct http_rpc_instance* inst = (struct http_rpc_instance*)calloc(1, sizeof(*inst));
+    if (!inst)
+        return -1;
+    inst->node = local_node;
+    inst->own_thread = 0;
+    snprintf(inst->bound_ip, sizeof(inst->bound_ip), "0.0.0.0");
+
+    pthread_mutex_lock(&rpc_registry_lock);
+    if (rpc_instance_for_node_locked(local_node) != NULL) {
+        pthread_mutex_unlock(&rpc_registry_lock);
+        free(inst);
+        return -1;
+    }
+    int slot = -1;
+    for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
+        if (!rpc_instances[i]) { slot = i; break; }
+    if (slot < 0) {
+        pthread_mutex_unlock(&rpc_registry_lock);
+        free(inst);
+        return -1;
+    }
+
+    uint16_t want = port ? port : DEFAULT_HTTP_RPC_PORT;
+    inst->server_fd = rpc_bind_listen("0.0.0.0", want, &inst->bound_port);
+    if (inst->server_fd < 0) {
+        pthread_mutex_unlock(&rpc_registry_lock);
+        free(inst);
+        return -1;
+    }
+    rpc_instances[slot] = inst;
+    pthread_mutex_unlock(&rpc_registry_lock);
+
+    printf("[HTTP RPC] Listening for Kubo API requests on port %d\n", inst->bound_port);
+
+    rpc_accept_loop(inst);
+
+    pthread_mutex_lock(&rpc_registry_lock);
+    for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
+        if (rpc_instances[i] == inst) rpc_instances[i] = NULL;
+    pthread_mutex_unlock(&rpc_registry_lock);
+    free(inst);
     return 0;
 }
 
 void ipfs_stop_http_rpc_server(void) {
-    http_rpc_shutting_down = 1;
-    if (http_rpc_server_fd >= 0) {
-        close(http_rpc_server_fd);
-        http_rpc_server_fd = -1;
+    /* Signal every legacy (caller-thread) instance; each removes and frees
+     * itself when its accept loop exits. Instance-API listeners are stopped
+     * via ipfs_http_rpc_stop(node) / node_stop. */
+    pthread_mutex_lock(&rpc_registry_lock);
+    for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++) {
+        struct http_rpc_instance* inst = rpc_instances[i];
+        if (inst && !inst->own_thread) {
+            inst->shutting_down = 1;
+            if (inst->server_fd >= 0)
+                shutdown(inst->server_fd, SHUT_RDWR);
+        }
     }
+    pthread_mutex_unlock(&rpc_registry_lock);
 }
