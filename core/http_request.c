@@ -961,8 +961,26 @@ static int ipfs_core_http_process_version(struct IpfsNode* local_node, struct Ht
 	if (!*response) return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
-	const char* format = "{\"Version\":\"%s\",\"Commit\":\"\",\"Repo\":\"18\",\"System\":\"amd64/darwin\",\"Golang\":\"\"}";
-	int bytes_needed = snprintf(NULL, 0, format, C_IPFS_VERSION);
+	/* kubo's System is <arch>/<goos>; report the real target, not a
+	 * hardcoded string (the droplet answered "amd64/darwin" on linux) */
+#if defined(__APPLE__)
+	const char* sys_os = "darwin";
+#elif defined(__linux__)
+	const char* sys_os = "linux";
+#else
+	const char* sys_os = "unknown";
+#endif
+#if defined(__aarch64__) || defined(__arm64__)
+	const char* sys_arch = "arm64";
+#elif defined(__x86_64__)
+	const char* sys_arch = "amd64";
+#else
+	const char* sys_arch = "unknown";
+#endif
+	char system_str[32];
+	snprintf(system_str, sizeof(system_str), "%s/%s", sys_arch, sys_os);
+	const char* format = "{\"Version\":\"%s\",\"Commit\":\"\",\"Repo\":\"18\",\"System\":\"%s\",\"Golang\":\"\"}";
+	int bytes_needed = snprintf(NULL, 0, format, C_IPFS_VERSION, system_str);
 	if (bytes_needed < 0) {
 		ipfs_core_http_response_free(res);
 		*response = NULL;
@@ -974,7 +992,7 @@ static int ipfs_core_http_process_version(struct IpfsNode* local_node, struct Ht
 		*response = NULL;
 		return 0;
 	}
-	snprintf((char*)res->bytes, (size_t)bytes_needed + 1, format, C_IPFS_VERSION);
+	snprintf((char*)res->bytes, (size_t)bytes_needed + 1, format, C_IPFS_VERSION, system_str);
 	res->bytes_size = (size_t)bytes_needed;
 	return 1;
 }
