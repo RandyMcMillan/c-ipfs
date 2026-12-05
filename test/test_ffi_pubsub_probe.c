@@ -130,6 +130,7 @@ int main(int argc, char** argv) {
         return fail("publish after unsubscribe");
     rc = ipfs_ffi_pubsub_next(sub, 200, &out, &out_len, NULL);
     if (rc == 1) return fail("delivery after unsubscribe");
+    if (rc != 0) return fail("post-unsubscribe next must answer 0 (kubo timeout semantics), not -1");
 
     ipfs_ffi_free_string(id_b);
     ipfs_ffi_free_string(addrs_b);

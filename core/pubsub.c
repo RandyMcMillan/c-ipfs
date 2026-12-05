@@ -137,6 +137,7 @@ struct pubsub_local_sub {
     struct pubsub_local_msg *head, *tail;
     size_t count;
     int closed;
+    int refs;   /* threads inside local_next; guarded by pubsub_local_lock */
     pthread_mutex_t lock;
     pthread_cond_t cond;
     struct pubsub_local_sub *next;
@@ -403,6 +404,19 @@ uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic) {
     pthread_mutex_init(&s->lock, NULL);
     pthread_cond_init(&s->cond, NULL);
     pthread_mutex_lock(&pubsub_local_lock);
+    /* sweep unsubscribe tombstones whose readers have drained */
+    struct pubsub_local_sub **pp = &pubsub_local_subs;
+    while (*pp != NULL) {
+        struct pubsub_local_sub *e = *pp;
+        if (e->closed && e->refs == 0) {
+            *pp = e->next;
+            pthread_mutex_destroy(&e->lock);
+            pthread_cond_destroy(&e->cond);
+            free(e);
+            continue;
+        }
+        pp = &e->next;
+    }
     s->id = pubsub_local_next_id++;
     s->next = pubsub_local_subs;
     pubsub_local_subs = s;
@@ -432,9 +446,12 @@ int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
     struct pubsub_local_sub *s = NULL;
     for (struct pubsub_local_sub *e = pubsub_local_subs; e != NULL; e = e->next)
         if (e->id == sub_id) { s = e; break; }
+    if (s != NULL)
+        s->refs++; /* hold across the wait — unsubscribe defers the free */
     pthread_mutex_unlock(&pubsub_local_lock);
     if (s == NULL)
-        return -1;
+        return -1; /* unknown handle (never existed or already reaped) */
+    int rc;
     pthread_mutex_lock(&s->lock);
     while (s->head == NULL && !s->closed) {
         if (timeout_ms < 0) {
@@ -447,36 +464,41 @@ int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
             ts.tv_nsec = (tv.tv_usec + (timeout_ms % 1000) * 1000) * 1000;
             if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
             if (pthread_cond_timedwait(&s->cond, &s->lock, &ts) != 0) {
-                pthread_mutex_unlock(&s->lock);
-                return 0; /* timeout */
+                break; /* timeout */
             }
         }
     }
     if (s->head == NULL) {
-        pthread_mutex_unlock(&s->lock);
-        return s->closed ? -1 : 0;
+        /* kubo semantics (#49 re-eval): an unsubscribed sub answers next()
+         * like a timeout (0), not an error (-1) — consumers loop on 0 */
+        rc = 0;
+    } else {
+        struct pubsub_local_msg *m = s->head;
+        s->head = m->next;
+        if (s->head == NULL)
+            s->tail = NULL;
+        s->count--;
+        *out = m->data;
+        *out_len = m->data_len;
+        if (from_out != NULL) {
+            *from_out = (char *)malloc(strlen(m->from) + 1);
+            if (*from_out != NULL)
+                strcpy(*from_out, m->from);
+        }
+        if (m->has_seqno) {
+            if (seqno_out != NULL)
+                memcpy(seqno_out, m->seqno, 8);
+            if (has_seqno_out != NULL)
+                *has_seqno_out = 1;
+        }
+        free(m);
+        rc = 1;
     }
-    struct pubsub_local_msg *m = s->head;
-    s->head = m->next;
-    if (s->head == NULL)
-        s->tail = NULL;
-    s->count--;
     pthread_mutex_unlock(&s->lock);
-    *out = m->data;
-    *out_len = m->data_len;
-    if (from_out != NULL) {
-        *from_out = (char *)malloc(strlen(m->from) + 1);
-        if (*from_out != NULL)
-            strcpy(*from_out, m->from);
-    }
-    if (m->has_seqno) {
-        if (seqno_out != NULL)
-            memcpy(seqno_out, m->seqno, 8);
-        if (has_seqno_out != NULL)
-            *has_seqno_out = 1;
-    }
-    free(m);
-    return 1;
+    pthread_mutex_lock(&pubsub_local_lock);
+    s->refs--;
+    pthread_mutex_unlock(&pubsub_local_lock);
+    return rc;
 }
 
 int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id) {
@@ -488,7 +510,11 @@ int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id) {
     while (*pp != NULL) {
         if ((*pp)->id == sub_id) {
             struct pubsub_local_sub *dead = *pp;
-            *pp = dead->next;
+            /* tombstone (#49 re-eval): keep the closed sub in the list so a
+             * post-unsubscribe next() still resolves and answers 0 (kubo's
+             * timeout semantics), and a blocked next() never loses its
+             * struct mid-wait (the old unlink+free was a UAF). Reaped by
+             * the sweep on the next subscribe once refs drain. */
             snprintf(dead_topic, sizeof(dead_topic), "%s", dead->topic);
             dead_node = dead->node;
             /* last local sub for this (node, topic)? then the mesh should
@@ -502,9 +528,7 @@ int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id) {
             pthread_mutex_lock(&dead->lock);
             dead->closed = 1;
             pthread_cond_broadcast(&dead->cond);
-            pthread_mutex_unlock(&dead->lock);
-            pthread_mutex_unlock(&pubsub_local_lock);
-            /* drain remaining messages */
+            /* drain remaining messages under the sub lock */
             struct pubsub_local_msg *m = dead->head;
             while (m != NULL) {
                 struct pubsub_local_msg *n = m->next;
@@ -512,9 +536,10 @@ int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id) {
                 free(m);
                 m = n;
             }
-            pthread_mutex_destroy(&dead->lock);
-            pthread_cond_destroy(&dead->cond);
-            free(dead);
+            dead->head = dead->tail = NULL;
+            dead->count = 0;
+            pthread_mutex_unlock(&dead->lock);
+            pthread_mutex_unlock(&pubsub_local_lock);
             if (last_for_topic)
                 pubsub_announce_unsubscribe(dead_node, dead_topic);
             return 1;
