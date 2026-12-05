@@ -27,3 +27,11 @@ size_t ipfs_pubsub_topics_collect(char (*topics)[128], size_t max);
  * Kubo-style return: 0 on success, -1 on failure (e.g. signing). */
 struct IpfsNode;
 int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);
+
+/* invalid-signature strike/ban (#49 phase 3 slice 2d) — internal, exposed
+ * for tests. banned: cheap pre-verify check; strike: record an invalid
+ * signature (1 = this strike banned the peer); reset: valid publish clears
+ * the peer's strikes (an active ban stands). */
+int ipfs_pubsub_sig_banned(const char *peer);
+int ipfs_pubsub_sig_strike(const char *peer);
+void ipfs_pubsub_sig_reset(const char *peer);

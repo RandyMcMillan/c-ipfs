@@ -188,4 +188,44 @@ exit:
     return retVal;
 }
 
+/* #49 phase 3 slice 2d: invalid-signature strike/ban registry (core/pubsub.c) */
+int ipfs_pubsub_sig_banned(const char *peer);
+int ipfs_pubsub_sig_strike(const char *peer);
+void ipfs_pubsub_sig_reset(const char *peer);
+
+int test_gossipsub_sig_strike_ban(void) {
+    const char *pa = "sig-ban-peer-A";
+    const char *pb = "sig-ban-peer-B";
+    const char *pc = "sig-ban-peer-C";
+
+    /* fresh peers are not banned */
+    if (ipfs_pubsub_sig_banned(pa)) return 0;
+
+    /* 9 strikes inside the window: not banned */
+    for (int i = 0; i < 9; i++)
+        if (ipfs_pubsub_sig_strike(pa)) return 0;
+    if (ipfs_pubsub_sig_banned(pa)) return 0;
+
+    /* the 10th strike bans */
+    if (!ipfs_pubsub_sig_strike(pa)) return 0;
+    if (!ipfs_pubsub_sig_banned(pa)) return 0;
+
+    /* isolation: peer B unaffected */
+    if (ipfs_pubsub_sig_banned(pb)) return 0;
+
+    /* reset clears strikes: C with 5 strikes, reset, 9 more -> not banned */
+    for (int i = 0; i < 5; i++)
+        ipfs_pubsub_sig_strike(pc);
+    ipfs_pubsub_sig_reset(pc);
+    for (int i = 0; i < 9; i++)
+        if (ipfs_pubsub_sig_strike(pc)) return 0;
+    if (ipfs_pubsub_sig_banned(pc)) return 0;
+
+    /* an active ban stands despite reset (the ban is not strike state) */
+    ipfs_pubsub_sig_reset(pa);
+    if (!ipfs_pubsub_sig_banned(pa)) return 0;
+
+    return 1;
+}
+
 #endif

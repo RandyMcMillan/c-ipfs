@@ -287,6 +287,7 @@ int build_test_collection() {
 	add_test("test_bitswap_future_create_resolve", test_bitswap_future_create_resolve, 1);
 	add_test("test_bitswap_future_reject", test_bitswap_future_reject, 1);
 	add_test("test_gossipsub_graft_roundtrip", test_gossipsub_graft_roundtrip, 1);
+	add_test("test_gossipsub_sig_strike_ban", test_gossipsub_sig_strike_ban, 1);
 	add_test("test_gossipsub_prune_roundtrip", test_gossipsub_prune_roundtrip, 1);
 	add_test("test_nostr_ipfs_provider_kind", test_nostr_ipfs_provider_kind, 1);
 	add_test("test_nostr_ipfs_pin_request_kind", test_nostr_ipfs_pin_request_kind, 1);

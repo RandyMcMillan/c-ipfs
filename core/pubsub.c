@@ -271,6 +271,107 @@ static int pubsub_seen_check_add(const uint8_t *from, size_t from_len,
     return dup;
 }
 
+/* ---- #49 phase 3 slice 2d: invalid-signature strike/ban ------------------
+ * Every inbound publish costs an RSA verify; a flood of invalid signatures
+ * is a CPU DoS while failures carry no penalty (kubo's answer is gossipsub
+ * scoring — our mini-hub answer is a hard bound, same philosophy as 2b's
+ * caps). Per-peer strike counter: PUBSUB_SIG_STRIKE_MAX invalid signatures
+ * inside the window bans the peer for PUBSUB_SIG_BAN_SEC. The read path
+ * checks the ban BEFORE the verify — the verify is the cost, so a ban that
+ * still verifies is no fix. A valid publish resets the peer. The banned
+ * peer's stream is left open (yamux close hazards, slice-1 notes); its
+ * publishes are dropped pre-verify at ~zero cost. Fixed table, bounded like
+ * the seen-cache so the ban list itself cannot be flooded. */
+#define PUBSUB_SIG_STRIKE_MAX 10
+#define PUBSUB_SIG_STRIKE_WINDOW_SECS 60
+#define PUBSUB_SIG_BAN_SECS 600
+#define PUBSUB_SIG_PEER_MAX 256
+
+struct pubsub_sig_peer {
+    char peer[128];
+    int strikes;
+    time_t window_start;
+    time_t banned_until;
+    int used;
+};
+static struct pubsub_sig_peer pubsub_sig_peers[PUBSUB_SIG_PEER_MAX];
+static pthread_mutex_t pubsub_sig_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct pubsub_sig_peer* pubsub_sig_find_locked(const char *peer, time_t now) {
+    struct pubsub_sig_peer *free_slot = NULL;
+    for (int i = 0; i < PUBSUB_SIG_PEER_MAX; i++) {
+        struct pubsub_sig_peer *e = &pubsub_sig_peers[i];
+        if (e->used && strcmp(e->peer, peer) == 0)
+            return e;
+        if (!free_slot && (!e->used || (e->banned_until <= now && e->window_start + PUBSUB_SIG_STRIKE_WINDOW_SECS <= now)))
+            free_slot = e; /* empty, or expired ban + stale window: reusable */
+    }
+    if (free_slot != NULL) {
+        memset(free_slot, 0, sizeof(*free_slot));
+        snprintf(free_slot->peer, sizeof(free_slot->peer), "%s", peer);
+        free_slot->used = 1;
+        return free_slot;
+    }
+    return NULL; /* table full of live entries: peer untracked (logged by caller) */
+}
+
+/* cheap pre-verify check: 1 = peer is banned, drop without verifying */
+int ipfs_pubsub_sig_banned(const char *peer) {
+    if (peer == NULL)
+        return 0;
+    time_t now = time(NULL);
+    int banned = 0;
+    pthread_mutex_lock(&pubsub_sig_lock);
+    for (int i = 0; i < PUBSUB_SIG_PEER_MAX; i++) {
+        struct pubsub_sig_peer *e = &pubsub_sig_peers[i];
+        if (e->used && e->banned_until > now && strcmp(e->peer, peer) == 0) {
+            banned = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_sig_lock);
+    return banned;
+}
+
+/* record an invalid signature; returns 1 when this strike bans the peer */
+int ipfs_pubsub_sig_strike(const char *peer) {
+    if (peer == NULL)
+        return 0;
+    time_t now = time(NULL);
+    int banned_now = 0;
+    pthread_mutex_lock(&pubsub_sig_lock);
+    struct pubsub_sig_peer *e = pubsub_sig_find_locked(peer, now);
+    if (e != NULL) {
+        if (e->window_start + PUBSUB_SIG_STRIKE_WINDOW_SECS <= now) {
+            e->window_start = now;
+            e->strikes = 0;
+        }
+        e->strikes++;
+        if (e->strikes >= PUBSUB_SIG_STRIKE_MAX && e->banned_until <= now) {
+            e->banned_until = now + PUBSUB_SIG_BAN_SECS;
+            banned_now = 1;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_sig_lock);
+    return banned_now;
+}
+
+/* a valid publish clears the peer's slate */
+void ipfs_pubsub_sig_reset(const char *peer) {
+    if (peer == NULL)
+        return;
+    pthread_mutex_lock(&pubsub_sig_lock);
+    for (int i = 0; i < PUBSUB_SIG_PEER_MAX; i++) {
+        struct pubsub_sig_peer *e = &pubsub_sig_peers[i];
+        if (e->used && strcmp(e->peer, peer) == 0) {
+            e->strikes = 0;
+            e->window_start = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_sig_lock);
+}
+
 uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic) {
     if (topic == NULL || topic[0] == 0 || strlen(topic) >= 128)
         return 0;
@@ -846,11 +947,20 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                 /* strict signature policy (#17): drop unverifiable publishes */
                 const uint8_t *mbytes = NULL;
                 size_t mlen = 0;
-                if (!gossipsub_parse_rpc_first_message(cur->data, cur->data_size, &mbytes, &mlen) ||
+                if (ipfs_pubsub_sig_banned(peer)) {
+                    /* slice 2d: banned peer — drop BEFORE the RSA verify;
+                     * the verify is the CPU cost the ban exists to avoid */
+                    libp2p_v2_logger_info("pubsub", "DROPPED publish on %.*s via %s: peer banned (invalid-sig flood)\n",
+                                          (int)tl, topic, peer);
+                } else if (!gossipsub_parse_rpc_first_message(cur->data, cur->data_size, &mbytes, &mlen) ||
                     !gossipsub_verify_message_bytes(mbytes, mlen)) {
+                    if (ipfs_pubsub_sig_strike(peer))
+                        libp2p_v2_logger_info("pubsub", "peer %s BANNED for %ds after %d invalid signatures in %ds\n",
+                                              peer, PUBSUB_SIG_BAN_SECS, PUBSUB_SIG_STRIKE_MAX, PUBSUB_SIG_STRIKE_WINDOW_SECS);
                     libp2p_v2_logger_info("pubsub", "DROPPED message on %.*s via %s: signature invalid\n",
                                           (int)tl, topic, peer);
                 } else {
+                    ipfs_pubsub_sig_reset(peer);
                     libp2p_v2_logger_info("pubsub", "message on %.*s (%zu bytes) via %s: %.*s\n",
                                           (int)tl, topic, dl, peer, (int)(dl > 120 ? 120 : dl), data);
                     if (pubsub_seen_check_add(from, fl, mbytes, mlen)) {
@@ -975,6 +1085,14 @@ int ipfs_pubsub_build_signed_rpc(struct IpfsNode *node, const char *topic,
         return 0;
     }
     free(signable);
+    /* TEST HOOK (#49 slice 2d gate): IPFS_PUBSUB_CORRUPT_SIG=1 flips one
+     * signature byte so the mesh gate can drive the invalid-signature
+     * strike/ban path with real wire traffic. Never set in production. */
+    {
+        const char *corrupt = getenv("IPFS_PUBSUB_CORRUPT_SIG");
+        if (corrupt != NULL && corrupt[0] == '1' && sig_len > 0)
+            sig[sig_len / 2] ^= 0xff;
+    }
     struct PublicKey pubkey;
     memset(&pubkey, 0, sizeof(pubkey));
     pubkey.type = KEYTYPE_RSA;

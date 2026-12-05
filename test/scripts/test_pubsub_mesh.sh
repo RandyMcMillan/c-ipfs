@@ -15,6 +15,9 @@ curl() { command curl --disable "$@"; }
 #   5. chain attribution: D - C - E (no D-E link), D publishes -> E must see
 #      from=D (NOT the relay C) and the SAME seqno C saw (the relay must not
 #      rewrite the envelope — the hop-2 attribution finding)
+#   6. invalid-signature flood: F publishes 15 corrupted-sig messages ->
+#      A delivers none, bans F after 10 strikes, drops the rest pre-verify,
+#      and still delivers B's valid publish on the same topic
 #
 #   ./test/scripts/test_pubsub_mesh.sh                      # test 1 only
 #   ./test/scripts/test_pubsub_mesh.sh ./main/ipfs /opt/homebrew/bin/ipfs
@@ -33,7 +36,7 @@ T=ubWVzaC10ZXN0   # multibase-u of "mesh-test"
 DPIDS=""
 cleanup() {
     for p in $DPIDS; do kill "$p" 2>/dev/null || true; done
-    rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-c /tmp/mesh-gate-d /tmp/mesh-gate-e /tmp/mesh-gate-kubo
+    rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-c /tmp/mesh-gate-d /tmp/mesh-gate-e /tmp/mesh-gate-f /tmp/mesh-gate-kubo
     pkill -f 'pubsub/sub?arg' 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -185,6 +188,45 @@ if [ -n "$SEQ_C" ] && [ "$SEQ_C" = "$SEQ_E" ]; then
     echo "PASS: seqno preserved across the relay (C and E envelopes match)"
 else
     echo "FAIL: seqno fidelity -> C='$SEQ_C' E='$SEQ_E'"
+    fail=1
+fi
+
+# --- test 6: invalid-signature flood -> strike/ban (#49 slice 2d) ----------
+# F publishes 15 corrupted-signature messages (IPFS_PUBSUB_CORRUPT_SIG test
+# hook in build_signed_rpc). A must deliver NONE of them, ban F after 10
+# strikes, drop the rest BEFORE the RSA verify, and still deliver a valid
+# publish from B on the same topic (the ban is peer-scoped).
+API_F=5366
+SW_F=6366
+IPFS_PUBSUB_CORRUPT_SIG=1
+export IPFS_PUBSUB_CORRUPT_SIG
+start_cipfs /tmp/mesh-gate-f $API_F $SW_F
+unset IPFS_PUBSUB_CORRUPT_SIG
+AID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_A/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+curl -s -m 8 -X POST "http://127.0.0.1:$API_F/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_A/p2p/$AID" > /dev/null
+sleep 2
+curl -s -N -m 25 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=flood-ban" > /tmp/mesh_gate_flood.jsonl 2>&1 &
+FLD=$!
+sleep 3
+for i in $(seq 1 15); do
+    printf 'bad-sig-%s' "$i" | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_F/api/v0/pubsub/pub?arg=flood-ban" > /dev/null
+done
+sleep 3
+printf '%s' 'valid-after-ban' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=flood-ban" > /dev/null
+sleep 3
+kill $FLD 2>/dev/null || true
+NF=$(grep -c 'bad-sig' /tmp/mesh_gate_flood.jsonl 2>/dev/null || true)
+VB=$(printf 'valid-after-ban' | base64 | tr '+/' '-_' | tr -d '=')
+if [ "$NF" = 0 ] && grep -q "BANNED for 600s" /tmp/mesh_gate_mesh-gate-a.log && grep -q "peer banned (invalid-sig flood)" /tmp/mesh_gate_mesh-gate-a.log; then
+    echo "PASS: invalid-sig flood banned (0/15 delivered, ban + pre-verify drop logged)"
+else
+    echo "FAIL: flood ban -> delivered=$NF (want 0), ban-lines=$(grep -c BANNED /tmp/mesh_gate_mesh-gate-a.log 2>/dev/null)"
+    fail=1
+fi
+if grep -q "\"data\":\"u$VB\"" /tmp/mesh_gate_flood.jsonl; then
+    echo "PASS: valid publish from an unbanned peer still delivered after the ban"
+else
+    echo "FAIL: post-ban valid delivery -> $(cat /tmp/mesh_gate_flood.jsonl)"
     fail=1
 fi
 
