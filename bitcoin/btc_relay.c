@@ -172,6 +172,17 @@ static void *btc_relay_poll_thread(void *arg) {
     const char *env = getenv("IPFS_BTC_POLL_SECS");
     if (env != NULL && atol(env) > 0)
         poll_secs = atol(env);
+    /* handshake identity knobs (designer ask): IPFS_BTC_USERAGENT is a
+     * full /name:version/ override, IPFS_BTC_UA_COMMENT appends (comment) */
+    if (getenv("IPFS_BTC_USERAGENT") != NULL)
+        ipfs_btc_cadence_set_user_agent(getenv("IPFS_BTC_USERAGENT"));
+    if (getenv("IPFS_BTC_UA_COMMENT") != NULL)
+        ipfs_btc_cadence_set_ua_comment(getenv("IPFS_BTC_UA_COMMENT"));
+    {
+        char ua[256];
+        ipfs_btc_cadence_user_agent(ua, sizeof(ua));
+        libp2p_v2_logger_info("btc-cadence", "relay: handshake user agent %s\n", ua);
+    }
     for (;;) {
         IpfsBtcCadence c;
         int ok = ipfs_btc_cadence_query(ipfs_btc_mainnet_seeds,

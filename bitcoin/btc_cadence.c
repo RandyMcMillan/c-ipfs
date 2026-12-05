@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <time.h>
+#include <pthread.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <fcntl.h>
@@ -44,6 +45,83 @@ static void put_u64le(unsigned char *p, uint64_t v) { memcpy(p, &v, 8); }
 static uint32_t get_u32le(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
 /* build + send one framed message (seeder's PushMessage) */
+/* ---- user agent (the bitcoin version-message subversion) ---------------
+ * Default /c-ipfs:<VERSION>/ derived from the build; overridable like
+ * Core's -useragent/-uacomment (the designer ask). Sanitized with Core's
+ * SAFE_CHARS_UA_COMMENT set — peers ban malformed subversions. Capped at
+ * 252 so the payload's 1-byte varint length always holds (Core's own cap
+ * is 256; the extra 4 bytes are our varint headroom). */
+#ifndef C_IPFS_VERSION
+#define C_IPFS_VERSION "0.0.0-dev"
+#endif
+#define BTC_UA_MAX 252
+static char btc_ua_override[BTC_UA_MAX + 1] = ""; /* "" = default base */
+static char btc_ua_comment[BTC_UA_MAX + 1] = "";  /* "" = no comment */
+static pthread_mutex_t btc_ua_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int btc_ua_char_ok(char c) {
+    /* Core SAFE_CHARS_UA_COMMENT */
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           strchr(" .,;_?@*()-/:;[]+=", c) != NULL;
+}
+
+static void btc_ua_sanitize(char *dst, size_t cap, const char *src) {
+    size_t o = 0;
+    if (cap == 0)
+        return;
+    for (const char *p = src; *p != '\0' && o < cap - 1; p++)
+        if (btc_ua_char_ok(*p))
+            dst[o++] = *p;
+    dst[o] = '\0';
+}
+
+void ipfs_btc_cadence_set_user_agent(const char *ua) {
+    pthread_mutex_lock(&btc_ua_lock);
+    if (ua == NULL || ua[0] == '\0') {
+        btc_ua_override[0] = '\0';
+    } else {
+        char clean[BTC_UA_MAX + 1];
+        btc_ua_sanitize(clean, sizeof(clean), ua);
+        /* a wire UA must keep the /name:version/ shape; reject otherwise */
+        if (clean[0] == '/' && strlen(clean) >= 3)
+            snprintf(btc_ua_override, sizeof(btc_ua_override), "%s", clean);
+    }
+    pthread_mutex_unlock(&btc_ua_lock);
+}
+
+void ipfs_btc_cadence_set_ua_comment(const char *comment) {
+    pthread_mutex_lock(&btc_ua_lock);
+    if (comment == NULL || comment[0] == '\0')
+        btc_ua_comment[0] = '\0';
+    else
+        btc_ua_sanitize(btc_ua_comment, sizeof(btc_ua_comment), comment);
+    pthread_mutex_unlock(&btc_ua_lock);
+}
+
+/* render the effective UA: override or default base, with the comment
+ * inserted before the trailing slash when set */
+size_t ipfs_btc_cadence_user_agent(char *out, size_t cap) {
+    if (out == NULL || cap == 0)
+        return 0;
+    pthread_mutex_lock(&btc_ua_lock);
+    char base[BTC_UA_MAX + 1];
+    if (btc_ua_override[0] != '\0')
+        snprintf(base, sizeof(base), "%s", btc_ua_override);
+    else
+        snprintf(base, sizeof(base), "/c-ipfs:%s/", C_IPFS_VERSION);
+    size_t n;
+    size_t blen = strlen(base);
+    if (btc_ua_comment[0] != '\0' && blen > 1 && base[blen - 1] == '/') {
+        n = snprintf(out, cap, "%.*s(%s)/", (int)(blen - 1), base, btc_ua_comment);
+    } else {
+        n = snprintf(out, cap, "%s", base);
+    }
+    pthread_mutex_unlock(&btc_ua_lock);
+    if (n < 0)
+        return 0;
+    return ((size_t)n < cap) ? (size_t)n : cap - 1;
+}
+
 /* build + send one framed message (seeder's PushMessage). The magic is a
  * 4-byte WIRE constant (mainnet f9 be b4 d9) — write it big-endian; a
  * little-endian store reverses it and every peer drops the connection
@@ -111,9 +189,9 @@ static ssize_t btc_recv(int fd, uint32_t magic, char command[13], unsigned char 
  * string user_agent, int32 start_height, u8 relay. addrs sent zeroed. */
 static size_t btc_build_version(unsigned char *out, size_t cap) {
     size_t o = 0;
-    const char *ua = "/c-ipfs:0.1.53/";
-    size_t ua_len = strlen(ua);
-    if (cap < 90 + ua_len)
+    unsigned char ua[256];
+    size_t ua_len = ipfs_btc_cadence_user_agent((char *)ua, sizeof(ua));
+    if (cap < 90 + ua_len || ua_len == 0 || ua_len >= 0xfd)
         return 0;
     put_u32le(out + o, BTC_PROTOCOL_VERSION); o += 4;
     put_u64le(out + o, 0); o += 8;                 /* services: none */

@@ -58,6 +58,16 @@ extern const int ipfs_btc_mainnet_seed_count;
 int ipfs_btc_headers_verify_window(const unsigned char *headers, size_t n_headers,
                                    const unsigned char *expect_tip, int *pow_verified);
 
+/* The bitcoin handshake user agent (designer ask: --useragent/--uacomment
+ * style knobs). Default /c-ipfs:<VERSION>/; the setters sanitize with
+ * Core's SAFE_CHARS_UA_COMMENT and take effect on the next query. A NULL
+ * or empty argument resets to the default / clears the comment. A full
+ * override must keep the /name:version/ shape or it is ignored. */
+void ipfs_btc_cadence_set_user_agent(const char *ua);
+void ipfs_btc_cadence_set_ua_comment(const char *comment);
+/* render the effective UA into out; returns its length */
+size_t ipfs_btc_cadence_user_agent(char *out, size_t cap);
+
 /* The hardcoded mainnet checkpoint the getheaders walk starts from
  * (release-time constant): height and hash in internal byte order. */
 long ipfs_btc_checkpoint_height(void);

@@ -96,3 +96,55 @@ int test_btc_cadence_msg_rejects_bad_framing() {
         return 0; /* bad magic */
     return 1;
 }
+
+/* ---- user agent knobs (--useragent/--uacomment, designer ask) ---------- */
+
+int test_btc_ua_default_shape() {
+    char ua[256];
+    ipfs_btc_cadence_set_user_agent(NULL); /* ensure default */
+    ipfs_btc_cadence_set_ua_comment(NULL);
+    size_t n = ipfs_btc_cadence_user_agent(ua, sizeof(ua));
+    if (n == 0 || n >= 0xfd)
+        return 0;
+    if (strncmp(ua, "/c-ipfs:", 8) != 0 || ua[n - 1] != '/')
+        return 0;
+    return 1;
+}
+
+int test_btc_ua_comment_inserted_before_trailing_slash() {
+    char ua[256];
+    ipfs_btc_cadence_set_user_agent(NULL);
+    ipfs_btc_cadence_set_ua_comment("m1-test");
+    size_t n = ipfs_btc_cadence_user_agent(ua, sizeof(ua));
+    ipfs_btc_cadence_set_ua_comment(NULL);
+    if (n == 0)
+        return 0;
+    return strstr(ua, "(m1-test)/") != NULL && strncmp(ua, "/c-ipfs:", 8) == 0;
+}
+
+int test_btc_ua_sanitizes_core_safe_chars() {
+    char ua[256];
+    ipfs_btc_cadence_set_user_agent(NULL);
+    /* '<', '>', '!', '$' are outside Core's SAFE_CHARS_UA_COMMENT */
+    ipfs_btc_cadence_set_ua_comment("a<b>c!$ d");
+    size_t n = ipfs_btc_cadence_user_agent(ua, sizeof(ua));
+    ipfs_btc_cadence_set_ua_comment(NULL);
+    if (n == 0)
+        return 0;
+    return strstr(ua, "(abc d)/") != NULL;
+}
+
+int test_btc_ua_override_and_comment() {
+    char ua[256];
+    ipfs_btc_cadence_set_user_agent("/custom:1.0/");
+    ipfs_btc_cadence_set_ua_comment("c1");
+    size_t n = ipfs_btc_cadence_user_agent(ua, sizeof(ua));
+    int ok = (n > 0 && strcmp(ua, "/custom:1.0(c1)/") == 0);
+    /* an override without the /name:version/ shape is rejected */
+    ipfs_btc_cadence_set_ua_comment(NULL);
+    ipfs_btc_cadence_set_user_agent("no-slashes");
+    n = ipfs_btc_cadence_user_agent(ua, sizeof(ua));
+    ok = ok && (n > 0 && strcmp(ua, "/custom:1.0/") == 0);
+    ipfs_btc_cadence_set_user_agent(NULL);
+    return ok;
+}
