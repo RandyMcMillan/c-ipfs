@@ -1,6 +1,10 @@
 /* ipfswatch: kubo-semantics filesystem watcher (see watch.h).
  * Poll-based (mtime+size snapshots) — portable, no new dependencies. */
 #include <stdio.h>
+#ifndef C_IPFS_VERSION
+#define C_IPFS_VERSION "0.0.0-dev"
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -465,6 +469,9 @@ int ipfs_ipfswatch(int argc, char** argv) {
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             watch_usage(stdout);
             return 1;
+        } else if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "-version") == 0) {
+            printf("ipfswatch (c-ipfs) version %s\n", C_IPFS_VERSION);
+            return 1; /* nonzero = handled; main.c maps it to exit 0 */
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "ipfswatch: unknown flag %s\n", argv[i]);
             watch_usage(stderr);
