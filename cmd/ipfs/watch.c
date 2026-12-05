@@ -11,7 +11,8 @@
 #include "ipfs/cmd/ipfs/watch.h"
 #include "ipfs/importer/ignore.h"
 
-#define WATCH_MAX_FILES 4096
+#define WATCH_MAX_FILES 4096 /* CLI root args cap */
+#define WATCH_INIT_CAP 1024  /* file table grows from here, doubling */
 #define WATCH_MAX_PATH 1024
 
 struct watch_entry {
@@ -22,8 +23,13 @@ struct watch_entry {
 };
 
 struct watch_state {
-    struct watch_entry entries[WATCH_MAX_FILES];
+    struct watch_entry* entries; /* heap, grown on demand (was a fixed
+                                  * 4096-entry table that silently
+                                  * truncated larger trees) */
     size_t count;
+    size_t cap;
+    size_t* index;      /* open-addressing path->entry+1 slots, 0 = empty */
+    size_t index_cap;   /* power of two */
     const char** roots;
     int root_count;
 };
@@ -89,19 +95,83 @@ static void watch_ignore_refresh(struct watch_ignore* ig, const char* root) {
     }
 }
 
+static size_t watch_hash(const char* s) {
+    size_t h = 1469598103934665603ULL; /* FNV-1a */
+    while (*s != '\0') {
+        h ^= (unsigned char)*s++;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+/* index of path in st->entries, or -1 */
+static long watch_find(const struct watch_state* st, const char* path) {
+    if (st->index == NULL || st->index_cap == 0)
+        return -1;
+    size_t mask = st->index_cap - 1;
+    size_t slot = watch_hash(path) & mask;
+    while (st->index[slot] != 0) {
+        size_t ei = st->index[slot] - 1;
+        if (strcmp(st->entries[ei].path, path) == 0)
+            return (long)ei;
+        slot = (slot + 1) & mask;
+    }
+    return -1;
+}
+
+static void watch_index_insert(struct watch_state* st, size_t entry_i) {
+    if (st->index == NULL || (st->count + 1) * 2 > st->index_cap) {
+        size_t ncap = st->index_cap ? st->index_cap * 2 : 2048;
+        size_t* ni = (size_t*)calloc(ncap, sizeof(*ni));
+        if (ni == NULL)
+            return; /* degraded: watch_find misses, watch_note still caps dup work */
+        for (size_t i = 0; i < st->count; i++) {
+            size_t mask = ncap - 1;
+            size_t slot = watch_hash(st->entries[i].path) & mask;
+            while (ni[slot] != 0)
+                slot = (slot + 1) & mask;
+            ni[slot] = i + 1;
+        }
+        free(st->index);
+        st->index = ni;
+        st->index_cap = ncap;
+    }
+    size_t mask = st->index_cap - 1;
+    size_t slot = watch_hash(st->entries[entry_i].path) & mask;
+    while (st->index[slot] != 0)
+        slot = (slot + 1) & mask;
+    st->index[slot] = entry_i + 1;
+}
+
+/* per-cycle reset: keep the allocations, drop the contents */
+static void watch_state_reset(struct watch_state* st) {
+    st->count = 0;
+    if (st->index != NULL)
+        memset(st->index, 0, st->index_cap * sizeof(*st->index));
+}
+
 static void watch_note(struct watch_state* st, const char* path, const struct stat* sb) {
-    for (size_t i = 0; i < st->count; i++) {
-        if (strcmp(st->entries[i].path, path) == 0) {
-            st->entries[i].seen = 1;
+    if (watch_find(st, path) >= 0)
+        return; /* overlapping roots: already noted this scan */
+    if (st->count == st->cap) {
+        size_t ncap = st->cap ? st->cap * 2 : WATCH_INIT_CAP;
+        struct watch_entry* ne = (struct watch_entry*)realloc(st->entries, ncap * sizeof(*ne));
+        if (ne == NULL) {
+            static int warned = 0;
+            if (!warned) {
+                fprintf(stderr, "ipfswatch: out of memory past %zu file(s); the rest are invisible\n", st->cap);
+                warned = 1;
+            }
             return;
         }
+        st->entries = ne;
+        st->cap = ncap;
     }
-    if (st->count >= WATCH_MAX_FILES)
-        return;
     snprintf(st->entries[st->count].path, WATCH_MAX_PATH, "%s", path);
     st->entries[st->count].mtime = sb->st_mtime;
     st->entries[st->count].size = sb->st_size;
     st->entries[st->count].seen = 1;
+    watch_index_insert(st, st->count);
     st->count++;
 }
 
@@ -338,7 +408,7 @@ int ipfs_ipfswatch(int argc, char** argv) {
     if (topic != NULL)
         watch_join_topic(api, topic);
 
-    /* the scan states are ~4MB each — heap, not stack */
+    /* scan states: small structs; the file tables grow on demand */
     struct watch_state* prev = (struct watch_state*)calloc(1, sizeof(*prev));
     struct watch_state* cur = (struct watch_state*)calloc(1, sizeof(*cur));
     struct watch_ignore* igs = (struct watch_ignore*)calloc((size_t)root_count, sizeof(*igs));
@@ -361,6 +431,10 @@ int ipfs_ipfswatch(int argc, char** argv) {
         for (int r = 0; r < root_count; r++)
             if (igs[r].rules != NULL)
                 ipfs_ignore_rules_free(igs[r].rules);
+        free(prev->entries);
+        free(prev->index);
+        free(cur->entries);
+        free(cur->index);
         free(igs);
         free(prev);
         free(cur);
@@ -378,21 +452,17 @@ int ipfs_ipfswatch(int argc, char** argv) {
 
     for (;;) {
         usleep((useconds_t)interval_ms * 1000);
-        memset(cur, 0, sizeof(*cur));
+        watch_state_reset(cur);
         for (int r = 0; r < root_count; r++) {
             watch_ignore_refresh(&igs[r], roots[r]);
             watch_scan_path(cur, roots[r], &igs[r]);
         }
         /* new or changed files */
         for (size_t i = 0; i < cur->count; i++) {
-            int changed = 1;
-            for (size_t j = 0; j < prev->count; j++) {
-                if (strcmp(cur->entries[i].path, prev->entries[j].path) == 0) {
-                    changed = (cur->entries[i].mtime != prev->entries[j].mtime ||
-                               cur->entries[i].size != prev->entries[j].size);
-                    break;
-                }
-            }
+            long j = watch_find(prev, cur->entries[i].path);
+            int changed = (j < 0) ||
+                          (cur->entries[i].mtime != prev->entries[j].mtime ||
+                           cur->entries[i].size != prev->entries[j].size);
             if (changed)
                 watch_add_file_printing(api, cur->entries[i].path, topic);
         }
