@@ -72,3 +72,8 @@ size_t ipfs_btc_cadence_user_agent(char *out, size_t cap);
  * (release-time constant): height and hash in internal byte order. */
 long ipfs_btc_checkpoint_height(void);
 const unsigned char *ipfs_btc_checkpoint_hash(void);
+
+/* wall-clock sanity band: the highest tip height consistent with the
+ * 10-minute cadence since the checkpoint (2x elapsed blocks + a day of
+ * slack). Walks and relay messages claiming more are rejected. */
+long ipfs_btc_max_plausible_height(void);

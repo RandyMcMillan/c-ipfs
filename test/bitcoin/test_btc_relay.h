@@ -83,6 +83,19 @@ int test_btc_cadence_msg_rejects_low_height() {
     return ipfs_btc_cadence_msg_verify_buf(buf, len, NULL) == 0;
 }
 
+/* the 984800 replay class: a height the 10-minute cadence cannot reach
+ * from the checkpoint is rejected even with a valid PoW window */
+int test_btc_cadence_msg_rejects_implausible_height() {
+    unsigned char buf[4096];
+    size_t len = ipfs_btc_cadence_msg_build(buf, sizeof(buf),
+                                            (uint64_t)ipfs_btc_max_plausible_height() + 1000,
+                                            1796500000ULL, FIX_TIP,
+                                            &FIX_HEADERS[0][0], FIX_N);
+    if (len == 0)
+        return 0;
+    return ipfs_btc_cadence_msg_verify_buf(buf, len, NULL) == 0;
+}
+
 int test_btc_cadence_msg_rejects_bad_framing() {
     unsigned char buf[4096];
     size_t len = btc_fix_msg(buf, sizeof(buf));

@@ -245,6 +245,20 @@ static const unsigned char BTC_CHECKPOINT_HASH[32] = {
 long ipfs_btc_checkpoint_height(void) { return BTC_CHECKPOINT_HEIGHT; }
 const unsigned char *ipfs_btc_checkpoint_hash(void) { return BTC_CHECKPOINT_HASH; }
 
+/* wall-clock sanity band (defense in depth after the live 984800 replay:
+ * a peer served 3x2000 ancient valid-PoW headers and the walk believed
+ * the height). The tip cannot outrun the 10-minute cadence: allow 2x the
+ * elapsed-time block count plus a day of slack. BTC_CHECKPOINT_TIME is
+ * block 978801's nTime from the fixture capture — refresh with the
+ * checkpoint. */
+#define BTC_CHECKPOINT_TIME 1796423370L
+long ipfs_btc_max_plausible_height(void) {
+    long elapsed = (long)time(NULL) - BTC_CHECKPOINT_TIME;
+    if (elapsed < 0)
+        elapsed = 0;
+    return BTC_CHECKPOINT_HEIGHT + (elapsed / 600) * 2 + 144;
+}
+
 /* nBits compact -> 32-byte big-endian target; returns 0 on bad compact */
 static int btc_target_from_bits(uint32_t bits, unsigned char target[32]) {
     uint32_t exp = bits >> 24;
@@ -285,9 +299,15 @@ static int btc_header_pow_ok(const unsigned char header[80]) {
 /* parse a headers message: varint count, then count x (80-byte header +
  * 0x00 txn count). Verifies linkage + PoW across the run; fills the LAST
  * header's hash (internal order) and returns the count, -1 on garbage.
- * *headers_off (optional) receives the offset of the first 80-byte header
- * in the payload, so callers can slice raw headers back out. */
+ * expect_prev is the locator hash the request was sent with — the FIRST
+ * header must build on it (observed live: a peer that ignores the locator
+ * and replays an ancient valid-PoW segment otherwise passes, because only
+ * i>0 linkage was checked — the walk "reached" 984800 with the real tip
+ * at 978812). *headers_off (optional) receives the offset of the first
+ * 80-byte header in the payload, so callers can slice raw headers back
+ * out. */
 static int btc_parse_headers(const unsigned char *p, size_t len,
+                             const unsigned char expect_prev[32],
                              unsigned char last_hash[32], int *pow_verified,
                              size_t *headers_off) {
     if (len < 1)
@@ -316,12 +336,12 @@ static int btc_parse_headers(const unsigned char *p, size_t len,
     if (headers_off != NULL)
         *headers_off = o;
     unsigned char prev_hash[32];
-    memcpy(prev_hash, BTC_CHECKPOINT_HASH, 32); /* first header links to the checkpoint */
+    memcpy(prev_hash, expect_prev, 32); /* header 0 must build on the locator we sent */
     int verified = 0;
     for (uint64_t i = 0; i < count; i++) {
         const unsigned char *hdr = p + o;
-        if (i > 0 && memcmp(hdr + 4, prev_hash, 32) != 0)
-            return -1; /* broken linkage: not a chain */
+        if (memcmp(hdr + 4, prev_hash, 32) != 0)
+            return -1; /* broken linkage: not a chain (or not OUR chain) */
         if (btc_header_pow_ok(hdr))
             verified++;
         sha256d(hdr, 80, prev_hash);
@@ -432,7 +452,7 @@ static long btc_query_addr(const struct sockaddr *sa, socklen_t slen, uint32_t m
             memcpy(locator + 1, BTC_CHECKPOINT_HASH, 32);
             long walk_height = BTC_CHECKPOINT_HEIGHT;
             unsigned char last[32];
-            memset(last, 0, sizeof(last));
+            memcpy(last, BTC_CHECKPOINT_HASH, 32); /* round 0 must build on the checkpoint */
             int pow_ok = 0;
             for (int round = 0; round < BTC_MAX_HEADER_ROUNDS; round++) {
                 unsigned char stop[32];
@@ -451,7 +471,10 @@ static long btc_query_addr(const struct sockaddr *sa, socklen_t slen, uint32_t m
                     if (plen < 0)
                         break;
                     if (strcmp(cmd, "headers") == 0) {
-                        got = btc_parse_headers(payload, (size_t)plen, last, &pow_ok, &hoff);
+                        /* each round must build on the previous round's
+                         * last hash (round 0: the checkpoint) — `last` is
+                         * both the expected locator and the output */
+                        got = btc_parse_headers(payload, (size_t)plen, last, last, &pow_ok, &hoff);
                         break;
                     }
                 }
@@ -468,7 +491,8 @@ static long btc_query_addr(const struct sockaddr *sa, socklen_t slen, uint32_t m
                     break; /* reached the tip */
                 memcpy(locator + 1, last, 32); /* continue from the walk point */
             }
-            if (walk_height > BTC_CHECKPOINT_HEIGHT && pow_ok > 0) {
+            if (walk_height > BTC_CHECKPOINT_HEIGHT && pow_ok > 0 &&
+                walk_height <= ipfs_btc_max_plausible_height()) {
                 tip->height_from_walk = walk_height;
                 memcpy(tip->tip_hash, last, 32);
                 tip->have_tip = 1;

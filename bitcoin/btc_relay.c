@@ -68,8 +68,11 @@ int ipfs_btc_cadence_msg_verify_buf(const unsigned char *buf, size_t len, IpfsBt
     if (!ipfs_btc_cadence_msg_parse(buf, len, &msg))
         return 0;
     /* height sanity: the walk starts at the hardcoded checkpoint, so a
-     * verified tip can never sit below it */
-    if (msg.height < (uint64_t)ipfs_btc_checkpoint_height())
+     * verified tip can never sit below it — and the wall-clock band caps
+     * how far above it a fresh claim can be (the window proves work, not
+     * absolute height; the band is the height's anchor) */
+    if (msg.height < (uint64_t)ipfs_btc_checkpoint_height() ||
+        msg.height > (uint64_t)ipfs_btc_max_plausible_height())
         return 0;
     if (!ipfs_btc_headers_verify_window(&msg.headers[0][0], msg.n_headers, msg.tip, NULL))
         return 0;
