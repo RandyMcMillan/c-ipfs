@@ -111,21 +111,21 @@ int build_test_collection() {
 	add_test("test_bitswap_retrieve_file_known_remote", test_bitswap_retrieve_file_known_remote, 0);
 	add_test("test_bitswap_retrieve_file_remote", test_bitswap_retrieve_file_remote, 0); // timing-sensitive multi-node; often hangs
 	add_test("test_bitswap_retrieve_file_third_party", test_bitswap_retrieve_file_third_party, 0); // timing-sensitive multi-node; often hangs
-	add_test("test_cid_new_free", test_cid_new_free, 1);
+	add_test("test_cid_new_free", test_cid_new_free, 3);
 	add_test("test_cid_cast_multihash", test_cid_cast_multihash, 1);
 	add_test("test_cid_cast_non_multihash", test_cid_cast_non_multihash, 1);
-	add_test("test_cid_protobuf_encode_decode", test_cid_protobuf_encode_decode, 1);
-	add_test("test_cid_v1_multibase_roundtrip", test_cid_v1_multibase_roundtrip, 1);
+	add_test("test_cid_protobuf_encode_decode", test_cid_protobuf_encode_decode, 3);
+	add_test("test_cid_v1_multibase_roundtrip", test_cid_v1_multibase_roundtrip, 3);
 	add_test("test_cid_v1_rejects_unsupported_codec", test_cid_v1_rejects_unsupported_codec, 1);
 	add_test("test_cid_identity_multihash_roundtrip", test_cid_identity_multihash_roundtrip, 1);
-	add_test("test_cid_cross_language_vectors", test_cid_cross_language_vectors, 1);
+	add_test("test_cid_cross_language_vectors", test_cid_cross_language_vectors, 3);
 	add_test("test_ipld_dag_cbor_link_encode_decode", test_ipld_dag_cbor_link_encode_decode, 1);
 	add_test("test_ipld_dag_cbor_link_small_cid", test_ipld_dag_cbor_link_small_cid, 1);
 	add_test("test_ipld_dag_cbor_link_large_cid", test_ipld_dag_cbor_link_large_cid, 1);
 	add_test("test_ipld_dag_cbor_link_invalid_inputs", test_ipld_dag_cbor_link_invalid_inputs, 1);
 	add_test("test_ipld_dag_cbor_link_decode_corrupt", test_ipld_dag_cbor_link_decode_corrupt, 1);
 	add_test("test_dag_cbor_value_roundtrip", test_dag_cbor_value_roundtrip, 1);
-	add_test("test_gossipsub_signature_verify", test_gossipsub_signature_verify, 1);
+	add_test("test_gossipsub_signature_verify", test_gossipsub_signature_verify, 3);
 	add_test("test_ipns_pubsub_entry_parse_basic", test_ipns_pubsub_entry_parse_basic, 1);
 	add_test("test_ipns_pubsub_topic_valid", test_ipns_pubsub_topic_valid, 1);
 	add_test("test_ipns_pubsub_on_message_valid", test_ipns_pubsub_on_message_valid, 1);
@@ -146,9 +146,9 @@ int build_test_collection() {
 	add_test("test_secp256k1_nostril_schnorr_roundtrip", test_secp256k1_nostril_schnorr_roundtrip, 1);
 	add_test("test_secp256k1_nostril_openssl_cross_verify", test_secp256k1_nostril_openssl_cross_verify, 1);
 	add_test("test_secp256k1_nostril_bip340_vectors", test_secp256k1_nostril_bip340_vectors, 1);
-	add_test("test_security_validate_cid_valid", test_security_validate_cid_valid, 1);
+	add_test("test_security_validate_cid_valid", test_security_validate_cid_valid, 3);
 	add_test("test_security_validate_cid_invalid_shell_injection", test_security_validate_cid_invalid_shell_injection, 1);
-	add_test("test_security_validate_cid_invalid_path_traversal", test_security_validate_cid_invalid_path_traversal, 1);
+	add_test("test_security_validate_cid_invalid_path_traversal", test_security_validate_cid_invalid_path_traversal, 3);
 	add_test("test_security_validate_cid_null", test_security_validate_cid_null, 1);
 	add_test("test_security_validate_cid_too_short", test_security_validate_cid_too_short, 1);
 	add_test("test_security_validate_hex_valid", test_security_validate_hex_valid, 1);
@@ -171,8 +171,8 @@ int build_test_collection() {
 	add_test("test_api_gateway_format_raw", test_api_gateway_format_raw, 1);
 	add_test("test_api_gateway_head", test_api_gateway_head, 1);
 	add_test("test_api_gateway_dnslink", test_api_gateway_dnslink, 1);
-	add_test("test_api_kubo_rpc_id", test_api_kubo_rpc_id, 1);
-	add_test("test_api_kubo_rpc_version", test_api_kubo_rpc_version, 1);
+	add_test("test_api_kubo_rpc_id", test_api_kubo_rpc_id, 3);
+	add_test("test_api_kubo_rpc_version", test_api_kubo_rpc_version, 3);
 	add_test("test_core_api_id", test_core_api_id, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
 	add_test("test_core_api_version", test_core_api_version, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
 	add_test("test_core_api_block_get", test_core_api_block_get, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
@@ -193,18 +193,18 @@ int build_test_collection() {
 	add_test("test_journal_encode_decode", test_journal_encode_decode, 1);
 	add_test("test_journal_server_1", test_journal_server_1, 0);
 	add_test("test_journal_server_2", test_journal_server_2, 0);
-	add_test("test_repo_config_new", test_repo_config_new, 1);
+	add_test("test_repo_config_new", test_repo_config_new, 3);
 	add_test("test_repo_config_init", test_repo_config_init, 1);
 	add_test("test_repo_config_write", test_repo_config_write, 1);
 	add_test("test_repo_config_identity_new", test_repo_config_identity_new, 1);
 	add_test("test_repo_config_identity_private_key", test_repo_config_identity_private_key, 1);
-	add_test("test_repo_fsrepo_write_read_block", test_repo_fsrepo_write_read_block, 1);
+	add_test("test_repo_fsrepo_write_read_block", test_repo_fsrepo_write_read_block, 3);
 	add_test("test_repo_fsrepo_build", test_repo_fsrepo_build, 1);
 	add_test("test_repo_init_config_import", test_repo_init_config_import, 1);
 	add_test("test_repo_config_merge_json", test_repo_config_merge_json, 1);
 	add_test("test_routing_supernode_start", test_routing_supernode_start, 1);
 	add_test("test_get_init_command", test_get_init_command, 1);
-	add_test("test_import_small_file", test_import_small_file, 1);
+	add_test("test_import_small_file", test_import_small_file, 3);
 	add_test("test_import_large_file", test_import_large_file, 1); // kubo-exact CID since #31
 	add_test("test_sha256_cross_impls", test_sha256_cross_impls, 1);
 	add_test("test_weeble_zero_height_sentinel", test_weeble_zero_height_sentinel, 1);
@@ -223,7 +223,7 @@ int build_test_collection() {
 	add_test("test_btc_ua_comment_inserted_before_trailing_slash", test_btc_ua_comment_inserted_before_trailing_slash, 1);
 	add_test("test_btc_ua_sanitizes_core_safe_chars", test_btc_ua_sanitizes_core_safe_chars, 1);
 	add_test("test_btc_ua_override_and_comment", test_btc_ua_override_and_comment, 1);
-	add_test("test_car_roundtrip", test_car_roundtrip, 1);
+	add_test("test_car_roundtrip", test_car_roundtrip, 3);
 	add_test("test_car_import_rejects_bad_input", test_car_import_rejects_bad_input, 1);
 	add_test("test_import_trickle_file", test_import_trickle_file, 1);
 	add_test("test_repo_fsrepo_open_config", test_repo_fsrepo_open_config, 1);
@@ -231,17 +231,17 @@ int build_test_collection() {
 	add_test("test_flatfs_get_filename", test_flatfs_get_filename, 1);
 	add_test("test_flatfs_get_full_filename", test_flatfs_get_full_filename, 1);
 	add_test("test_ds_key_from_binary", test_ds_key_from_binary, 1);
-	add_test("test_blocks_new", test_blocks_new, 1);
-	add_test("test_block_new_raw", test_block_new_raw, 1);
-	add_test("test_block_validate", test_block_validate, 1);
+	add_test("test_blocks_new", test_blocks_new, 3);
+	add_test("test_block_new_raw", test_block_new_raw, 3);
+	add_test("test_block_validate", test_block_validate, 3);
 	add_test("test_repo_bootstrap_peers_init", test_repo_bootstrap_peers_init, 1);
 	add_test("test_ipfs_datastore_put", test_ipfs_datastore_put, 1);
 	add_test("test_node", test_node, 1);
 	add_test("test_node_link_encode_decode", test_node_link_encode_decode, 1);
 	add_test("test_node_encode_decode", test_node_encode_decode, 1);
 	add_test("test_node_peerstore", test_node_peerstore, 1);
-	add_test("test_merkledag_add_data", test_merkledag_add_data, 1);
-	add_test("test_merkledag_get_data", test_merkledag_get_data, 1);
+	add_test("test_merkledag_add_data", test_merkledag_add_data, 3);
+	add_test("test_merkledag_get_data", test_merkledag_get_data, 3);
 	add_test("test_merkledag_add_node", test_merkledag_add_node, 1);
 	add_test("test_merkledag_add_node_with_links", test_merkledag_add_node_with_links, 1);
 	add_test("test_merkledag_traverse", test_merkledag_traverse, 1);
@@ -270,12 +270,12 @@ int build_test_collection() {
 	add_test("test_routing_retrieve_large_file", test_routing_retrieve_large_file, 0); // timing-sensitive multi-node; often hangs
 	add_test("test_dht_utils_xor_distance", test_dht_utils_xor_distance, 1);
 	add_test("test_dht_backoff_delay", test_dht_backoff_delay, 0); // jitter-based; flakes in CI
-	add_test("test_unixfs_encode_decode", test_unixfs_encode_decode, 1);
+	add_test("test_unixfs_encode_decode", test_unixfs_encode_decode, 3);
 	add_test("test_unixfs_encode_decode_extended", test_unixfs_encode_decode_extended, 1);
-	add_test("test_unixfs_encode_smallfile", test_unixfs_encode_smallfile, 1);
+	add_test("test_unixfs_encode_smallfile", test_unixfs_encode_smallfile, 3);
 	add_test("test_hamt_basic", test_hamt_basic, 1);
 	add_test("test_hamt_persist", test_hamt_persist, 1);
-	add_test("test_repo_config_atomic_write", test_repo_config_atomic_write, 1);
+	add_test("test_repo_config_atomic_write", test_repo_config_atomic_write, 3);
 	add_test("test_pin_add_rm_load", test_pin_add_rm_load, 1);
 	add_test("test_gc_collect", test_gc_collect, 1);
 	add_test("test_ping", test_ping, 0); // socket connect failed
@@ -286,9 +286,9 @@ int build_test_collection() {
 	add_test("test_cid_from_bytes_v0", test_cid_from_bytes_v0, 1);
 	add_test("test_bitswap_future_create_resolve", test_bitswap_future_create_resolve, 1);
 	add_test("test_bitswap_future_reject", test_bitswap_future_reject, 1);
-	add_test("test_gossipsub_graft_roundtrip", test_gossipsub_graft_roundtrip, 1);
-	add_test("test_gossipsub_sig_strike_ban", test_gossipsub_sig_strike_ban, 1);
-	add_test("test_gossipsub_prune_roundtrip", test_gossipsub_prune_roundtrip, 1);
+	add_test("test_gossipsub_graft_roundtrip", test_gossipsub_graft_roundtrip, 3);
+	add_test("test_gossipsub_sig_strike_ban", test_gossipsub_sig_strike_ban, 3);
+	add_test("test_gossipsub_prune_roundtrip", test_gossipsub_prune_roundtrip, 3);
 	add_test("test_nostr_ipfs_provider_kind", test_nostr_ipfs_provider_kind, 1);
 	add_test("test_nostr_ipfs_pin_request_kind", test_nostr_ipfs_pin_request_kind, 1);
 	add_test("test_nostr_ipfs_pin_confirm_kind", test_nostr_ipfs_pin_confirm_kind, 1);
@@ -308,7 +308,7 @@ int build_test_collection() {
 	add_test("test_dnsaddr_resolver_dns4_materialize", test_dnsaddr_resolver_dns4_materialize, 1);
 	add_test("test_dnsaddr_resolver_no_records", test_dnsaddr_resolver_no_records, 1);
 	add_test("test_dnsaddr_resolver_missing_dnsaddr_prefix", test_dnsaddr_resolver_missing_dnsaddr_prefix, 1);
-	add_test("test_yamux_v2_stream_roundtrip", test_yamux_v2_stream_roundtrip, 1);
+	add_test("test_yamux_v2_stream_roundtrip", test_yamux_v2_stream_roundtrip, 3);
 	add_test("test_yamux_v2_ping", test_yamux_v2_ping, 1);
 	add_test("test_yamux_v2_goaway", test_yamux_v2_goaway, 1);
 	add_test("test_yamux_v2_window_update", test_yamux_v2_window_update, 1);
@@ -318,14 +318,14 @@ int build_test_collection() {
 	add_test("test_blockstore_shard_put_get", test_blockstore_shard_put_get, 1);
 	add_test("test_dns_cache_put_get", test_dns_cache_put_get, 1);
 	add_test("test_dns_cache_miss", test_dns_cache_miss, 1);
-	add_test("test_ffi_version", test_ffi_version, 1);
-	add_test("test_ffi_init_repo_and_node_lifecycle", test_ffi_init_repo_and_node_lifecycle, 1);
-	add_test("test_ffi_unixfs_add_and_cat", test_ffi_unixfs_add_and_cat, 1);
+	add_test("test_ffi_version", test_ffi_version, 3);
+	add_test("test_ffi_init_repo_and_node_lifecycle", test_ffi_init_repo_and_node_lifecycle, 3);
+	add_test("test_ffi_unixfs_add_and_cat", test_ffi_unixfs_add_and_cat, 3);
 	add_test("test_ffi_unixfs_add_bytes_with_progress", test_ffi_unixfs_add_bytes_with_progress, 1);
 	add_test("test_ffi_block_put_get_stat", test_ffi_block_put_get_stat, 1);
-	add_test("test_ffi_node_id", test_ffi_node_id, 1);
-	add_test("test_ffi_run_command_on_node", test_ffi_run_command_on_node, 1);
-	add_test("test_ffi_start_api_gateway", test_ffi_start_api_gateway, 1);
+	add_test("test_ffi_node_id", test_ffi_node_id, 3);
+	add_test("test_ffi_run_command_on_node", test_ffi_run_command_on_node, 3);
+	add_test("test_ffi_start_api_gateway", test_ffi_start_api_gateway, 3);
 	add_test("test_ffi_empty_add_cat", test_ffi_empty_add_cat, 1);
 	add_test("test_ffi_nostr_generate_key", test_ffi_nostr_generate_key, 1);
 	add_test("test_ffi_nostr_get_public_key", test_ffi_nostr_get_public_key, 1);
@@ -386,6 +386,18 @@ int main(int argc, char** argv) {
 	char* test_name_wanted = NULL;
 	int certain_tests = 0;
 	int current_test_arg = 1;
+	/* Quick mode (BATTERY_QUICK=1 or --quick): run only the critical subset
+	 * (part_of_suite bit 2) — the edit-loop gate; the full battery stays the
+	 * pre-push gate. add_test's third arg is a bitmask: 1 = default suite,
+	 * 2 = quick subset (critical tests carry 3 = both). */
+	int quick = 0;
+	const char* qe = getenv("BATTERY_QUICK");
+	if (qe != NULL && qe[0] != 0 && strcmp(qe, "0") != 0)
+		quick = 1;
+	if (argc > 1 && strcmp(argv[1], "--quick") == 0) {
+		quick = 1;
+		argc = 1; /* consumed */
+	}
 	if(argc > 1) {
 		certain_tests = 1;
 	}
@@ -402,10 +414,10 @@ int main(int argc, char** argv) {
 			test_name_wanted = get_test(argc, argv, ++current_test_arg);
 		}
 	} else {
-		// run all tests that are part of this test suite
+		// run all tests that are part of this test suite (or the quick subset)
 		struct test* current = first_test;
 		while (current != NULL) {
-			if (current->part_of_suite) {
+			if (quick ? (current->part_of_suite & 2) : (current->part_of_suite & 1)) {
 				tests_ran++;
 				counter += testit(current->name, current->func);
 			}
@@ -418,7 +430,7 @@ int main(int argc, char** argv) {
 		if (counter > 0) {
 			fprintf(stderr, "***** There were %d failed (out of %d) test(s) *****\n", counter, tests_ran);
 		} else {
-			fprintf(stderr, "All %d tests passed\n", tests_ran);
+			fprintf(stderr, "All %d tests passed%s\n", tests_ran, quick ? " (quick subset)" : "");
 		}
 	}
 	libp2p_logger_free();

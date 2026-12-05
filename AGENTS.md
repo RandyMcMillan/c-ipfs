@@ -27,7 +27,15 @@ cd test && make all
 cd test && make clean all     # full rebuild after source/header changes
 ```
 
-The test binary is `test/test_ipfs`. Test registration is manual in `test/testit.c` via `add_test(name, func, part_of_suite)`.
+The test binary is `test/test_ipfs`. Test registration is manual in `test/testit.c` via `add_test(name, func, part_of_suite)` — the third arg is a bitmask: `1` = default suite, `2` = quick subset (critical tests carry `3`). Quick mode runs the ~31 critical tests in ~70s for the edit loop; the full battery stays the pre-push gate.
+
+```bash
+BATTERY_QUICK=1 ./test/test_ipfs
+```
+
+```bash
+./test/test_ipfs --quick
+```
 
 Interop tests (cross-implementation, also run by CI — see `docs/INTEROP.md` for the full matrix and the interop-shim register):
 
