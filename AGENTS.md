@@ -87,3 +87,9 @@ Run `make all` and at least focused `test_ipfs` checks before committing. CI use
 Crash/UB hunting: `docs/DEBUGGING.md` has the working ASan/UBSan build recipes, the lldb `-k` attach technique, and the daemon log-buffering / port-collision / curlrc traps. Read it before hunting heisenbugs.
 
 Note: for CI-visible protocol milestones use `libp2p_v2_logger_info()` while keeping `DBG_SCOPE()` calls for local debugging.
+
+## Releases
+
+- Every `release: vX.Y.Z` commit MUST be tagged immediately, as part of the release step itself — never leave a release commit untagged. (v0.1.51–v0.1.54 went untagged once; that is the failure this rule exists to prevent.)
+- Tags are lightweight (`git tag vX.Y.Z <release-commit>`), matching existing convention.
+- Creating tags is local and safe to do unprompted; pushing them still requires an explicit order (general no-push rule).
