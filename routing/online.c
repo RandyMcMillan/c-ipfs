@@ -22,6 +22,7 @@ extern int multiaddr_encoding_base58_encode(const unsigned char* binary_data, si
 #include "varint.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
+struct IpfsNode; /* file-scope: keeps the extern's parameter tag global (gcc-14 errors otherwise) */
 extern int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max); /* v2_listen.h drags quic.h; hand-declared like the other v2 symbols above */
 #include "ipfs/core/null.h"
 

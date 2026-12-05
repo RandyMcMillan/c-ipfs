@@ -8,6 +8,7 @@
 #include "libp2p/utils/logger.h"
 #include "libp2p/utils/debug.h"
 struct YamuxSession;
+struct IpfsNode; /* file-scope: keeps the extern's parameter tag global (gcc-14 errors otherwise) */
 extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id);
 #include "ipfs/cid/cid.h"
 #include "ipfs/exchange/bitswap/peer_request_queue.h"
