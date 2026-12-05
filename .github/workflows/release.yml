@@ -130,6 +130,7 @@ jobs:
       # .app/.dmg/.pkg) — Gatekeeper validates them online against the
       # notarization ticket registered by the zip submission.
       - name: Import Developer ID certificates (macOS)
+        timeout-minutes: 5
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -151,10 +152,14 @@ jobs:
           security import "$RUNNER_TEMP/developer-id-installer.p12" -P "$APPLE_INSTALLER_CERT_PASSWORD" -T /usr/bin/productsign
           rm -f "$RUNNER_TEMP"/developer-id-*.p12
           # Let codesign/productsign use the private keys without a UI prompt.
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" cipfs-signing.keychain
+          # productsign: is REQUIRED for pkgbuild --sign — without it the
+          # keychain ACL prompt hangs forever on a headless runner (run
+          # 47544506667 sat 26min on the pkg step before cancellation).
+          security set-key-partition-list -S apple-tool:,apple:,codesign:,productsign: -s -k "$KEYCHAIN_PASSWORD" cipfs-signing.keychain
           security find-identity -v | grep 'Developer ID'
 
       - name: Sign binaries (macOS)
+        timeout-minutes: 5
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -172,6 +177,7 @@ jobs:
           codesign -dv --verbose=2 stage/bin/c-ipfs 2>&1 | sed -n '1,12p'
 
       - name: Notarize binaries (macOS)
+        timeout-minutes: 15
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -255,6 +261,7 @@ jobs:
       # ticket, so Gatekeeper validates it offline. Installs to /usr/local
       # (bin + lib/c-ipfs), which matches the binaries' @loader_path rpath.
       - name: Build + sign installer package (macOS)
+        timeout-minutes: 5
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -272,6 +279,7 @@ jobs:
           pkgutil --check-signature "dist/$pkg"
 
       - name: Notarize + staple installer (macOS)
+        timeout-minutes: 15
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -299,6 +307,7 @@ jobs:
       # Contents keep the bin/ + lib/ layout so the @loader_path rpath
       # resolves when run from the mounted image.
       - name: Build + sign + notarize + staple .dmg (macOS)
+        timeout-minutes: 20
         if: runner.os == 'macOS'
         shell: bash
         env:
