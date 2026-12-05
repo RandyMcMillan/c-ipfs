@@ -2,9 +2,10 @@
 
 The darwin leg of `.github/workflows/release.yml` signs and notarizes the
 release binaries before packaging, so downloaded tarballs pass Gatekeeper.
-It also builds a signed, notarized, **stapled** `.pkg` installer. The flow
-mirrors disk-inventory-x `Release.sh`, adapted from an `.app` bundle to
-bare CLI executables plus a component package.
+It also builds a signed, notarized, **stapled** `.pkg` installer and a
+signed, notarized, **stapled** `.dmg` disk image. The flow mirrors
+disk-inventory-x `Release.sh`, adapted from an `.app` bundle to bare CLI
+executables plus installer/image packaging.
 
 What gets signed, in order (innermost first):
 
@@ -117,6 +118,33 @@ pkgutil --check-signature c-ipfs_0.1.55_darwin_arm64.pkg
 spctl --assess --type install --verbose=4 c-ipfs_0.1.55_darwin_arm64.pkg
 ```
 
+## Disk image (.dmg)
+
+Also from the same signed stage tree:
+
+1. `hdiutil create -volname "c-ipfs <version>" -srcfolder ... -format UDZO`
+   — the image root carries `bin/`, `lib/`, LICENSE, README; the binaries'
+   `@loader_path/../lib/c-ipfs` rpath resolves when run from the mounted
+   image (keep `bin` and `lib` together if copying out).
+2. `codesign --sign "Developer ID Application: ..." --timestamp` on the
+   `.dmg` itself — dmg containers sign with the **Application** identity
+   (the Installer cert is only for .pkg).
+3. `xcrun notarytool submit --wait` — dmg is a first-class format.
+4. `xcrun stapler staple` — the image carries its ticket: offline
+   Gatekeeper validation.
+5. `spctl --assess --type open` gates the result (`open` is the assessment
+   type for disk images; `install` is for packages).
+
+Verify a downloaded one with:
+
+```
+codesign --verify --verbose=2 c-ipfs_0.1.55_darwin_arm64.dmg
+```
+
+```
+xcrun stapler validate c-ipfs_0.1.55_darwin_arm64.dmg
+```
+
 ## How the workflow uses them
 
 Three macOS-only steps run between `make install` staging and tarball
@@ -199,6 +227,24 @@ app-bundle oriented.
 - **Gatekeeper still warns on a downloaded binary** — confirm the notary
   submission succeeded and covered the zip that contained that exact
   binary; check the notary log (command above).
+- **"Apple could not verify c-ipfs is free of malware" on a
+  browser-downloaded tarball** — the binary IS signed + notarized, but
+  Gatekeeper checks the ticket online on FIRST RUN of a quarantined file;
+  if that first run happens before Apple's ticket propagates (observed:
+  ~30 min after acceptance on 2026-12-05), the denial is CACHED against
+  the file and the block persists even after the ticket is live. Fixes,
+  any of:
+
+```
+sudo pkill syspolicyd
+```
+
+  (clears the assessment cache), or copy the binary to a fresh name and
+  run that (new file → new assessment), or System Settings → Privacy &
+  Security → "Open Anyway". Two structural avoidances: `curl`/`wget`
+  downloads never get the quarantine xattr (no prompt at all), and the
+  .pkg/.dmg installers sidestep it entirely (pkg-installed files carry no
+  quarantine; the dmg is stapled with its ticket).
 - **Timestamp failures** — `--timestamp` needs network access to Apple's
   timestamp server; transient outages are retried by re-running the job.
 
