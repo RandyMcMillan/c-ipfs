@@ -132,8 +132,10 @@ Also from the same signed stage tree:
 3. `xcrun notarytool submit --wait` — dmg is a first-class format.
 4. `xcrun stapler staple` — the image carries its ticket: offline
    Gatekeeper validation.
-5. `spctl --assess --type open` gates the result (`open` is the assessment
-   type for disk images; `install` is for packages).
+5. `xcrun stapler validate` gates the result. (NOT `spctl --assess --type
+   open` — that rejects dmgs with "Insufficient Context"; `open` is the
+   document path. Same instrument-mismatch class as spctl-execute on bare
+   binaries — run 47560417862.)
 
 Verify a downloaded one with:
 

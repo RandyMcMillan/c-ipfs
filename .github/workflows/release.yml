@@ -339,7 +339,10 @@ jobs:
             --password "$APPLE_APP_SPECIFIC_PASSWORD" \
             --wait
           xcrun stapler staple "dist/$dmg"
-          spctl --assess --type open --verbose=4 "dist/$dmg"
+          # spctl --assess --type open rejects dmgs ("Insufficient Context" —
+          # open is the document path). The offline proof for a stapled
+          # image is stapler validate.
+          xcrun stapler validate "dist/$dmg"
           # Checksum after stapling — the staple rewrites the image.
           (cd dist && shasum -a 256 "$dmg" > "$dmg.sha256")
 
