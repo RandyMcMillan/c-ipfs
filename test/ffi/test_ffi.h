@@ -161,6 +161,51 @@ int test_ffi_node_id(void) {
     return ret;
 }
 
+/* #49 phase 4: generic in-process command dispatch through the HTTP
+ * command processor — the pool orchestrator's run_command_on_node. */
+int test_ffi_run_command_on_node(void) {
+    const char* tmp = "./tmp/test-ffi-run-command";
+    rmrf(tmp);
+
+    if (ipfs_ffi_init_repo(tmp) != 0)
+        return 0;
+
+    uint64_t handle = ipfs_ffi_node_start(tmp, 0);
+    if (handle == 0)
+        return 0;
+
+    int ret = 1;
+    uint8_t* out = NULL;
+    size_t out_len = 0;
+
+    /* plain command */
+    if (ipfs_ffi_run_command_on_node(handle, "version", &out, &out_len) != 0 ||
+        out == NULL || out_len == 0 || strstr((char*)out, "Version") == NULL)
+        ret = 0;
+    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
+
+    /* command + sub-command family */
+    if (ret && (ipfs_ffi_run_command_on_node(handle, "stats repo", &out, &out_len) != 0 ||
+        out == NULL || strstr((char*)out, "RepoSize") == NULL))
+        ret = 0;
+    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
+
+    /* pubsub family (the pool's surface) */
+    if (ret && (ipfs_ffi_run_command_on_node(handle, "pubsub ls", &out, &out_len) != 0 ||
+        out == NULL || strstr((char*)out, "Strings") == NULL))
+        ret = 0;
+    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
+
+    /* unknown command must fail, not crash */
+    if (ret && ipfs_ffi_run_command_on_node(handle, "no-such-command", &out, &out_len) == 0)
+        ret = 0;
+    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
+
+    ipfs_ffi_node_stop(handle);
+    return ret;
+}
+
+
 int test_ffi_empty_add_cat(void) {
     const char* tmp = "./tmp/test-ffi-empty";
     rmrf(tmp);

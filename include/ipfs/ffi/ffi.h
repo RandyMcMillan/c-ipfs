@@ -106,6 +106,27 @@ char* ipfs_ffi_libp2p_host_listening_addrs(uint64_t handle);
 int64_t ipfs_ffi_libp2p_host_connect(uint64_t handle, const char* addr);
 
 /* ---------------------------------------------------------------------------
+ * Commands (#49 phase 4)
+ * --------------------------------------------------------------------------- */
+
+/**
+ * Generic in-process command dispatch (kubo_ffi_run_command_on_node
+ * analogue): tokenize a kubo-style cmdline ("pubsub ls", "stats repo",
+ * "swarm peers"), route it through the same command processor the HTTP
+ * API uses, and return the response body. Token 0 is the command; token 1
+ * becomes the sub-command for the families that dispatch on one (block
+ * bootstrap config dag dht diag key object pin pubsub repo routing stats
+ * swarm version); remaining tokens are positional arguments. Quoting is
+ * NOT interpreted (split on whitespace) — pass simple argvs.
+ *
+ * On success returns 0 and sets *out (malloc'd, caller frees with
+ * ipfs_ffi_free_buffer) and *out_len. Binary-safe: use out_len, not
+ * strlen. Returns -1 with ipfs_ffi_last_error() on failure.
+ */
+int64_t ipfs_ffi_run_command_on_node(uint64_t handle, const char* cmdline,
+                                     uint8_t** out, size_t* out_len);
+
+/* ---------------------------------------------------------------------------
  * Memory
  * --------------------------------------------------------------------------- */
 

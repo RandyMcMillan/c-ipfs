@@ -16,6 +16,7 @@
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/null.h"
 #include "ipfs/core/daemon.h"
+#include "ipfs/core/http_request.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/core/builder.h"
 #include "ipfs/repo/init.h"
@@ -1700,4 +1701,88 @@ char* ipfs_ffi_node_api_addrs(uint64_t handle) {
     snprintf(out, n, "{\"Strings\":[\"%s\"]}", api);
     clear_error();
     return out;
+}
+
+/* ---------------------------------------------------------------------------
+ * Commands (#49 phase 4)
+ * --------------------------------------------------------------------------- */
+
+/* command families whose second token is a sub-command in the HTTP router
+ * (kept in sync with the dispatch chain in core/http_request.c) */
+static int ffi_command_has_sub(const char* cmd) {
+    static const char* families[] = {
+        "block", "bootstrap", "config", "dag", "dht", "diag", "key",
+        "object", "pin", "pubsub", "repo", "routing", "stats", "swarm",
+        "version", NULL
+    };
+    for (int i = 0; families[i] != NULL; i++)
+        if (strcmp(cmd, families[i]) == 0)
+            return 1;
+    return 0;
+}
+
+int64_t ipfs_ffi_run_command_on_node(uint64_t handle, const char* cmdline,
+                                     uint8_t** out, size_t* out_len) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (!node) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return -1;
+    }
+    if (cmdline == NULL || cmdline[0] == '\0' || out == NULL || out_len == NULL) {
+        set_error("cmdline/out/out_len must be non-empty");
+        return -1;
+    }
+    *out = NULL;
+    *out_len = 0;
+
+    /* tokenize on whitespace (no quote interpretation — documented) */
+    char* copy = strdup(cmdline);
+    if (copy == NULL) {
+        set_error("out of memory");
+        return -1;
+    }
+    char* tokens[32];
+    int n_tokens = 0;
+    for (char* p = strtok(copy, " \t\r\n"); p != NULL && n_tokens < 32;
+         p = strtok(NULL, " \t\r\n"))
+        tokens[n_tokens++] = p;
+    if (n_tokens == 0) {
+        free(copy);
+        set_error("empty command");
+        return -1;
+    }
+
+    struct HttpRequest* req = ipfs_core_http_request_new();
+    if (req == NULL) {
+        free(copy);
+        set_error("out of memory");
+        return -1;
+    }
+    req->command = strdup(tokens[0]);
+    int arg_start = 1;
+    if (n_tokens > 1 && ffi_command_has_sub(tokens[0])) {
+        req->sub_command = strdup(tokens[1]);
+        arg_start = 2;
+    }
+    for (int i = arg_start; i < n_tokens; i++)
+        libp2p_utils_vector_add(req->arguments, strdup(tokens[i]));
+    free(copy);
+
+    struct HttpResponse* resp = NULL;
+    int ok = ipfs_core_http_request_process(node, req, &resp);
+    ipfs_core_http_request_free(req);
+    if (!ok || resp == NULL) {
+        if (resp != NULL)
+            ipfs_core_http_response_free(resp);
+        set_error("command failed: %s", cmdline);
+        return -1;
+    }
+    /* steal the body so the caller owns it; free the envelope */
+    *out = resp->bytes;
+    *out_len = resp->bytes_size;
+    resp->bytes = NULL;
+    resp->bytes_size = 0;
+    ipfs_core_http_response_free(resp);
+    clear_error();
+    return 0;
 }
