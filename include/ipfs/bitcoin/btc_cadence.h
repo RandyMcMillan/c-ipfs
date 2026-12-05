@@ -12,6 +12,14 @@
  * Offline / few responders -> callers fall back to wall-clock windows
  * (the #53 option-D degrade path). */
 #include <stdint.h>
+#include <stddef.h>
+
+/* trailing headers of the PoW-verified walk retained for republication
+ * (#53b cadence relay): enough work proof that forging the window costs
+ * real hashpower, small enough for one pubsub message */
+#define IPFS_BTC_WALK_WINDOW 10
+/* hard cap for a republished window on the wire */
+#define IPFS_BTC_CADENCE_MAX_HEADERS 32
 
 typedef struct {
     long height;        /* median advertised tip height, -1 when unknown */
@@ -25,6 +33,10 @@ typedef struct {
     unsigned char tip_hash[32];
     int tip_agree;      /* other responders whose walked tip matched exactly */
     int pow_verified;   /* headers that passed the PoW target check */
+    /* the last n_window raw 80-byte headers of the verified walk, ending
+     * at tip_hash — the republication window for the cadence relay */
+    size_t n_window;
+    unsigned char window[IPFS_BTC_WALK_WINDOW][80];
 } IpfsBtcCadence;
 
 /* Query up to n_hosts bitcoin nodes (hostnames or IPs; each on `port`,
@@ -37,3 +49,16 @@ int ipfs_btc_cadence_query(const char **hosts, int n_hosts, uint16_t port,
 /* Well-known mainnet DNS seeds (resolved via getaddrinfo at query time). */
 extern const char *ipfs_btc_mainnet_seeds[];
 extern const int ipfs_btc_mainnet_seed_count;
+
+/* Verify a trailing window of raw 80-byte headers: sha256d linkage across
+ * the window, the nBits PoW target for every header, and (when expect_tip
+ * is non-NULL) that the window's last header hashes to expect_tip
+ * (internal byte order). *pow_verified (optional) accumulates headers that
+ * passed the PoW check. Returns 1 only when every check passes. */
+int ipfs_btc_headers_verify_window(const unsigned char *headers, size_t n_headers,
+                                   const unsigned char *expect_tip, int *pow_verified);
+
+/* The hardcoded mainnet checkpoint the getheaders walk starts from
+ * (release-time constant): height and hash in internal byte order. */
+long ipfs_btc_checkpoint_height(void);
+const unsigned char *ipfs_btc_checkpoint_hash(void);

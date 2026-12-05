@@ -164,6 +164,9 @@ static const unsigned char BTC_CHECKPOINT_HASH[32] = {
 };
 #define BTC_MAX_HEADER_ROUNDS 3 /* 3 x 2000 headers covers a ~6-week-old checkpoint */
 
+long ipfs_btc_checkpoint_height(void) { return BTC_CHECKPOINT_HEIGHT; }
+const unsigned char *ipfs_btc_checkpoint_hash(void) { return BTC_CHECKPOINT_HASH; }
+
 /* nBits compact -> 32-byte big-endian target; returns 0 on bad compact */
 static int btc_target_from_bits(uint32_t bits, unsigned char target[32]) {
     uint32_t exp = bits >> 24;
@@ -203,19 +206,37 @@ static int btc_header_pow_ok(const unsigned char header[80]) {
 
 /* parse a headers message: varint count, then count x (80-byte header +
  * 0x00 txn count). Verifies linkage + PoW across the run; fills the LAST
- * header's hash (internal order) and returns the count, -1 on garbage. */
+ * header's hash (internal order) and returns the count, -1 on garbage.
+ * *headers_off (optional) receives the offset of the first 80-byte header
+ * in the payload, so callers can slice raw headers back out. */
 static int btc_parse_headers(const unsigned char *p, size_t len,
-                             unsigned char last_hash[32], int *pow_verified) {
+                             unsigned char last_hash[32], int *pow_verified,
+                             size_t *headers_off) {
     if (len < 1)
         return -1;
     size_t o = 0;
-    uint64_t count = p[o++];
-    if (count >= 0xfd)
-        return -1; /* 2000 max needs only 1-byte varints */
+    uint64_t count;
+    /* full varint: a 2000-header round encodes as 0xfd + u16 (found the
+     * hard way: the 1-byte-only parse silently capped walks at 252) */
+    if (p[o] < 0xfd) {
+        count = p[o++];
+    } else if (p[o] == 0xfd) {
+        if (len < 3) return -1;
+        count = (uint64_t)p[1] | ((uint64_t)p[2] << 8);
+        o = 3;
+    } else if (p[o] == 0xfe) {
+        if (len < 5) return -1;
+        count = get_u32le(p + 1);
+        o = 5;
+    } else {
+        return -1; /* 2000 max never needs 8-byte counts */
+    }
     if (count == 0)
         return 0;
-    if (o + count * 81 > len)
+    if (count > 10000 || o + count * 81 > len)
         return -1;
+    if (headers_off != NULL)
+        *headers_off = o;
     unsigned char prev_hash[32];
     memcpy(prev_hash, BTC_CHECKPOINT_HASH, 32); /* first header links to the checkpoint */
     int verified = 0;
@@ -238,8 +259,42 @@ static int cmp_long(const void *a, const void *b) {
     return x < y ? -1 : x > y ? 1 : 0;
 }
 
+int ipfs_btc_headers_verify_window(const unsigned char *headers, size_t n_headers,
+                                   const unsigned char *expect_tip, int *pow_verified) {
+    if (headers == NULL || n_headers == 0 || n_headers > IPFS_BTC_CADENCE_MAX_HEADERS)
+        return 0;
+    int verified = 0;
+    unsigned char h[32];
+    for (size_t i = 0; i < n_headers; i++) {
+        const unsigned char *hdr = headers + i * 80;
+        if (i > 0) {
+            sha256d(hdr - 80, 80, h);
+            if (memcmp(hdr + 4, h, 32) != 0)
+                return 0; /* broken linkage: not a chain */
+        }
+        if (!btc_header_pow_ok(hdr))
+            return 0; /* a header without real work: forged window */
+        verified++;
+    }
+    if (expect_tip != NULL) {
+        sha256d(headers + (n_headers - 1) * 80, 80, h);
+        if (memcmp(h, expect_tip, 32) != 0)
+            return 0;
+    }
+    if (pow_verified != NULL)
+        *pow_verified += verified;
+    return 1;
+}
+
 /* one resolved address: connect, handshake, harvest start_height */
-struct btc_tip { long height_from_walk; unsigned char tip_hash[32]; int have_tip; int pow_verified; };
+struct btc_tip {
+    long height_from_walk;
+    unsigned char tip_hash[32];
+    int have_tip;
+    int pow_verified;
+    size_t n_window;
+    unsigned char window[IPFS_BTC_WALK_WINDOW][80];
+};
 static long btc_query_addr(const struct sockaddr *sa, socklen_t slen, uint32_t magic, struct btc_tip *tip) {
     long height = -1;
     int fd = socket(sa->sa_family, SOCK_STREAM, 0);
@@ -312,18 +367,25 @@ static long btc_query_addr(const struct sockaddr *sa, socklen_t slen, uint32_t m
                 if (!btc_send(fd, magic, "getheaders", gh, sizeof(gh)))
                     break;
                 int got = -1;
+                size_t hoff = 0;
                 for (int i = 0; i < 6; i++) { /* ping/addr noise may precede */
                     ssize_t plen = btc_recv(fd, magic, cmd, payload, sizeof(payload));
                     if (plen < 0)
                         break;
                     if (strcmp(cmd, "headers") == 0) {
-                        got = btc_parse_headers(payload, (size_t)plen, last, &pow_ok);
+                        got = btc_parse_headers(payload, (size_t)plen, last, &pow_ok, &hoff);
                         break;
                     }
                 }
                 if (got <= 0)
                     break;
                 walk_height += got;
+                /* retain this round's trailing headers (each round
+                 * overwrites: the final round's tail ends at the tip) */
+                size_t keep = (size_t)got < IPFS_BTC_WALK_WINDOW ? (size_t)got : IPFS_BTC_WALK_WINDOW;
+                for (size_t k = 0; k < keep; k++)
+                    memcpy(tip->window[k], payload + hoff + ((size_t)got - keep + k) * 81, 80);
+                tip->n_window = keep;
                 if (got < 2000)
                     break; /* reached the tip */
                 memcpy(locator + 1, last, 32); /* continue from the walk point */
@@ -402,6 +464,7 @@ int ipfs_btc_cadence_query(const char **hosts, int n_hosts, uint16_t port,
     out->tip_height = -1;
     out->tip_agree = 0;
     out->pow_verified = 0;
+    out->n_window = 0;
     memset(out->tip_hash, 0, sizeof(out->tip_hash));
     long heights[BTC_MAX_CANDIDATES];
     struct btc_cand cands[BTC_MAX_CANDIDATES];
@@ -416,6 +479,8 @@ int ipfs_btc_cadence_query(const char **hosts, int n_hosts, uint16_t port,
             out->tip_height = tip.height_from_walk;
             memcpy(out->tip_hash, tip.tip_hash, 32);
             out->pow_verified = tip.pow_verified;
+            out->n_window = tip.n_window;
+            memcpy(out->window, tip.window, tip.n_window * 80);
         } else if (tip.have_tip && tip.height_from_walk == out->tip_height &&
                    memcmp(tip.tip_hash, out->tip_hash, 32) == 0) {
             out->tip_agree++;
