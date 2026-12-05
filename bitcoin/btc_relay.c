@@ -230,7 +230,7 @@ static void *btc_cadence_sub_thread(void *arg) {
         uint8_t *data = NULL;
         size_t data_len = 0;
         char *from = NULL;
-        int64_t rc = ipfs_pubsub_local_next(sub, 30000, &data, &data_len, &from);
+        int64_t rc = ipfs_pubsub_local_next(sub, 30000, &data, &data_len, &from, NULL, NULL);
         if (rc == -1) { /* dead handle: back off rather than spin */
             libp2p_v2_logger_info("btc-cadence", "subscribe: handle lost; re-subscribing\n");
             sleep(5);

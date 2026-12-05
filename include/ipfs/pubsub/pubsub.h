@@ -8,9 +8,11 @@ struct IpfsNode;
 
 uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic);
 /* blocking dequeue: 1 = message (malloc'd *out + optional *from_out, caller
- * frees), 0 = timeout, -1 = bad/closed handle */
+ * frees), 0 = timeout, -1 = bad/closed handle. seqno_out (8 bytes) +
+ * has_seqno_out optionally receive the envelope's ORIGINAL seqno. */
 int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
-                               uint8_t **out, size_t *out_len, char **from_out);
+                               uint8_t **out, size_t *out_len, char **from_out,
+                               uint8_t *seqno_out, int *has_seqno_out);
 int64_t ipfs_pubsub_local_unsubscribe(uint64_t sub_id);
 
 /* kubo-shaped JSON snapshots: {"Strings":[...]} */

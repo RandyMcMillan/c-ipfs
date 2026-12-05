@@ -1554,7 +1554,9 @@ int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpReq
 		uint8_t* data = NULL;
 		size_t data_len = 0;
 		char* from = NULL;
-		int64_t r = ipfs_pubsub_local_next(sid, 1000, &data, &data_len, &from);
+		uint8_t seqno[8];
+		int has_seqno = 0;
+		int64_t r = ipfs_pubsub_local_next(sid, 1000, &data, &data_len, &from, seqno, &has_seqno);
 		if (r < 0)
 			break; /* unsubscribed under us */
 		if (r == 0) {
@@ -1566,8 +1568,11 @@ int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpReq
 			continue;
 		}
 		idle_ticks = 0;
-		uint8_t seqno[8];
-		arc4random_buf(seqno, sizeof(seqno));
+		/* the envelope carries the publisher's ORIGINAL seqno; only
+		 * seqno-less messages (never produced by kubo signers) get a
+		 * synthesized one */
+		if (!has_seqno)
+			arc4random_buf(seqno, sizeof(seqno));
 		char* data_mb = pubsub_b64u_encode(data, data_len);
 		char* seq_mb = pubsub_b64u_encode(seqno, sizeof(seqno));
 		if (data_mb != NULL && seq_mb != NULL) {

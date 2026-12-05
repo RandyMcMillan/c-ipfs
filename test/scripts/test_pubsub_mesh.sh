@@ -11,6 +11,10 @@ curl() { command curl --disable "$@"; }
 #      accepted our announce as a mesh subscription — the money test)
 #   3. KUBO subscribes, c-ipfs publishes -> kubo receives (reverse direction,
 #      via the mini-hub's inbound registration + forwarding)
+#   4. triangle echo dedup ((from,seqno) seen-cache)
+#   5. chain attribution: D - C - E (no D-E link), D publishes -> E must see
+#      from=D (NOT the relay C) and the SAME seqno C saw (the relay must not
+#      rewrite the envelope — the hop-2 attribution finding)
 #
 #   ./test/scripts/test_pubsub_mesh.sh                      # test 1 only
 #   ./test/scripts/test_pubsub_mesh.sh ./main/ipfs /opt/homebrew/bin/ipfs
@@ -29,7 +33,7 @@ T=ubWVzaC10ZXN0   # multibase-u of "mesh-test"
 DPIDS=""
 cleanup() {
     for p in $DPIDS; do kill "$p" 2>/dev/null || true; done
-    rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-c /tmp/mesh-gate-kubo
+    rm -rf /tmp/mesh-gate-a /tmp/mesh-gate-b /tmp/mesh-gate-c /tmp/mesh-gate-d /tmp/mesh-gate-e /tmp/mesh-gate-kubo
     pkill -f 'pubsub/sub?arg' 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -142,6 +146,45 @@ if [ "$NA" = 1 ] && [ "$NC" = 1 ]; then
     echo "PASS: triangle echo deduped (exactly one delivery at A and C)"
 else
     echo "FAIL: triangle dedup -> A=$NA C=$NC (want 1/1)"
+    fail=1
+fi
+
+# --- test 5: chain attribution + seqno fidelity (relay must not rewrite) ---
+# D and E each connect ONLY to C (no D<->E link). C and E subscribe; D
+# publishes. Delivery to E transits C's hub forward — E must see from=D
+# (the originator), not from=C (the transport peer), and the seqno in E's
+# envelope must equal the one in C's envelope (one publish, one seqno).
+API_D=5344
+SW_D=6344
+API_E=5355
+SW_E=6355
+start_cipfs /tmp/mesh-gate-d $API_D $SW_D
+start_cipfs /tmp/mesh-gate-e $API_E $SW_E
+DID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_D/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+curl -s -m 8 -X POST "http://127.0.0.1:$API_D/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
+curl -s -m 8 -X POST "http://127.0.0.1:$API_E/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
+sleep 2
+curl -s -N -m 18 -X POST "http://127.0.0.1:$API_C/api/v0/pubsub/sub?arg=chain-attr" > /tmp/mesh_gate_chain_c.jsonl 2>&1 &
+CHC=$!
+curl -s -N -m 18 -X POST "http://127.0.0.1:$API_E/api/v0/pubsub/sub?arg=chain-attr" > /tmp/mesh_gate_chain_e.jsonl 2>&1 &
+CHE=$!
+sleep 3
+printf '%s' 'relay-attr-check' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_D/api/v0/pubsub/pub?arg=chain-attr" > /dev/null
+sleep 4
+kill $CHC $CHE 2>/dev/null || true
+NE=$(grep -c '"data"' /tmp/mesh_gate_chain_e.jsonl 2>/dev/null || echo 0)
+SEQ_C=$(sed -n 's/.*"seqno":"\([^"]*\)".*/\1/p' /tmp/mesh_gate_chain_c.jsonl | head -1)
+SEQ_E=$(sed -n 's/.*"seqno":"\([^"]*\)".*/\1/p' /tmp/mesh_gate_chain_e.jsonl | head -1)
+if [ "$NE" = 1 ] && grep -q "\"from\":\"$DID\"" /tmp/mesh_gate_chain_e.jsonl; then
+    echo "PASS: chain delivery attributed to originator (E sees from=D across relay C)"
+else
+    echo "FAIL: chain attribution -> E deliveries=$NE (want 1), want from=$DID: $(cat /tmp/mesh_gate_chain_e.jsonl)"
+    fail=1
+fi
+if [ -n "$SEQ_C" ] && [ "$SEQ_C" = "$SEQ_E" ]; then
+    echo "PASS: seqno preserved across the relay (C and E envelopes match)"
+else
+    echo "FAIL: seqno fidelity -> C='$SEQ_C' E='$SEQ_E'"
     fail=1
 fi
 

@@ -1456,7 +1456,7 @@ uint64_t ipfs_ffi_pubsub_subscribe(uint64_t handle, const char* topic) {
  * *from_out malloc'd peer id string or NULL), 0 = timeout, -1 = error */
 int64_t ipfs_ffi_pubsub_next(uint64_t sub_handle, int64_t timeout_ms,
                              uint8_t** out, size_t* out_len, char** from_out) {
-    int64_t rc = ipfs_pubsub_local_next(sub_handle, timeout_ms, out, out_len, from_out);
+    int64_t rc = ipfs_pubsub_local_next(sub_handle, timeout_ms, out, out_len, from_out, NULL, NULL);
     if (rc < 0)
         set_error("pubsub next: bad subscription %llu", (unsigned long long)sub_handle);
     else

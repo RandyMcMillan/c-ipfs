@@ -121,6 +121,8 @@ struct pubsub_local_msg {
     uint8_t *data;
     size_t data_len;
     char from[128];
+    uint8_t seqno[8];   /* the envelope's ORIGINAL seqno (has_seqno != 0) */
+    int has_seqno;
     struct pubsub_local_msg *next;
 };
 
@@ -140,9 +142,12 @@ static struct pubsub_local_sub *pubsub_local_subs = NULL;
 static pthread_mutex_t pubsub_local_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t pubsub_local_next_id = 1;
 
-/* deliver a message to every local subscriber of the topic */
+/* deliver a message to every local subscriber of the topic. `from` is the
+ * ORIGINATOR's peer id (never the transport peer — a relay hop must not
+ * rewrite attribution), seqno the envelope's original seqno (NULL = none). */
 static void pubsub_local_deliver(const uint8_t *topic, size_t topic_len,
-                                 const uint8_t *data, size_t data_len, const char *from) {
+                                 const uint8_t *data, size_t data_len, const char *from,
+                                 const uint8_t *seqno) {
     if (topic == NULL || topic_len == 0 || data == NULL)
         return;
     pthread_mutex_lock(&pubsub_local_lock);
@@ -161,6 +166,10 @@ static void pubsub_local_deliver(const uint8_t *topic, size_t topic_len,
         m->data_len = data_len;
         if (from != NULL)
             snprintf(m->from, sizeof(m->from), "%s", from);
+        if (seqno != NULL) {
+            memcpy(m->seqno, seqno, 8);
+            m->has_seqno = 1;
+        }
         pthread_mutex_lock(&s->lock);
         /* bounded: drop the oldest when full */
         while (s->count >= PUBSUB_LOCAL_QUEUE_MAX && s->head != NULL) {
@@ -285,15 +294,19 @@ uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic) {
 }
 
 /* blocking dequeue with timeout; returns 1 + malloc'd out/from, 0 on
- * timeout, -1 on bad handle */
+ * timeout, -1 on bad handle. seqno_out (8 bytes) + has_seqno_out are
+ * optional: the envelope's ORIGINAL seqno when the publisher supplied one. */
 int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
-                               uint8_t **out, size_t *out_len, char **from_out) {
+                               uint8_t **out, size_t *out_len, char **from_out,
+                               uint8_t *seqno_out, int *has_seqno_out) {
     if (out == NULL || out_len == NULL)
         return -1;
     *out = NULL;
     *out_len = 0;
     if (from_out != NULL)
         *from_out = NULL;
+    if (has_seqno_out != NULL)
+        *has_seqno_out = 0;
     pthread_mutex_lock(&pubsub_local_lock);
     struct pubsub_local_sub *s = NULL;
     for (struct pubsub_local_sub *e = pubsub_local_subs; e != NULL; e = e->next)
@@ -334,6 +347,12 @@ int64_t ipfs_pubsub_local_next(uint64_t sub_id, int64_t timeout_ms,
         *from_out = (char *)malloc(strlen(m->from) + 1);
         if (*from_out != NULL)
             strcpy(*from_out, m->from);
+    }
+    if (m->has_seqno) {
+        if (seqno_out != NULL)
+            memcpy(seqno_out, m->seqno, 8);
+        if (has_seqno_out != NULL)
+            *has_seqno_out = 1;
     }
     free(m);
     return 1;
@@ -840,7 +859,27 @@ int ipfs_pubsub_handle_message(const struct StreamMessage *msg, struct Stream *s
                     } else {
                     pubsub_hub_forward_peers((struct IpfsNode *)protocol_context, peer,
                                              cur->data, cur->data_size, topic, tl);
-                    pubsub_local_deliver(topic, tl, data, dl, peer);
+                    /* Local delivery carries the ORIGINATOR (envelope from,
+                     * base58) and the envelope's original seqno — delivering
+                     * with the transport peer rewrote attribution at every
+                     * relay hop (hop-2 finding, #49 phase 3). */
+                    {
+                        char origin[128];
+                        const char *originator = peer;
+                        unsigned char b58_buf[96];
+                        unsigned char *b58_ptr = b58_buf;
+                        size_t b58_len = sizeof(b58_buf);
+                        if (from != NULL && fl > 0 &&
+                            multiaddr_encoding_base58_encode(from, fl, &b58_ptr, &b58_len) &&
+                            b58_len > 0 && b58_len < sizeof(origin)) {
+                            memcpy(origin, b58_buf, b58_len);
+                            origin[b58_len] = 0;
+                            originator = origin;
+                        }
+                        uint8_t oseq[8];
+                        int ohas = gossipsub_parse_message_seqno(mbytes, mlen, oseq);
+                        pubsub_local_deliver(topic, tl, data, dl, originator, ohas ? oseq : NULL);
+                    }
                     /* #37b bridge: nostr event JSON published on the "nostr"
                      * topic feeds the node's event store. Inbound only — the
                      * store never re-originates to gossipsub, so no loops;
@@ -983,11 +1022,19 @@ int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint
     }
     pubsub_hub_forward_peers(node, NULL, rpc, rpc_len, (const uint8_t *)topic, strlen(topic));
     /* local subscribers hear local publishes too (kubo semantics); from =
-     * our own peer id */
+     * our own peer id, seqno = the one build_signed_rpc just generated */
     {
         const char *self = (node != NULL && node->identity != NULL && node->identity->peer != NULL)
                                ? node->identity->peer->id : "?";
-        pubsub_local_deliver((const uint8_t *)topic, strlen(topic), data, data_len, self);
+        uint8_t sq[8];
+        int has = 0;
+        const uint8_t *mb2 = NULL;
+        size_t ml2 = 0;
+        if (gossipsub_parse_rpc_first_message(rpc, rpc_len, &mb2, &ml2) &&
+            gossipsub_parse_message_seqno(mb2, ml2, sq))
+            has = 1;
+        pubsub_local_deliver((const uint8_t *)topic, strlen(topic), data, data_len, self,
+                             has ? sq : NULL);
     }
     free(rpc);
     return 0;
