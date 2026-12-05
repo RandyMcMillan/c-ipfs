@@ -48,10 +48,16 @@ ubuntu-24.04, IPv6):
 - swarm `/ip4/209.38.92.146/tcp/4001` (circuit-relay hop + DCUtR + identify)
 - gateway `http://209.38.92.146:8080` (`/ipfs/`, incl. raw-CID fast path)
 - NIP-01 nostr relay `ws://209.38.92.146:7777` (Nostr.Relay.Enabled)
-- systemd unit `c-ipfs.service` (IPFS_PATH=/root/.c-ipfs, restart=always)
-- deploy cron every 15 min: pull master → `make all` → restart on change;
-  log `/var/log/c-ipfs-deploy.log` (the -j races were fixed in e28cc8b+; the
-  deploy script still builds serially, which is simply safe)
+- systemd unit `c-ipfs.service` (IPFS_PATH=/root/.c-ipfs, restart=always);
+  since v0.1.56 the unit runs the RELEASE artifact via a drop-in
+  (`/etc/systemd/system/c-ipfs.service.d/override.conf` →
+  `/opt/c-ipfs/current/bin/c-ipfs daemon`, `current` symlinks the versioned
+  `/opt/c-ipfs/c-ipfs_<ver>_linux_amd64/`). Bump = download the release
+  tarball + `.sha256` on the droplet, `shasum -a 256 -c`, untar under
+  `/opt/c-ipfs/`, retarget `current`, `systemctl restart c-ipfs`. The old
+  deploy cron (pull master → `make all` → restart) is retired — releases
+  are the deploy unit now; the `/root/c-ipfs` checkout stays as the
+  fallback/debug build tree.
 
 Lifecycle: `scripts/do-public-node.sh` (create/provision/verify/ssh/destroy;
 TOKEN from keychain `digital-ocean-shared-api-key`).
