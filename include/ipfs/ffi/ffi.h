@@ -157,21 +157,22 @@ char* ipfs_ffi_get_logs(void);
  * --------------------------------------------------------------------------- */
 
 /**
- * Generic in-process command dispatch (kubo_ffi_run_command_on_node
- * analogue): tokenize a kubo-style cmdline ("pubsub ls", "stats repo",
- * "swarm peers"), route it through the same command processor the HTTP
- * API uses, and return the response body. Token 0 is the command; token 1
- * becomes the sub-command for the families that dispatch on one (block
- * bootstrap config dag dht diag key object pin pubsub repo routing stats
- * swarm version); remaining tokens are positional arguments. Quoting is
- * NOT interpreted (split on whitespace) — pass simple argvs.
+ * Generic in-process command dispatch — the pool's binding shape
+ * (kubo_ffi_run_command_on_node): (repo_path, handle, argc, argv) with
+ * argv carrying the command WITHOUT the leading "ipfs" token. Token 0 is
+ * the command; token 1 becomes the sub-command for the families that
+ * dispatch on one (block bootstrap config dag dht diag key object pin
+ * pubsub repo routing stats swarm version); remaining tokens are positional
+ * arguments. Routed through the same command processor the HTTP API uses.
  *
- * On success returns 0 and sets *out (malloc'd, caller frees with
- * ipfs_ffi_free_buffer) and *out_len. Binary-safe: use out_len, not
- * strlen. Returns -1 with ipfs_ffi_last_error() on failure.
+ * Returns the command's emitted body as a malloc'd NUL-terminated string
+ * (caller frees with ipfs_ffi_free_string) — often a struct dump, not
+ * plain text; not for binary content (use ipfs_ffi_unixfs_cat). NULL with
+ * ipfs_ffi_last_error() on failure. repo_path is contract context; the
+ * handle is the node.
  */
-int64_t ipfs_ffi_run_command_on_node(uint64_t handle, const char* cmdline,
-                                     uint8_t** out, size_t* out_len);
+char* ipfs_ffi_run_command_on_node(const char* repo_path, uint64_t handle,
+                                   int argc, char** argv);
 
 /* ---------------------------------------------------------------------------
  * Memory

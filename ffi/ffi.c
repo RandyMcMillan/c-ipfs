@@ -1885,52 +1885,39 @@ static int ffi_command_has_sub(const char* cmd) {
     return 0;
 }
 
-int64_t ipfs_ffi_run_command_on_node(uint64_t handle, const char* cmdline,
-                                     uint8_t** out, size_t* out_len) {
+/* kubo_ffi_run_command_on_node's binding shape (the pool's contract):
+ * (repo_path, handle, argc, argv) -> malloc'd output string, NULL on
+ * failure + last_error. repo_path is contract context (the handle IS the
+ * node). argv carries the command WITHOUT the leading "ipfs" token
+ * ("stats repo", "name publish /ipfs/..."). The output is the command's
+ * emitted body — often a struct dump, not plain text; not for binary
+ * content (the pool's own doc says use unixfs_cat for that). */
+char* ipfs_ffi_run_command_on_node(const char* repo_path, uint64_t handle,
+                                   int argc, char** argv) {
+    (void)repo_path;
     struct IpfsNode* node = node_lookup(handle);
     if (!node) {
         set_error("invalid handle %llu", (unsigned long long)handle);
-        return -1;
+        return NULL;
     }
-    if (cmdline == NULL || cmdline[0] == '\0' || out == NULL || out_len == NULL) {
-        set_error("cmdline/out/out_len must be non-empty");
-        return -1;
-    }
-    *out = NULL;
-    *out_len = 0;
-
-    /* tokenize on whitespace (no quote interpretation — documented) */
-    char* copy = strdup(cmdline);
-    if (copy == NULL) {
-        set_error("out of memory");
-        return -1;
-    }
-    char* tokens[32];
-    int n_tokens = 0;
-    for (char* p = strtok(copy, " \t\r\n"); p != NULL && n_tokens < 32;
-         p = strtok(NULL, " \t\r\n"))
-        tokens[n_tokens++] = p;
-    if (n_tokens == 0) {
-        free(copy);
+    if (argc <= 0 || argv == NULL || argv[0] == NULL) {
         set_error("empty command");
-        return -1;
+        return NULL;
     }
 
     struct HttpRequest* req = ipfs_core_http_request_new();
     if (req == NULL) {
-        free(copy);
         set_error("out of memory");
-        return -1;
+        return NULL;
     }
-    req->command = strdup(tokens[0]);
+    req->command = strdup(argv[0]);
     int arg_start = 1;
-    if (n_tokens > 1 && ffi_command_has_sub(tokens[0])) {
-        req->sub_command = strdup(tokens[1]);
+    if (argc > 1 && ffi_command_has_sub(argv[0])) {
+        req->sub_command = strdup(argv[1]);
         arg_start = 2;
     }
-    for (int i = arg_start; i < n_tokens; i++)
-        libp2p_utils_vector_add(req->arguments, strdup(tokens[i]));
-    free(copy);
+    for (int i = arg_start; i < argc; i++)
+        libp2p_utils_vector_add(req->arguments, strdup(argv[i]));
 
     struct HttpResponse* resp = NULL;
     int ok = ipfs_core_http_request_process(node, req, &resp);
@@ -1938,15 +1925,20 @@ int64_t ipfs_ffi_run_command_on_node(uint64_t handle, const char* cmdline,
     if (!ok || resp == NULL) {
         if (resp != NULL)
             ipfs_core_http_response_free(resp);
-        set_error("command failed: %s", cmdline);
-        return -1;
+        set_error("command failed: %s", argv[0]);
+        return NULL;
     }
-    /* steal the body so the caller owns it; free the envelope */
-    *out = resp->bytes;
-    *out_len = resp->bytes_size;
-    resp->bytes = NULL;
-    resp->bytes_size = 0;
+    /* text contract: NUL-terminated copy of the body */
+    char* out = (char*)malloc(resp->bytes_size + 1);
+    if (out != NULL) {
+        memcpy(out, resp->bytes, resp->bytes_size);
+        out[resp->bytes_size] = '\0';
+    }
     ipfs_core_http_response_free(resp);
+    if (out == NULL) {
+        set_error("out of memory");
+        return NULL;
+    }
     clear_error();
-    return 0;
+    return out;
 }

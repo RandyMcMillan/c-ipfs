@@ -175,31 +175,33 @@ int test_ffi_run_command_on_node(void) {
         return 0;
 
     int ret = 1;
-    uint8_t* out = NULL;
-    size_t out_len = 0;
+    char* out = NULL;
 
-    /* plain command */
-    if (ipfs_ffi_run_command_on_node(handle, "version", &out, &out_len) != 0 ||
-        out == NULL || out_len == 0 || strstr((char*)out, "Version") == NULL)
+    /* plain command (the pool's binding shape: repo_path, handle, argc, argv) */
+    out = ipfs_ffi_run_command_on_node(NULL, handle, 1, (char*[]){"version"});
+    if (out == NULL || strstr(out, "Version") == NULL)
         ret = 0;
-    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
+    if (out) { ipfs_ffi_free_string(out); out = NULL; }
 
     /* command + sub-command family */
-    if (ret && (ipfs_ffi_run_command_on_node(handle, "stats repo", &out, &out_len) != 0 ||
-        out == NULL || strstr((char*)out, "RepoSize") == NULL))
-        ret = 0;
-    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
+    if (ret) {
+        out = ipfs_ffi_run_command_on_node(NULL, handle, 2, (char*[]){"stats", "repo"});
+        if (out == NULL || strstr(out, "RepoSize") == NULL)
+            ret = 0;
+        if (out) { ipfs_ffi_free_string(out); out = NULL; }
+    }
 
     /* pubsub family (the pool's surface) */
-    if (ret && (ipfs_ffi_run_command_on_node(handle, "pubsub ls", &out, &out_len) != 0 ||
-        out == NULL || strstr((char*)out, "Strings") == NULL))
-        ret = 0;
-    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
+    if (ret) {
+        out = ipfs_ffi_run_command_on_node(NULL, handle, 2, (char*[]){"pubsub", "ls"});
+        if (out == NULL || strstr(out, "Strings") == NULL)
+            ret = 0;
+        if (out) { ipfs_ffi_free_string(out); out = NULL; }
+    }
 
-    /* unknown command must fail, not crash */
-    if (ret && ipfs_ffi_run_command_on_node(handle, "no-such-command", &out, &out_len) == 0)
+    /* unknown command must fail (NULL), not crash */
+    if (ret && ipfs_ffi_run_command_on_node(NULL, handle, 1, (char*[]){"no-such-command"}) != NULL)
         ret = 0;
-    if (out) { ipfs_ffi_free_buffer(out); out = NULL; }
 
     ipfs_ffi_node_stop(handle);
     return ret;
