@@ -67,6 +67,47 @@ delete the entry.
   (`client_ssl_ca_filepath`) and verify by default, keeping the relaxed
   flags behind an env/config opt-out for exotic provider setups.
 
+### 4. Loopback-only `start_api` on FFI node handles (gnostr-pool hard rule)
+
+- **Where:** `ffi/ffi.c` `ipfs_ffi_node_start_api` → `core/api_kubo_rpc.c`
+  `ipfs_http_rpc_start(loopback_only)` (#49 phase 5).
+- **What:** the FFI API listener refuses non-127.x binds unless
+  `IPFS_FFI_ALLOW_NON_LOOPBACK_API=1` is set.
+- **Why:** the CoreAPI is WRITABLE; the pool's AGENTS.md hard-rules
+  loopback-only for embedded nodes (N in-process nodes, each with a
+  loopback CoreAPI). The kubo FFI binds whatever it is given.
+- **Cost:** a call that succeeds on the kubo FFI (bind 0.0.0.0) fails on
+  ours without the env opt-in. Fail-closed by design.
+- **Removal criteria:** none — consumer-required security posture.
+
+### 5. Invalid-signature strike/ban instead of gossipsub scoring
+
+- **Where:** `core/pubsub.c` (`ipfs_pubsub_sig_banned/strike/reset`, the
+  inbound publish path; #49 phase 3 slice 2d).
+- **What:** 10 invalid-signature publishes inside 60s from one peer → 600s
+  ban; banned peers' publishes drop BEFORE the RSA verify (the verify is
+  the CPU cost the ban exists to avoid).
+- **Why:** kubo answers invalid-sig floods with gossipsub scoring; our
+  mini-hub has no scoring engine (#17b). The hard bound defuses the
+  verifier CPU-DoS at ~zero cost.
+- **Cost:** stricter than kubo — a buggy-but-honest peer sending 10 bad
+  signatures in a minute is banned for 10 minutes rather than
+  score-penalized gradually. Wire behavior (drop invalid) is identical.
+- **Removal criteria:** when #17b lands real per-topic scoring, the
+  strike/ban can fold into it.
+
+### 6. 30s keepalive on /api/v0/pubsub/sub streams
+
+- **Where:** `core/http_request.c` `ipfs_core_http_pubsub_sub_stream`
+  (PUBSUB_SUB_KEEPALIVE_TICKS).
+- **What:** a `\n` chunk every 30s on idle subscription streams.
+- **Why:** dead-client detection on long-lived NDJSON streams; kubo sends
+  nothing (its streams rely on TCP). Deviation since #49 phase 2.
+- **Cost:** 1 byte per 30s per idle stream; kubo-shaped consumers parse
+  NDJSON line-wise and skip blank lines (verified against kubo 0.43.1 in
+  the phase-2 differential gate).
+- **Removal criteria:** keep; harmless to kubo-shaped consumers.
+
 ## Known cross-implementation limitations
 
 ### kubo registers /libp2p/dcutr only with a public address
@@ -97,6 +138,17 @@ noise path). Not a gate; investigate if arm64-linux becomes a target.
 Also under act: actions/upload-artifact cannot upload (no runtime token) —
 the triangle script therefore dumps its logs to stdout with `cat -v` on
 failure.
+
+### Mini-hub announce cadence vs kubo's ~1s gossipsub heartbeat
+
+Our mesh re-announces subscriptions every 60s, on local subscribe, and on
+v2 session-up (#49 finding g); kubo's gossipsub runs a ~1s heartbeat with
+full mesh maintenance (GRAFT/PRUNE, scoring, IHAVE/IWANT gossip). First
+propagation to a (re)connected peer is immediate (the session-up kick) and
+publisher-restart heal is bounded by the 60s re-dial pass, but mesh-wide
+convergence in a large MIXED topology is slower and partial — no scoring,
+no gossip-driven fetch beyond the leaf IWANT pull. All-c-ipfs meshes (the
+gnostr-pool deployment) and the gated kubo interop paths are unaffected.
 
 ## Resolved cross-implementation gaps
 
