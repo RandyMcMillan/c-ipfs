@@ -224,7 +224,15 @@ jobs:
               for b in c-ipfs c-ipfswatch; do
                 otool -l "$pkgroot/bin/$b" | grep -q '@loader_path/../lib/c-ipfs' || { echo "error: $b missing install rpath"; exit 1; }
                 codesign --verify --deep --strict "$pkgroot/bin/$b" || { echo "error: $b code signature invalid"; exit 1; }
-                spctl --assess --type execute --verbose=4 "$pkgroot/bin/$b" || { echo "error: $b not Gatekeeper-accepted"; exit 1; }
+                # spctl --assess rejects bare executables ("does not seem to
+                # be an app") even when properly signed + notarized, so it
+                # cannot gate CLI tools. Assert the signature properties
+                # directly; notarization itself is gated by the notarytool
+                # --wait step above.
+                sig=$(codesign -dv --verbose=4 "$pkgroot/bin/$b" 2>&1)
+                echo "$sig" | grep -q 'Authority=Developer ID Application: ' || { echo "error: $b not Developer ID signed"; exit 1; }
+                echo "$sig" | grep -q 'flags=0x10000(runtime)' || { echo "error: $b missing hardened runtime"; exit 1; }
+                echo "$sig" | grep -q '^Timestamp=' || { echo "error: $b missing secure timestamp"; exit 1; }
               done
               ;;
             Linux)

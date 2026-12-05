@@ -19,8 +19,7 @@ Bare executables cannot be stapled — `xcrun stapler` only works on
 `.app` / `.dmg` / `.pkg`. Gatekeeper instead validates notarized CLI
 binaries online against the ticket registered by the notary submission.
 Binaries fetched with `curl` never get a quarantine attribute anyway;
-notarization matters for browser downloads and for a clean
-`spctl --assess`.
+notarization matters for browser downloads and other quarantined paths.
 
 ## One-time credential setup
 
@@ -89,9 +88,11 @@ xcrun notarytool log <submission-id> --apple-id randymcmillan1@mac.com --team-id
 ```
 
 The packaged-tarball verify gate then extracts the tarball and hard-fails
-the release unless every binary has the install rpath, a valid signature,
-and Gatekeeper acceptance (`spctl --assess --type execute`). An unsigned
-darwin build cannot be published.
+the release unless every binary has the install rpath, a valid codesign
+signature, a Developer ID authority, the hardened-runtime flag, and a
+secure timestamp. (`spctl --assess` cannot gate this: it rejects bare
+executables that are not inside an `.app` bundle, even when properly
+signed and notarized.) An unsigned darwin build cannot be published.
 
 ## Testing the pipeline without cutting a release
 
@@ -114,10 +115,17 @@ codesign --verify --deep --strict --verbose=2 c-ipfs_0.1.55_darwin_arm64/bin/c-i
 ```
 
 ```
-spctl --assess --type execute --verbose=4 c-ipfs_0.1.55_darwin_arm64/bin/c-ipfs
+codesign -dv --verbose=4 c-ipfs_0.1.55_darwin_arm64/bin/c-ipfs 2>&1 | grep -E 'Authority=|Timestamp=|flags='
 ```
 
-Expected: `accepted`, `source=Notarized Developer ID`.
+Expected: an `Authority=Developer ID Application: ...` line, a
+`Timestamp=` line (secure timestamp), and `flags=0x10000(runtime)`
+(hardened runtime).
+
+Do NOT use `spctl --assess --type execute` on these binaries: it reports
+`rejected (the code is valid but does not seem to be an app)` for every
+bare executable, notarized or not — spctl's execute assessment is
+app-bundle oriented.
 
 ## Troubleshooting
 
@@ -132,10 +140,14 @@ Expected: `accepted`, `source=Notarized Developer ID`.
   hardlinking; the Makefile's `install` target already orders this.
 - **CI hangs at the sign step** — the keychain partition list is missing;
   see step 1 above.
-- **`spctl` rejects a binary that codesign accepts** — notarization did
-  not register its cdhash. Confirm the notary submission succeeded and
-  covered the zip that contained that exact binary; check the notary log
-  (command above).
+- **`spctl --assess --type execute` says `rejected (the code is valid but
+  does not seem to be an app)`** — expected for every bare executable,
+  notarized or not; spctl's execute assessment is app-bundle oriented.
+  Use `codesign --verify` plus the signature-property assertions above
+  instead. (This false gate failed release run 47542925355.)
+- **Gatekeeper still warns on a downloaded binary** — confirm the notary
+  submission succeeded and covered the zip that contained that exact
+  binary; check the notary log (command above).
 - **Timestamp failures** — `--timestamp` needs network access to Apple's
   timestamp server; transient outages are retried by re-running the job.
 
