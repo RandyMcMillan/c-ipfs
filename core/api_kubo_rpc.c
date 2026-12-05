@@ -519,15 +519,23 @@ int ipfs_http_rpc_start(struct IpfsNode* node, const char* addr, int loopback_on
     rpc_instances[slot] = inst;
     pthread_mutex_unlock(&rpc_registry_lock);
 
-    if (pthread_create(&inst->thread, NULL, rpc_accept_loop, inst) != 0) {
+    pthread_attr_t rpc_attr;
+    pthread_attr_init(&rpc_attr);
+    /* 8MB: /api/v0/add runs the unixfs importer on this thread; the default
+     * secondary-thread stack (512KB on macOS) overflows on large imports
+     * (SIGBUS via the chkstk guard page — observed 2026-12-05) */
+    pthread_attr_setstacksize(&rpc_attr, 8L * 1024L * 1024L);
+    if (pthread_create(&inst->thread, &rpc_attr, rpc_accept_loop, inst) != 0) {
         pthread_mutex_lock(&rpc_registry_lock);
         for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
             if (rpc_instances[i] == inst) rpc_instances[i] = NULL;
         pthread_mutex_unlock(&rpc_registry_lock);
+        pthread_attr_destroy(&rpc_attr);
         close(inst->server_fd);
         free(inst);
         return 0;
     }
+    pthread_attr_destroy(&rpc_attr);
 
     printf("[HTTP RPC] Listening for Kubo API requests on %s:%u\n", inst->bound_ip, inst->bound_port);
     return 1;

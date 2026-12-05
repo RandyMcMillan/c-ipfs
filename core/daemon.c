@@ -21,9 +21,10 @@
 #include "ipfs/repo/init.h"
 #include "libp2p/utils/logger.h"
 
+static int http_rpc_port_override = 0; /* IPFS_RPC_PORT; 0 = library default 5011 */
 static void* http_rpc_thread_wrapper(void* arg) {
     struct IpfsNode* local_node = (struct IpfsNode*)arg;
-    ipfs_start_http_rpc_server(local_node, 0);
+    ipfs_start_http_rpc_server(local_node, (uint16_t)http_rpc_port_override);
     return NULL;
 }
 
@@ -76,9 +77,28 @@ int ipfs_daemon_start(char* repo_path) {
     }
 
     // Create pthread for Kubo-compatible HTTP RPC server on the dedicated RPC port.
-    if (pthread_create(&work_pths[count_pths++], NULL, http_rpc_thread_wrapper, (void*)local_node) != 0) {
-        libp2p_logger_error("daemon", "Error creating thread for HTTP RPC server\n");
-        goto exit;
+    /* IPFS_RPC_PORT: unset -> 5011 (default); a port -> that port; 0/off ->
+     * no RPC listener (test fleets run N daemons whose hardcoded 5011
+     * duplicate-binds and cross-talks — a watcher posting adds to 5011
+     * landed on gate daemons and the import overflowed the accept thread's
+     * small default stack, SIGBUS). The listener thread gets 8MB for the
+     * same reason the gateway connections do (the unixfs importer runs on
+     * it for /api/v0/add). */
+    const char* rpc_env = getenv("IPFS_RPC_PORT");
+    int rpc_port = rpc_env ? atoi(rpc_env) : 0;
+    http_rpc_port_override = rpc_port;
+    if (rpc_env != NULL && rpc_port == 0) {
+        libp2p_logger_info("daemon", "HTTP RPC listener disabled (IPFS_RPC_PORT=0)\n");
+    } else {
+        pthread_attr_t rpc_attr;
+        pthread_attr_init(&rpc_attr);
+        pthread_attr_setstacksize(&rpc_attr, 8L * 1024L * 1024L);
+        if (pthread_create(&work_pths[count_pths++], &rpc_attr, http_rpc_thread_wrapper, (void*)local_node) != 0) {
+            libp2p_logger_error("daemon", "Error creating thread for HTTP RPC server\n");
+            pthread_attr_destroy(&rpc_attr);
+            goto exit;
+        }
+        pthread_attr_destroy(&rpc_attr);
     }
 
     /* Dedicated HTTP gateway on Addresses.Gateway (/ipfs/, /ipns/ serving);

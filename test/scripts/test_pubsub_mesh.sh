@@ -68,7 +68,7 @@ c['Bootstrap']=[]
 c.setdefault('Discovery',{}).setdefault('MDNS',{})['Enabled']=False
 json.dump(c,open(p,'w'),indent=2)
 EOF
-    IPFS_PATH=$1 $CIPFS daemon > "/tmp/mesh_gate_$(basename $1).log" 2>&1 &
+    IPFS_RPC_PORT=0 IPFS_PATH=$1 $CIPFS daemon > "/tmp/mesh_gate_$(basename $1).log" 2>&1 &
     DPIDS="$DPIDS $!"
     LAST_DAEMON_PID=$!
     for i in $(seq 1 30); do
@@ -275,7 +275,7 @@ kill $BPID 2>/dev/null || true
 for i in $(seq 1 10); do kill -0 $BPID 2>/dev/null || break; sleep 1; done
 kill -9 $BPID 2>/dev/null || true
 for i in $(seq 1 5); do kill -0 $BPID 2>/dev/null || break; sleep 1; done
-IPFS_PATH=/tmp/mesh-gate-b $CIPFS daemon >> /tmp/mesh_gate_mesh-gate-b.log 2>&1 &
+IPFS_RPC_PORT=0 IPFS_PATH=/tmp/mesh-gate-b $CIPFS daemon >> /tmp/mesh_gate_mesh-gate-b.log 2>&1 &
 BPID=$!
 DPIDS="$DPIDS $BPID"
 for i in $(seq 1 30); do

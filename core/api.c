@@ -1288,7 +1288,12 @@ void *api_listen_thread (void *ptr)
 		}
 		connection_param->index = i;
 		connection_param->this_node = local_node;
-		if (pthread_create(&(local_node->api_context->conns[i]->pthread), NULL, api_connection_thread, (void*)connection_param)) {
+		pthread_attr_t conn_attr;
+		pthread_attr_init(&conn_attr);
+		/* 8MB: /api/v0/add runs the unixfs importer on this thread; the
+		 * default secondary-thread stack overflows on large imports */
+		pthread_attr_setstacksize(&conn_attr, 8L * 1024L * 1024L);
+		if (pthread_create(&(local_node->api_context->conns[i]->pthread), &conn_attr, api_connection_thread, (void*)connection_param)) {
 			libp2p_logger_error("api", "Create pthread fail.\n");
 			free (local_node->api_context->conns[i]);
 			local_node->api_context->conns[i] = NULL;
