@@ -76,6 +76,25 @@ trap: pipe-through-grep lost their remote evidence.)
 - `curl` reads ~/.curlrc — the M1's disguises curl as IE9 (Mozilla UA) and
   kubo's CSRF guard 403s it. All gates export CURL_HOME=/nonexistent AND
   wrap `curl() { command curl --disable "$@"; }`.
+- `pkill -f <pattern>` matches the INVOKING shell's own cmdline when the
+  pattern appears in the ssh/remote command string — the shell kills
+  itself and ssh exits 255 mid-script (bit twice on the droplet). Use a
+  bracket pattern (`pkill -f "[x]cad_do"`) or kill by pid. Related:
+  `pkill -f /tmp/some_path` never matches a daemon started with
+  `IPFS_PATH=/tmp/some_path ipfs daemon` — the path is in the ENVIRONMENT,
+  not the cmdline; pgrep/pkill -f see `./main/ipfs daemon` only. Verify
+  with `ss -tlnp` / `pgrep -fa ipfs` before assuming a kill landed.
+- Long-running remote daemons over ssh: `(VAR=... nohup cmd >log 2>&1
+  </dev/null &)` in a subshell, or the ssh session hangs on the channel
+  (the daemon inherits fds otherwise).
+- macOS lets TWO daemons LISTEN on the same 127.0.0.1 port (no bind
+  error at all — SO_REUSEADDR semantics); curls then land on either
+  nondeterministically. Worse, both write the same daemon.log if
+  restarted with `>`, so log lines from two processes interleave and a
+  "the daemon adopted X but the API shows 0" ghost hunt begins. After
+  any daemon restart: `lsof -nP -iTCP:<port> -sTCP:LISTEN` must show
+  exactly ONE pid, and kill stale ones BY PID (see the pkill-env trap
+  above). Observed 2026-12-04 with the xcad_mb pair (99923 + 9358).
 
 ## Wire-level truth
 

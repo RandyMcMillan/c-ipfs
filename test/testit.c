@@ -217,6 +217,7 @@ int build_test_collection() {
 	add_test("test_btc_cadence_msg_rejects_broken_linkage", test_btc_cadence_msg_rejects_broken_linkage, 1);
 	add_test("test_btc_cadence_msg_rejects_wrong_tip", test_btc_cadence_msg_rejects_wrong_tip, 1);
 	add_test("test_btc_cadence_msg_rejects_low_height", test_btc_cadence_msg_rejects_low_height, 1);
+	add_test("test_btc_cadence_msg_rejects_implausible_height", test_btc_cadence_msg_rejects_implausible_height, 1);
 	add_test("test_btc_cadence_msg_rejects_bad_framing", test_btc_cadence_msg_rejects_bad_framing, 1);
 	add_test("test_btc_ua_default_shape", test_btc_ua_default_shape, 1);
 	add_test("test_btc_ua_comment_inserted_before_trailing_slash", test_btc_ua_comment_inserted_before_trailing_slash, 1);
@@ -322,6 +323,7 @@ int build_test_collection() {
 	add_test("test_ffi_unixfs_add_bytes_with_progress", test_ffi_unixfs_add_bytes_with_progress, 1);
 	add_test("test_ffi_block_put_get_stat", test_ffi_block_put_get_stat, 1);
 	add_test("test_ffi_node_id", test_ffi_node_id, 1);
+	add_test("test_ffi_run_command_on_node", test_ffi_run_command_on_node, 1);
 	add_test("test_ffi_empty_add_cat", test_ffi_empty_add_cat, 1);
 	add_test("test_ffi_nostr_generate_key", test_ffi_nostr_generate_key, 1);
 	add_test("test_ffi_nostr_get_public_key", test_ffi_nostr_get_public_key, 1);
