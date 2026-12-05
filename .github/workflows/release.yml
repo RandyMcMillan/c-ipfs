@@ -123,6 +123,67 @@ jobs:
         shell: bash
         run: make install PREFIX="$GITHUB_WORKSPACE/stage" BIN_NAME=c-ipfs
 
+      # macOS signing flow follows disk-inventory-x Release.sh: import the
+      # Developer ID cert into a throwaway keychain, sign innermost-first
+      # (dylib, then executables) with hardened runtime + secure timestamp,
+      # then notarize. Bare executables cannot be stapled (stapler wants
+      # .app/.dmg/.pkg) — Gatekeeper validates them online against the
+      # notarization ticket registered by the zip submission.
+      - name: Import Developer ID certificate (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          set -e
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" cipfs-signing.keychain
+          security list-keychains -d user -s cipfs-signing.keychain
+          security default-keychain -s cipfs-signing.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" cipfs-signing.keychain
+          security set-keychain-settings -lut 21600 cipfs-signing.keychain
+          echo "$APPLE_CERT_P12" | base64 -d > "$RUNNER_TEMP/developer-id.p12"
+          security import "$RUNNER_TEMP/developer-id.p12" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          # Let codesign use the private key without a UI prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" cipfs-signing.keychain
+          security find-identity -v -p codesigning
+
+      - name: Sign binaries (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          SIGNING_IDENTITY: "${{ vars.APPLE_SIGNING_IDENTITY || 'Developer ID Application: Randy McMillan (M684FYCYG6)' }}"
+        run: |
+          set -e
+          # c-ipfswatch is a hardlink of c-ipfs at this point; signing by
+          # path covers both the shared-inode and split-inode cases.
+          for f in stage/lib/c-ipfs/*.dylib stage/bin/c-ipfs stage/bin/c-ipfswatch; do
+            echo "signing $f"
+            codesign --force --sign "$SIGNING_IDENTITY" --options runtime --timestamp "$f"
+          done
+          codesign --verify --deep --strict --verbose=2 stage/bin/c-ipfs
+          codesign --verify --deep --strict --verbose=2 stage/bin/c-ipfswatch
+          codesign -dv --verbose=2 stage/bin/c-ipfs 2>&1 | sed -n '1,12p'
+
+      - name: Notarize binaries (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_ID: ${{ vars.APPLE_ID || 'randymcmillan1@mac.com' }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'M684FYCYG6' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -e
+          ditto -c -k --keepParent stage "$RUNNER_TEMP/c-ipfs-notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/c-ipfs-notarize.zip" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --wait
+          rm -f "$RUNNER_TEMP/c-ipfs-notarize.zip"
+
       - name: Package tarball + checksum
         shell: bash
         env:
@@ -162,6 +223,8 @@ jobs:
             Darwin)
               for b in c-ipfs c-ipfswatch; do
                 otool -l "$pkgroot/bin/$b" | grep -q '@loader_path/../lib/c-ipfs' || { echo "error: $b missing install rpath"; exit 1; }
+                codesign --verify --deep --strict "$pkgroot/bin/$b" || { echo "error: $b code signature invalid"; exit 1; }
+                spctl --assess --type execute --verbose=4 "$pkgroot/bin/$b" || { echo "error: $b not Gatekeeper-accepted"; exit 1; }
               done
               ;;
             Linux)
