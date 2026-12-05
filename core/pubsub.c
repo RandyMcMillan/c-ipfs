@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/pubsub/pubsub.h"
 #include "ipfs/core/nostr_relay.h"
 #include "ipfs/core/v2_listen.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
@@ -199,7 +200,7 @@ static void pubsub_local_deliver(struct IpfsNode *node, const uint8_t *topic, si
     pthread_mutex_unlock(&pubsub_local_lock);
 }
 
-static void pubsub_announce_kick(struct IpfsNode *node);
+void ipfs_pubsub_announce_kick(struct IpfsNode *node); /* exported: session-up hook (#49 finding g) */
 static void pubsub_announce_unsubscribe(struct IpfsNode *node, const char *topic);
 
 /* ---- #49 phase 3 slice 2a: (from, seqno) seen-cache ----------------------
@@ -409,7 +410,7 @@ uint64_t ipfs_pubsub_local_subscribe(struct IpfsNode *node, const char *topic) {
     libp2p_v2_logger_info("pubsub", "local subscriber %llu on %s\n",
                           (unsigned long long)s->id, s->topic);
     /* #49 phase 3: make the subscription visible to the mesh */
-    pubsub_announce_kick(node);
+    ipfs_pubsub_announce_kick(node);
     return s->id;
 }
 
@@ -825,7 +826,7 @@ static void pubsub_announce_unsubscribe(struct IpfsNode *node, const char *topic
  * node for the periodic pass (started lazily) and run one pass now, off the
  * caller's thread (stream opens block on handshakes). Offline nodes have no
  * sessions; the pass is a cheap no-op for them. */
-static void pubsub_announce_kick(struct IpfsNode *node) {
+void ipfs_pubsub_announce_kick(struct IpfsNode *node) {
     if (node == NULL)
         return;
     pthread_mutex_lock(&pubsub_announce_lock);

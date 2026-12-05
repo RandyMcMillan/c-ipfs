@@ -25,6 +25,7 @@ extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...
 extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ...);
 #include "ipfs/core/v2_dispatch.h"
 #include "ipfs/core/v2_listen.h"
+#include "ipfs/pubsub/pubsub.h"
 #include "ipfs/core/dcutr.h"
 #include "ipfs/core/ipfs_node.h"
 
@@ -498,6 +499,9 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             memcpy(peer_id_str, remote_peer.id, pid_len);
             peer_id_str[pid_len] = 0;
             ipfs_v2_listen_session_register(peer_id_str, session);
+            /* session-up: announce our subscriptions to the (re)connected
+             * peer now, not at the next 60s pass (#49 finding g) */
+            ipfs_pubsub_announce_kick(local_node);
             libp2p_v2_logger_info("v2-listen", "session thread started: session=%p peer=%s\n",
                                   (void*)session, peer_id_str);
 

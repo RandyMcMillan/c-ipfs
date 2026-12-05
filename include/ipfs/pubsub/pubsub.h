@@ -31,6 +31,12 @@ size_t ipfs_pubsub_topics_collect(struct IpfsNode *node, char (*topics)[128], si
 struct IpfsNode;
 int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);
 
+/* Kick an immediate announce pass for the node (subscriptions re-sent to
+ * every live + known mesh peer). Called on local subscribe and on v2
+ * session establish (#49 re-eval finding g: without the session-up kick,
+ * first propagation to a (re)connected peer waited for the 60s cadence). */
+void ipfs_pubsub_announce_kick(struct IpfsNode *node);
+
 /* invalid-signature strike/ban (#49 phase 3 slice 2d) — internal, exposed
  * for tests. Per-(node, peer) state. banned: cheap pre-verify check;
  * strike: record an invalid signature (1 = this strike banned the peer);

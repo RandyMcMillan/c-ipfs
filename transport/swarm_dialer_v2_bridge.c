@@ -694,6 +694,7 @@ void ipfs_v2_stream_free(ipfs_v2_stream_bridge_t *bridge)
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/v2_dispatch.h"
 #include "ipfs/core/v2_listen.h"
+#include "ipfs/pubsub/pubsub.h"
 
 struct v2_session_entry {
     char peer_id[128];
@@ -991,6 +992,12 @@ int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const c
         return -EIO;
     }
     pthread_detach(tid);
+
+    /* Session-up announce kick (#49 re-eval finding g): a fresh session is
+     * the earliest moment a (re)connected peer can receive our
+     * subscriptions — without this, first propagation waited for the 60s
+     * announce cadence (kubo's heartbeat is ~1s). */
+    ipfs_pubsub_announce_kick(node);
 
     /* Send our Identify on an outbound stream (best effort). The accept loop is
      * already running, so the peer's own push is echoed concurrently. */
