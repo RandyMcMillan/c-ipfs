@@ -39,6 +39,7 @@
 #include "crypto/test_sha256_cross.h"
 #include "crypto/test_secp256k1_nostril.h"
 #include "util/test_weeble.h"
+#include "bitcoin/test_btc_relay.h"
 #include "crypto/test_security.h"
 #include "namesys/test_namesys_verify.h"
 #include "cid/test_cid_v1.h"
@@ -210,6 +211,13 @@ int build_test_collection() {
 	add_test("test_weeble_is_floored_seconds_per_block", test_weeble_is_floored_seconds_per_block, 1);
 	add_test("test_wobble_cycles_and_wraps_with_height", test_wobble_cycles_and_wraps_with_height, 1);
 	add_test("test_weeble_anchor_distinguishes_chain_states", test_weeble_anchor_distinguishes_chain_states, 1);
+	add_test("test_btc_cadence_msg_roundtrip", test_btc_cadence_msg_roundtrip, 1);
+	add_test("test_btc_cadence_msg_verify_real_window", test_btc_cadence_msg_verify_real_window, 1);
+	add_test("test_btc_cadence_msg_rejects_tampered_pow", test_btc_cadence_msg_rejects_tampered_pow, 1);
+	add_test("test_btc_cadence_msg_rejects_broken_linkage", test_btc_cadence_msg_rejects_broken_linkage, 1);
+	add_test("test_btc_cadence_msg_rejects_wrong_tip", test_btc_cadence_msg_rejects_wrong_tip, 1);
+	add_test("test_btc_cadence_msg_rejects_low_height", test_btc_cadence_msg_rejects_low_height, 1);
+	add_test("test_btc_cadence_msg_rejects_bad_framing", test_btc_cadence_msg_rejects_bad_framing, 1);
 	add_test("test_car_roundtrip", test_car_roundtrip, 1);
 	add_test("test_car_import_rejects_bad_input", test_car_import_rejects_bad_input, 1);
 	add_test("test_import_trickle_file", test_import_trickle_file, 1);

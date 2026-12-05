@@ -81,6 +81,7 @@ OBJS = main.o \
 	../util/time.o \
 	../util/thread_pool.o \
 	../util/weeble.o \
+	../bitcoin/btc_cadence.o ../bitcoin/btc_relay.o \
 	../nostr/event.o ../nostr/tag.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o \
 	../rbsr/rbsr.o \
 	../nostril/sha256.o

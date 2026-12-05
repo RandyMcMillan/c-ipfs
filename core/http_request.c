@@ -10,6 +10,7 @@
 #include "libp2p/utils/logger.h"
 #include "ipfs/blocks/block.h"
 #include "ipfs/core/relay.h"
+#include "ipfs/bitcoin/btc_relay.h"
 #include "libp2p/net/ws.h"
 #include "ipfs/core/v2_listen.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
@@ -2171,6 +2172,31 @@ static int ipfs_core_http_process_stats_repo(struct IpfsNode* local_node, struct
 	return 1;
 }
 
+/* cadence (c-ipfs extension, #53b): the node's adopted bitcoin cadence —
+ * height/tip/source plus weeble/wobble anchored on (now, height). */
+static int ipfs_core_http_process_cadence(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
+	(void)request;
+	*response = ipfs_core_http_response_new();
+	if (!*response) return 0;
+	struct HttpResponse* res = *response;
+	res->content_type = "application/json";
+	char msg[512];
+	if (!ipfs_btc_cadence_state_json(local_node, msg, sizeof(msg))) {
+		ipfs_core_http_response_free(res);
+		*response = NULL;
+		return 0;
+	}
+	res->bytes = (uint8_t*)malloc(strlen(msg) + 1);
+	if (!res->bytes) {
+		ipfs_core_http_response_free(res);
+		*response = NULL;
+		return 0;
+	}
+	strcpy((char*)res->bytes, msg);
+	res->bytes_size = strlen(msg);
+	return 1;
+}
+
 static int ipfs_core_http_process_stats_bw(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)local_node;
 	(void)request;
@@ -2390,6 +2416,8 @@ int ipfs_core_http_request_process(struct IpfsNode* local_node, struct HttpReque
 		retVal = ipfs_core_http_process_stats_repo(local_node, request, response);
 	} else if (strcmp(request->command, "diag") == 0 && request->sub_command && strcmp(request->sub_command, "sys") == 0) {
 		retVal = ipfs_core_http_process_diag_sys(local_node, request, response);
+	} else if (strcmp(request->command, "cadence") == 0) {
+		retVal = ipfs_core_http_process_cadence(local_node, request, response);
 	} else if (strcmp(request->command, "commands") == 0) {
 		retVal = ipfs_core_http_process_commands(local_node, request, response);
 	} else if (strcmp(request->command, "key") == 0 && request->sub_command && strcmp(request->sub_command, "list") == 0) {

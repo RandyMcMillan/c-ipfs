@@ -96,6 +96,7 @@ run_suite pubsub-mesh    kubo  ./test/scripts/test_pubsub_mesh.sh ./main/ipfs "$
 run_suite topic-assoc    none  ./test/scripts/test_topic_assoc.sh
 run_suite scenario       none  ./test/scripts/test_scenario.sh
 run_suite btc-cadence    none  ./test/scripts/test_btc_cadence.sh
+run_suite btc-relay      none  ./test/scripts/test_btc_relay.sh
 run_suite webui-api-kubo kubo  env REPO=/tmp/webui-api-gate-kubo ./test/scripts/test_webui_api.sh "$KUBO" 5099
 run_suite nat-triangle   kubonode ./test/scripts/test_nat_triangle.sh "$KUBO"
 

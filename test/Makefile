@@ -78,6 +78,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../routing/nostr_hybrid_routing.o ../routing/dht_server_api.o \
 	../unixfs/unixfs.o ../unixfs/hamt.o \
 	../util/thread_pool.o ../util/time.o ../util/errs.o ../util/errs_impl.o ../util/weeble.o \
+	../bitcoin/btc_cadence.o ../bitcoin/btc_relay.o \
 	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o \
 	../rbsr/rbsr.o \
 	../nostril/sha256.o \

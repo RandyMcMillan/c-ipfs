@@ -11,6 +11,7 @@
 #include "ipfs/core/mdns_discovery.h"
 #include "ipfs/core/nostr_relay.h"
 #include "ipfs/core/relay.h"
+#include "ipfs/bitcoin/btc_relay.h"
 #include "ipfs/core/null.h" // for ipfs_null_shutdown
 #include "ipfs/core/api.h"
 #include "ipfs/core/ipfs_node.h"
@@ -106,6 +107,12 @@ int ipfs_daemon_start(char* repo_path) {
     /* Autorelay client: if IPFS_RELAY_STATIC is set, reserve on those relays so
      * this node can be dialed through them (background; no-op if unset). */
     ipfs_relay_autorelay_start(local_node);
+
+    /* #53b bitcoin cadence: IPFS_BTC_RELAY polls the chain and publishes the
+     * PoW-verified tip on btc-cadence/v1; IPFS_BTC_CADENCE subscribes and
+     * adopts verified heights from the mesh (both no-op when unset). */
+    ipfs_btc_relay_start(local_node);
+    ipfs_btc_cadence_subscribe_start(local_node);
 
     libp2p_logger_info("daemon", "Daemon for %s is ready on port %d\n", listen_param.local_node->identity->peer->id, listen_param.port);
 
