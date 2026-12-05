@@ -149,7 +149,13 @@ jobs:
           echo "$APPLE_CERT_P12" | base64 -d > "$RUNNER_TEMP/developer-id-app.p12"
           security import "$RUNNER_TEMP/developer-id-app.p12" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
           echo "$APPLE_INSTALLER_CERT_P12" | base64 -d > "$RUNNER_TEMP/developer-id-installer.p12"
-          security import "$RUNNER_TEMP/developer-id-installer.p12" -P "$APPLE_INSTALLER_CERT_PASSWORD" -T /usr/bin/productsign
+          # -A (allow any application): pkgbuild signs IN-PROCESS via
+          # PackageKit (SecKeyCreateSignature on the pkgbuild process), so a
+          # -T /usr/bin/productsign whitelist does NOT cover it — securityd
+          # blocks on an ACL prompt that can never display on a headless
+          # runner (run 47558372045 hung 5min at pkgbuild). The keychain is
+          # throwaway per-job, so -A is safe here.
+          security import "$RUNNER_TEMP/developer-id-installer.p12" -P "$APPLE_INSTALLER_CERT_PASSWORD" -A
           rm -f "$RUNNER_TEMP"/developer-id-*.p12
           # Let codesign/productsign use the private keys without a UI prompt.
           # productsign: is REQUIRED for pkgbuild --sign — without it the
