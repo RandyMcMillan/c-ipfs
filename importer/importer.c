@@ -68,10 +68,20 @@ int ipfs_importer_add_filesize_to_data_section(struct HashtableNode* node, size_
 
 /* #35: ignore rules for the current recursive add. Process-global by
  * design: the CLI adds one tree at a time; library callers that never set
- * rules see NULL and no filtering. */
+ * rules see NULL and no filtering. Nested per-directory .ipfsignore files
+ * (gitignore alignment) form a frame stack: entering a directory that has
+ * one pushes its rules (scoped by base_rel), leaving pops; deeper frames
+ * override shallower ones, and the base ruleset (global + flag + root
+ * .ipfsignore) is consulted last. */
+struct import_ignore_frame {
+	struct IpfsIgnoreRules* rules;
+	struct import_ignore_frame* parent;
+};
+
 static struct {
 	struct IpfsIgnoreRules* rules;
 	char root[512];
+	struct import_ignore_frame* top;
 } import_ignore_ctx;
 
 /* load global + flag-file + root .ipfsignore rules for this walk */
@@ -102,20 +112,71 @@ static void ipfs_import_ignore_begin(const char* walk_root, const char* rules_pa
 }
 
 static void ipfs_import_ignore_end(void) {
+	while (import_ignore_ctx.top != NULL) {
+		struct import_ignore_frame* f = import_ignore_ctx.top;
+		import_ignore_ctx.top = f->parent;
+		ipfs_ignore_rules_free(f->rules);
+		free(f);
+	}
 	ipfs_ignore_rules_free(import_ignore_ctx.rules);
 	memset(&import_ignore_ctx, 0, sizeof(import_ignore_ctx));
 }
 
+/* entering directory dir_full (under the walk root): push its .ipfsignore
+ * when present. The walk root itself is skipped — its file is already in
+ * the base ruleset. */
+static void ipfs_import_ignore_push(const char* dir_full) {
+	size_t rl = strlen(import_ignore_ctx.root);
+	if (rl == 0 || strcmp(dir_full, import_ignore_ctx.root) == 0)
+		return;
+	const char* rel = dir_full;
+	if (strncmp(dir_full, import_ignore_ctx.root, rl) == 0 && dir_full[rl] == '/')
+		rel = dir_full + rl + 1;
+	if (rel == dir_full)
+		return; /* outside the walk root */
+	char path[600];
+	snprintf(path, sizeof(path), "%s/.ipfsignore", dir_full);
+	struct IpfsIgnoreRules* rules = ipfs_ignore_rules_new();
+	if (rules == NULL)
+		return;
+	if (ipfs_ignore_rules_load_file(rules, path, rel) < 0) {
+		ipfs_ignore_rules_free(rules);
+		return;
+	}
+	struct import_ignore_frame* f = (struct import_ignore_frame*)calloc(1, sizeof(*f));
+	if (f == NULL) {
+		ipfs_ignore_rules_free(rules);
+		return;
+	}
+	f->rules = rules;
+	f->parent = import_ignore_ctx.top;
+	import_ignore_ctx.top = f;
+}
+
+static void ipfs_import_ignore_pop(void) {
+	struct import_ignore_frame* f = import_ignore_ctx.top;
+	if (f == NULL)
+		return;
+	import_ignore_ctx.top = f->parent;
+	ipfs_ignore_rules_free(f->rules);
+	free(f);
+}
+
 /* 1 when full_path (under the walk root) is ignored */
 static int ipfs_import_ignored(const char* full_path, int is_dir) {
-	if (ipfs_ignore_rules_empty(import_ignore_ctx.rules))
-		return 0;
 	size_t rl = strlen(import_ignore_ctx.root);
 	const char* rel = full_path;
 	if (rl > 0 && strncmp(full_path, import_ignore_ctx.root, rl) == 0 && full_path[rl] == '/')
 		rel = full_path + rl + 1;
 	if (rel == full_path)
 		return 0; /* outside the walk root */
+	/* deepest rules file with a decision wins (gitignore nested
+	 * precedence); the base ruleset (global + flag + root) decides last */
+	for (const struct import_ignore_frame* f = import_ignore_ctx.top; f != NULL; f = f->parent) {
+		int state = ipfs_ignore_match_state(f->rules, rel, is_dir);
+		if (state >= 0)
+			return state;
+	}
 	return ipfs_ignore_match(import_ignore_ctx.rules, rel, is_dir);
 }
 
@@ -655,6 +716,7 @@ int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, str
 		}
 		// get list of files (name-sorted: dir link order is CID-significant)
 		struct FileList* first = ipfs_import_sort_filelist(os_utils_list_directory(fileName));
+		ipfs_import_ignore_push(fileName);
 		/* #35: .ipfsignore itself is never added (kubo special-cases it the
 		 * way git treats .git), and ignore rules filter the rest */
 		{
@@ -689,6 +751,7 @@ int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, str
 				// adjust root directory
 
 				if (ipfs_import_file_with_layout(new_root_dir, full_file_name, &file_node, local_node, bytes_written, recursive, layout) == 0) {
+					ipfs_import_ignore_pop();
 					ipfs_hashtable_node_free(*parent_node);
 					os_utils_free_file_list(first);
 					if (file != NULL)
@@ -715,6 +778,7 @@ int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, str
 				next = next->next;
 			} // while going through files
 		}
+		ipfs_import_ignore_pop();
 		// save the parent_node (the directory)
 		size_t dir_bytes_written;
 		ipfs_merkledag_add(*parent_node, local_node->repo, &dir_bytes_written);

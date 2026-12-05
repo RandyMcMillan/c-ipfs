@@ -287,10 +287,12 @@ static const char* rule_view(const struct ignore_rule* r, const char* relpath) {
 	return relpath + blen + 1;
 }
 
-int ipfs_ignore_match(const struct IpfsIgnoreRules* rules, const char* relpath, int is_dir) {
+/* tri-state match for nested-rules precedence: -1 when no rule matched,
+ * 0 when the deciding rule re-includes, 1 when it ignores */
+int ipfs_ignore_match_state(const struct IpfsIgnoreRules* rules, const char* relpath, int is_dir) {
 	if (rules == NULL || relpath == NULL)
-		return 0;
-	int ignored = 0;
+		return -1;
+	int state = -1;
 	for (const struct ignore_rule* r = rules->head; r != NULL; r = r->next) {
 		if (r->dir_only && !is_dir)
 			continue;
@@ -307,7 +309,11 @@ int ipfs_ignore_match(const struct IpfsIgnoreRules* rules, const char* relpath, 
 			hit = seg_match(r->pattern, base);
 		}
 		if (hit)
-			ignored = !r->negated;
+			state = !r->negated;
 	}
-	return ignored;
+	return state;
+}
+
+int ipfs_ignore_match(const struct IpfsIgnoreRules* rules, const char* relpath, int is_dir) {
+	return ipfs_ignore_match_state(rules, relpath, is_dir) == 1;
 }

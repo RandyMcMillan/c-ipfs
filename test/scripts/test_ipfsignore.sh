@@ -12,6 +12,8 @@
 #  6. [...] character classes (c-ipfs git alignment)
 #  7. escaped leading markers \# and \! (c-ipfs git alignment)
 #  8. whitelist style: * + !**/ + !*.c (c-ipfs git alignment)
+#  9. nested per-directory .ipfsignore: deeper files override shallower
+#     (git semantics), rules files never added at any depth
 #
 # Usage: test/scripts/test_ipfsignore.sh [c-ipfs-binary] [kubo-binary]
 set -euo pipefail
@@ -134,5 +136,25 @@ LIST2=$(IPFS_PATH="$RC" "$CIPFS" object get "$SUBCID" 2>/dev/null || true)
 echo "$LIST2" | grep -q 'deep\.c' || fail "case 8: sub/deep.c must survive the whitelist"
 echo "$LIST2" | grep -q 'skip\.md' && fail "case 8: sub/skip.md must stay excluded"
 echo "PASS: whitelist style re-includes dirs and selected files"
+
+echo "== Case 9: nested .ipfsignore — deeper files override shallower (git semantics) =="
+mkdir -p "$WORK/t9/sub"
+echo a > "$WORK/t9/keep.log"; echo b > "$WORK/t9/plain.txt"
+echo c > "$WORK/t9/sub/keep.log"; echo d > "$WORK/t9/sub/other.log"; echo e > "$WORK/t9/sub/plain.txt"
+printf '*.log\n' > "$WORK/t9/.ipfsignore"
+printf '!keep.log\n' > "$WORK/t9/sub/.ipfsignore"
+C9=$(IPFS_PATH="$RC" "$CIPFS" add -r "$WORK/t9" 2>/dev/null | awk -v d=t9 '$1=="added" && $3==d {print $2; exit}')
+[ -n "$C9" ] || fail "case 9: no root CID"
+LIST=$(IPFS_PATH="$RC" "$CIPFS" object get "$C9" 2>/dev/null || true)
+echo "$LIST" | grep -q '"keep\.log"' && fail "case 9: root keep.log must stay excluded by the root rule"
+echo "$LIST" | grep -q 'plain\.txt' || fail "case 9: root plain.txt missing"
+SUBCID=$(echo "$LIST" | grep -o '"Name":"sub","Hash":"[^"]*' | grep -o 'Qm[^"]*')
+[ -n "$SUBCID" ] || fail "case 9: sub/ missing"
+LIST2=$(IPFS_PATH="$RC" "$CIPFS" object get "$SUBCID" 2>/dev/null || true)
+echo "$LIST2" | grep -q 'keep\.log' || fail "case 9: sub/keep.log must be re-included by the deeper file"
+echo "$LIST2" | grep -q 'other\.log' && fail "case 9: sub/other.log must stay excluded by the root rule"
+echo "$LIST2" | grep -q 'plain\.txt' || fail "case 9: sub/plain.txt missing"
+echo "$LIST2" | grep -q 'ipfsignore' && fail "case 9: nested .ipfsignore must never be added"
+echo "PASS: nested rules override with depth; rules files never added"
 
 echo "ALL IGNORE-RULES TESTS PASS"

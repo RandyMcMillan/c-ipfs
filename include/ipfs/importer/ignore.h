@@ -36,5 +36,10 @@ int ipfs_ignore_rules_load_file(struct IpfsIgnoreRules* rules, const char* path,
  * under last-match-wins; is_dir selects trailing-'/' rules. */
 int ipfs_ignore_match(const struct IpfsIgnoreRules* rules, const char* relpath, int is_dir);
 
+/** Tri-state variant for nested-rules precedence: -1 when no rule
+ * matched, 0 when the deciding rule re-includes, 1 when it ignores.
+ * Callers consult deeper rulesets first and fall through on -1. */
+int ipfs_ignore_match_state(const struct IpfsIgnoreRules* rules, const char* relpath, int is_dir);
+
 /** 1 when the ruleset holds no patterns. */
 int ipfs_ignore_rules_empty(const struct IpfsIgnoreRules* rules);
