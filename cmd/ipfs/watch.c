@@ -41,9 +41,9 @@ static void watch_usage(FILE* out) {
         "\n"
         "  Watches paths and adds changed files to the node via the daemon's\n"
         "  HTTP API, printing one {\"Name\",\"Hash\",\"Size\"} line per add.\n"
-        "  Directory roots honor <root>/.ipfsignore (gitignore subset),\n"
-        "  reloaded on change; the rules file itself is never added (#35).\n"
-        "  Other dotfiles are watched like any other file.\n"
+        "  .ipfsignore files are honored at any depth (gitignore subset;\n"
+        "  deeper files override shallower), reloaded on change; rules\n"
+        "  files themselves are never added (#35).\n"
         "\n"
         "OPTIONS\n"
         "  --api <host:port>   daemon API (default 127.0.0.1:5011)\n"
@@ -63,7 +63,16 @@ struct watch_ignore {
     size_t root_len;
 };
 
-static void watch_scan_dir(struct watch_state* st, const char* dir, struct watch_ignore* ig);
+/* nested per-directory .ipfsignore (gitignore alignment): a frame per
+ * rules-bearing directory on the current scan path. Loaded fresh each
+ * scan (rules files are rare; no cache/reload bookkeeping needed) and
+ * consulted deepest-first, falling through to the root rules. */
+struct watch_frame {
+    struct IpfsIgnoreRules* rules;
+    struct watch_frame* parent;
+};
+
+static void watch_scan_dir(struct watch_state* st, const char* dir, struct watch_ignore* ig, struct watch_frame** top);
 
 static void watch_ignore_refresh(struct watch_ignore* ig, const char* root) {
     ig->root_len = strlen(root);
@@ -175,7 +184,49 @@ static void watch_note(struct watch_state* st, const char* path, const struct st
     st->count++;
 }
 
-static void watch_scan_path(struct watch_state* st, const char* path, struct watch_ignore* ig) {
+/* entering dir: push its .ipfsignore when present (the root's own file is
+ * the base ruleset and is skipped here). Rules are scoped to the directory
+ * by loading them with base_rel = the dir's root-relative path. */
+static struct watch_frame* watch_frame_push(struct watch_ignore* ig, const char* dir, struct watch_frame* top) {
+    const char* rel = dir + ig->root_len;
+    while (*rel == '/')
+        rel++;
+    if (*rel == '\0')
+        return top;
+    char p[WATCH_MAX_PATH];
+    int n = snprintf(p, sizeof(p), "%s/.ipfsignore", dir);
+    if (n <= 0 || (size_t)n >= sizeof(p))
+        return top;
+    struct stat sb;
+    if (stat(p, &sb) != 0 || !S_ISREG(sb.st_mode))
+        return top;
+    struct IpfsIgnoreRules* rules = ipfs_ignore_rules_new();
+    if (rules == NULL)
+        return top;
+    if (ipfs_ignore_rules_load_file(rules, p, rel) < 0) {
+        ipfs_ignore_rules_free(rules);
+        return top;
+    }
+    struct watch_frame* f = (struct watch_frame*)calloc(1, sizeof(*f));
+    if (f == NULL) {
+        ipfs_ignore_rules_free(rules);
+        return top;
+    }
+    f->rules = rules;
+    f->parent = top;
+    return f;
+}
+
+static void watch_frame_pop(struct watch_frame** top) {
+    struct watch_frame* f = *top;
+    if (f == NULL)
+        return;
+    *top = f->parent;
+    ipfs_ignore_rules_free(f->rules);
+    free(f);
+}
+
+static void watch_scan_path(struct watch_state* st, const char* path, struct watch_ignore* ig, struct watch_frame** top) {
     struct stat sb;
     if (lstat(path, &sb) != 0)
         return;
@@ -183,24 +234,49 @@ static void watch_scan_path(struct watch_state* st, const char* path, struct wat
         const char* rel = path + ig->root_len;
         while (*rel == '/')
             rel++;
-        /* the rules file itself is never added (#35 convention — keeps
-         * CID parity with kubo adding the same filtered tree) */
-        if (strcmp(rel, ".ipfsignore") == 0)
+        /* the rules file itself is never added, at any depth (#35
+         * convention — keeps CID parity with kubo adding the same
+         * pre-filtered tree) */
+        const char* bn = strrchr(rel, '/');
+        bn = bn != NULL ? bn + 1 : rel;
+        if (strcmp(bn, ".ipfsignore") == 0)
             return;
-        if (ig->rules != NULL && *rel != '\0' &&
-            ipfs_ignore_match(ig->rules, rel, S_ISDIR(sb.st_mode)))
-            return;
+        if (*rel != '\0') {
+            /* deepest rules file with a decision wins (gitignore nested
+             * precedence); the root rules decide last */
+            int decided = -1;
+            if (top != NULL) {
+                for (const struct watch_frame* f = *top; f != NULL; f = f->parent) {
+                    decided = ipfs_ignore_match_state(f->rules, rel, S_ISDIR(sb.st_mode));
+                    if (decided >= 0)
+                        break;
+                }
+            }
+            if (decided < 0 && ig->rules != NULL)
+                decided = ipfs_ignore_match(ig->rules, rel, S_ISDIR(sb.st_mode)) ? 1 : 0;
+            if (decided == 1)
+                return;
+        }
     }
     if (S_ISDIR(sb.st_mode))
-        watch_scan_dir(st, path, ig);
+        watch_scan_dir(st, path, ig, top);
     else if (S_ISREG(sb.st_mode))
         watch_note(st, path, &sb);
 }
 
-static void watch_scan_dir(struct watch_state* st, const char* dir, struct watch_ignore* ig) {
+static void watch_scan_dir(struct watch_state* st, const char* dir, struct watch_ignore* ig, struct watch_frame** top) {
+    int pushed = 0;
+    if (ig != NULL && top != NULL) {
+        struct watch_frame* before = *top;
+        *top = watch_frame_push(ig, dir, *top);
+        pushed = (*top != before);
+    }
     DIR* d = opendir(dir);
-    if (d == NULL)
+    if (d == NULL) {
+        if (pushed)
+            watch_frame_pop(top);
         return;
+    }
     struct dirent* de;
     char child[WATCH_MAX_PATH];
     while ((de = readdir(d)) != NULL) {
@@ -209,9 +285,11 @@ static void watch_scan_dir(struct watch_state* st, const char* dir, struct watch
         int n = snprintf(child, sizeof(child), "%s/%s", dir, de->d_name);
         if (n <= 0 || (size_t)n >= sizeof(child))
             continue;
-        watch_scan_path(st, child, ig);
+        watch_scan_path(st, child, ig, top);
     }
     closedir(d);
+    if (pushed)
+        watch_frame_pop(top);
 }
 
 /* accumulate the daemon's response JSON (and echo it to stdout) */
@@ -422,8 +500,9 @@ int ipfs_ipfswatch(int argc, char** argv) {
 
     if (once) {
         for (int r = 0; r < root_count; r++) {
+            struct watch_frame* top = NULL;
             watch_ignore_refresh(&igs[r], roots[r]);
-            watch_scan_path(prev, roots[r], &igs[r]);
+            watch_scan_path(prev, roots[r], &igs[r], &top);
         }
         int ok = 1;
         for (size_t i = 0; i < prev->count; i++)
@@ -444,8 +523,9 @@ int ipfs_ipfswatch(int argc, char** argv) {
     /* baseline snapshot (existing files are not re-added — kubo's
      * ipfswatch adds on CHANGE) */
     for (int r = 0; r < root_count; r++) {
+        struct watch_frame* top = NULL;
         watch_ignore_refresh(&igs[r], roots[r]);
-        watch_scan_path(prev, roots[r], &igs[r]);
+        watch_scan_path(prev, roots[r], &igs[r], &top);
     }
     fprintf(stderr, "ipfswatch: watching %d path(s) via http://%s (interval %dms, %zu file(s))\n",
             root_count, api, interval_ms, prev->count);
@@ -454,8 +534,9 @@ int ipfs_ipfswatch(int argc, char** argv) {
         usleep((useconds_t)interval_ms * 1000);
         watch_state_reset(cur);
         for (int r = 0; r < root_count; r++) {
+            struct watch_frame* top = NULL;
             watch_ignore_refresh(&igs[r], roots[r]);
-            watch_scan_path(cur, roots[r], &igs[r]);
+            watch_scan_path(cur, roots[r], &igs[r], &top);
         }
         /* new or changed files */
         for (size_t i = 0; i < cur->count; i++) {
