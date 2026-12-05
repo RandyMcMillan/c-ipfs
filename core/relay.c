@@ -324,7 +324,7 @@ static void ipfs_relay_hop_handle_connect(struct IpfsRelay *relay,
         return;
     }
 
-    struct YamuxSession *session = ipfs_v2_listen_session_find(target_id);
+    struct YamuxSession *session = ipfs_v2_listen_session_find(relay->node, target_id);
     if (session == NULL) {
         size_t n = relay_encode_hop_status(RELAY_STATUS_CONNECTION_FAILED, NULL, buf, sizeof(buf));
         ipfs_relay_write_body(stream, buf, n);

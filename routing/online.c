@@ -22,7 +22,7 @@ extern int multiaddr_encoding_base58_encode(const unsigned char* binary_data, si
 #include "varint.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
-extern int ipfs_v2_listen_sessions_snapshot(char ids[][128], int max); /* v2_listen.h drags quic.h; hand-declared like the other v2 symbols above */
+extern int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max); /* v2_listen.h drags quic.h; hand-declared like the other v2 symbols above */
 #include "ipfs/core/null.h"
 
 /* v2 client stack, hand-declared like core/ping.c: the v2 headers redefine
@@ -1106,8 +1106,8 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 		 * ask them too, via stack-built peers */
 		{
 			char v2_ids[10][128];
-			int n_v2 = ipfs_v2_listen_sessions_snapshot(v2_ids, 10);
-			n_v2 += ipfs_v2_dial_sessions_snapshot(v2_ids + n_v2, 10 - n_v2);
+			int n_v2 = ipfs_v2_listen_sessions_snapshot(routing->local_node, v2_ids, 10);
+			n_v2 += ipfs_v2_dial_sessions_snapshot(routing->local_node, v2_ids + n_v2, 10 - n_v2);
 			DBG_SCOPE("online", "get_value: fallback asked=%d v2_sessions=%d\n", asked, n_v2);
 			for (int i = 0; i < n_v2 && asked < 20; i++) {
 				int dup = 0;

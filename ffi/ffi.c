@@ -470,8 +470,8 @@ char* ipfs_ffi_swarm_peers(uint64_t handle) {
     {
         char v2_ids[64][128];
         int n_v2 = 0;
-        n_v2 += ipfs_v2_listen_sessions_snapshot(v2_ids, 64);
-        n_v2 += ipfs_v2_dial_sessions_snapshot(v2_ids + n_v2, 64 - n_v2);
+        n_v2 += ipfs_v2_listen_sessions_snapshot(node, v2_ids, 64);
+        n_v2 += ipfs_v2_dial_sessions_snapshot(node, v2_ids + n_v2, 64 - n_v2);
         for (int i = 0; i < n_v2 && n < 96; i++) {
             int dup = 0;
             for (size_t j = 0; j < n; j++)

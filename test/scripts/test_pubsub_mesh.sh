@@ -83,7 +83,7 @@ fail=0
 start_cipfs /tmp/mesh-gate-a $API_A $SW_A
 start_cipfs /tmp/mesh-gate-b $API_B $SW_B
 BPID=$LAST_DAEMON_PID
-BID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_B/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+BID=$(curl -s -m 10 -X POST "http://127.0.0.1:$API_B/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
 curl -s -m 8 -X POST "http://127.0.0.1:$API_A/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_B/p2p/$BID" > /dev/null
 sleep 2
 curl -s -N -m 15 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=$T" > /tmp/mesh_gate_sub1.jsonl 2>&1 &
@@ -114,7 +114,7 @@ if [ -n "$KUBO" ]; then
         curl -s -m 1 -X POST "http://127.0.0.1:$KAPI/api/v0/version" > /dev/null 2>&1 && break
         sleep 1
     done
-    KID=$(curl -s -m 3 -X POST "http://127.0.0.1:$KAPI/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+    KID=$(curl -s -m 10 -X POST "http://127.0.0.1:$KAPI/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
     curl -s -m 8 -X POST "http://127.0.0.1:$API_A/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$KSW/p2p/$KID" > /dev/null
     sleep 2
 
@@ -153,7 +153,7 @@ fi
 API_C=5333
 SW_C=6333
 start_cipfs /tmp/mesh-gate-c $API_C $SW_C
-CID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_C/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+CID=$(curl -s -m 10 -X POST "http://127.0.0.1:$API_C/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
 curl -s -m 8 -X POST "http://127.0.0.1:$API_A/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
 curl -s -m 8 -X POST "http://127.0.0.1:$API_B/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
 sleep 2
@@ -185,7 +185,7 @@ API_E=5355
 SW_E=6355
 start_cipfs /tmp/mesh-gate-d $API_D $SW_D
 start_cipfs /tmp/mesh-gate-e $API_E $SW_E
-DID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_D/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+DID=$(curl -s -m 10 -X POST "http://127.0.0.1:$API_D/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
 curl -s -m 8 -X POST "http://127.0.0.1:$API_D/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
 curl -s -m 8 -X POST "http://127.0.0.1:$API_E/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_C/p2p/$CID" > /dev/null
 sleep 2
@@ -224,7 +224,7 @@ IPFS_PUBSUB_CORRUPT_SIG=1
 export IPFS_PUBSUB_CORRUPT_SIG
 start_cipfs /tmp/mesh-gate-f $API_F $SW_F
 unset IPFS_PUBSUB_CORRUPT_SIG
-AID=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_A/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
+AID=$(curl -s -m 10 -X POST "http://127.0.0.1:$API_A/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
 curl -s -m 8 -X POST "http://127.0.0.1:$API_F/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_A/p2p/$AID" > /dev/null
 sleep 2
 curl -s -N -m 25 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=flood-ban" > /tmp/mesh_gate_flood.jsonl 2>&1 &

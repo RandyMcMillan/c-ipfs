@@ -708,11 +708,13 @@ static pthread_mutex_t g_v2_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Copy cached dialed-session peer ids into ids (each >=128 bytes); returns
  * the count. Lets swarm/peers reflect v2 dialed state. */
-int ipfs_v2_dial_sessions_snapshot(char ids[][128], int max)
+int ipfs_v2_dial_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max)
 {
     int n = 0;
     pthread_mutex_lock(&g_v2_sessions_lock);
     for (struct v2_session_entry* e = g_v2_sessions; e != NULL && n < max; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue; /* sessions are per-node (#49: N in-process nodes) */
         snprintf(ids[n], 128, "%s", e->peer_id);
         n++;
     }
@@ -723,13 +725,15 @@ int ipfs_v2_dial_sessions_snapshot(char ids[][128], int max)
 /* Find a live cached dialed session by peer id (#49 phase 3: pubsub mesh
  * announce opens streams on existing sessions). Borrowed reference — the
  * cache owns it. */
-struct YamuxSession* ipfs_v2_dial_session_find(const char* peer_id)
+struct YamuxSession* ipfs_v2_dial_session_find(struct IpfsNode *node, const char* peer_id)
 {
     if (peer_id == NULL)
         return NULL;
     struct YamuxSession* session = NULL;
     pthread_mutex_lock(&g_v2_sessions_lock);
     for (struct v2_session_entry* e = g_v2_sessions; e != NULL; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue;
         if (strcmp(e->peer_id, peer_id) == 0) {
             session = e->session;
             break;

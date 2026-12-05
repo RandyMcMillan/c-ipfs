@@ -26,7 +26,7 @@ extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, c
 extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...);
 extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ...);
 /* v2_listen.h drags in QUIC headers not on this module's include path. */
-extern struct YamuxSession* ipfs_v2_listen_session_find(const char *peer_id);
+extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id);
 extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
 #include "varint.h"
 
@@ -189,7 +189,7 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 		size_t pid_len = peer->id_size < sizeof(pid) - 1 ? peer->id_size : sizeof(pid) - 1;
 		memcpy(pid, peer->id, pid_len);
 		pid[pid_len] = 0;
-		struct YamuxSession* inbound = ipfs_v2_listen_session_find(pid);
+		struct YamuxSession* inbound = ipfs_v2_listen_session_find(context->ipfsNode, pid);
 		if (inbound != NULL) {
 			DBG_SCOPE("bitswap_network", "send: using listener session for %s\n", pid);
 			if (bitswap_v2_send_on_session(inbound, message))

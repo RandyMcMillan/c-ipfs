@@ -608,9 +608,9 @@ static struct pubsub_outbound_entry *pubsub_outbound_get(struct IpfsNode *node, 
         }
     }
     pthread_mutex_unlock(&pubsub_outbound_lock);
-    struct YamuxSession *session = ipfs_v2_listen_session_find(peer);
+    struct YamuxSession *session = ipfs_v2_listen_session_find(node, peer);
     if (session == NULL)
-        session = ipfs_v2_dial_session_find(peer);
+        session = ipfs_v2_dial_session_find(node, peer);
     if (session == NULL && allow_redial)
         session = pubsub_redial(node, peer);
     if (session == NULL)
@@ -694,8 +694,8 @@ static int pubsub_announce_send(struct IpfsNode *node, const char *peer, const c
  * records, create records + send for missing pairs */
 static void pubsub_announce_pass(struct IpfsNode *node) {
     char ids[64][128];
-    int n = ipfs_v2_listen_sessions_snapshot(ids, 64);
-    n += ipfs_v2_dial_sessions_snapshot(ids + n, 64 - n);
+    int n = ipfs_v2_listen_sessions_snapshot(node, ids, 64);
+    n += ipfs_v2_dial_sessions_snapshot(node, ids + n, 64 - n);
     /* peers we have announced to before count even when their session is
      * GONE — sending to them re-dials on demand (#49 self-heal: after a
      * restart/partition the peer vanishes from the live snapshots, so a

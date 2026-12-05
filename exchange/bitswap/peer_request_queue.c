@@ -8,7 +8,7 @@
 #include "libp2p/utils/logger.h"
 #include "libp2p/utils/debug.h"
 struct YamuxSession;
-extern struct YamuxSession* ipfs_v2_listen_session_find(const char *peer_id);
+extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id);
 #include "ipfs/cid/cid.h"
 #include "ipfs/exchange/bitswap/peer_request_queue.h"
 #include "ipfs/exchange/bitswap/message.h"
@@ -410,7 +410,7 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
 			size_t pid_len = request->peer->id_size < sizeof(pid) - 1 ? request->peer->id_size : sizeof(pid) - 1;
 			memcpy(pid, request->peer->id, pid_len);
 			pid[pid_len] = 0;
-			if (ipfs_v2_listen_session_find(pid) != NULL) {
+			if (ipfs_v2_listen_session_find(context->ipfsNode, pid) != NULL) {
 				connected = 1;
 				DBG_SCOPE("bitswap_engine", "peer %s: deliverable via listener session\n", pid);
 			}

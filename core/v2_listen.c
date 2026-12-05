@@ -44,13 +44,14 @@ struct v2_listen_thread_ctx {
 struct v2_listen_session_entry {
     char *peer_id;
     struct YamuxSession *session;
+    struct IpfsNode *node;  /* the node that accepted this session (#49 scoping) */
     struct v2_listen_session_entry *next;
 };
 
 static pthread_mutex_t g_v2_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct v2_listen_session_entry *g_v2_sessions = NULL;
 
-static void ipfs_v2_listen_session_register(const char *peer_id, struct YamuxSession *session)
+static void ipfs_v2_listen_session_register(struct IpfsNode *node, const char *peer_id, struct YamuxSession *session)
 {
     if (!peer_id || !session)
         return;
@@ -59,6 +60,7 @@ static void ipfs_v2_listen_session_register(const char *peer_id, struct YamuxSes
         return;
     e->peer_id = strdup(peer_id);
     e->session = session;
+    e->node = node;
     pthread_mutex_lock(&g_v2_sessions_lock);
     e->next = g_v2_sessions;
     g_v2_sessions = e;
@@ -84,13 +86,15 @@ static void ipfs_v2_listen_session_unregister(const char *peer_id)
     pthread_mutex_unlock(&g_v2_sessions_lock);
 }
 
-struct YamuxSession *ipfs_v2_listen_session_find(const char *peer_id)
+struct YamuxSession *ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id)
 {
     if (!peer_id)
         return NULL;
     struct YamuxSession *session = NULL;
     pthread_mutex_lock(&g_v2_sessions_lock);
     for (struct v2_listen_session_entry *e = g_v2_sessions; e; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue; /* sessions are per-node (#49: N in-process nodes) */
         if (strcmp(e->peer_id, peer_id) == 0) {
             session = e->session;
             break;
@@ -102,11 +106,13 @@ struct YamuxSession *ipfs_v2_listen_session_find(const char *peer_id)
 
 /* Copy live inbound session peer ids into ids (each >=128 bytes).
  * Returns the number written. Used by swarm/peers to reflect v2 state. */
-int ipfs_v2_listen_sessions_snapshot(char ids[][128], int max)
+int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max)
 {
     int n = 0;
     pthread_mutex_lock(&g_v2_sessions_lock);
     for (struct v2_listen_session_entry *e = g_v2_sessions; e && n < max; e = e->next) {
+        if (node != NULL && e->node != node)
+            continue;
         snprintf(ids[n], 128, "%s", e->peer_id);
         n++;
     }
@@ -498,7 +504,7 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             char peer_id_str[96];
             memcpy(peer_id_str, remote_peer.id, pid_len);
             peer_id_str[pid_len] = 0;
-            ipfs_v2_listen_session_register(peer_id_str, session);
+            ipfs_v2_listen_session_register(local_node, peer_id_str, session);
             /* session-up: announce our subscriptions to the (re)connected
              * peer now, not at the next 60s pass (#49 finding g) */
             ipfs_pubsub_announce_kick(local_node);

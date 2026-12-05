@@ -84,11 +84,11 @@ struct YamuxSession;
  * may be torn down concurrently (peer disconnect), so callers must handle
  * stream_open failure.
  */
-struct YamuxSession* ipfs_v2_listen_session_find(const char *peer_id);
+struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id);
 
 /* Copy live inbound session peer ids into ids (each >=128 bytes); returns
  * the count. Lets swarm/peers reflect v2 listener state. */
-int ipfs_v2_listen_sessions_snapshot(char ids[][128], int max);
+int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max);
 
 /* Remove + return the inbound session for peer_id (NULL if none). The
  * caller shuts it down — DCUtR upgrade closes the superseded relayed

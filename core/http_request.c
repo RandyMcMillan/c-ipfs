@@ -712,8 +712,8 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 	 * already emitted. */
 	char v2_ids[64][128];
 	int n_v2 = 0;
-	n_v2 += ipfs_v2_listen_sessions_snapshot(v2_ids + n_v2, 64 - n_v2);
-	n_v2 += ipfs_v2_dial_sessions_snapshot(v2_ids + n_v2, 64 - n_v2);
+	n_v2 += ipfs_v2_listen_sessions_snapshot(local_node, v2_ids + n_v2, 64 - n_v2);
+	n_v2 += ipfs_v2_dial_sessions_snapshot(local_node, v2_ids + n_v2, 64 - n_v2);
 
 	// Count connected peers and calculate buffer size
 	size_t buf_size = 32 + (size_t)n_v2 * 512; // {"Peers":[]} + v2 entries (id + addr twice + JSON)
