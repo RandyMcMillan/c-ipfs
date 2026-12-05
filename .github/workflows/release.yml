@@ -129,12 +129,14 @@ jobs:
       # then notarize. Bare executables cannot be stapled (stapler wants
       # .app/.dmg/.pkg) — Gatekeeper validates them online against the
       # notarization ticket registered by the zip submission.
-      - name: Import Developer ID certificate (macOS)
+      - name: Import Developer ID certificates (macOS)
         if: runner.os == 'macOS'
         shell: bash
         env:
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_INSTALLER_CERT_P12: ${{ secrets.APPLE_INSTALLER_CERT_P12 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
         run: |
           set -e
           KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
@@ -143,12 +145,14 @@ jobs:
           security default-keychain -s cipfs-signing.keychain
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" cipfs-signing.keychain
           security set-keychain-settings -lut 21600 cipfs-signing.keychain
-          echo "$APPLE_CERT_P12" | base64 -d > "$RUNNER_TEMP/developer-id.p12"
-          security import "$RUNNER_TEMP/developer-id.p12" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/developer-id.p12"
-          # Let codesign use the private key without a UI prompt.
+          echo "$APPLE_CERT_P12" | base64 -d > "$RUNNER_TEMP/developer-id-app.p12"
+          security import "$RUNNER_TEMP/developer-id-app.p12" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          echo "$APPLE_INSTALLER_CERT_P12" | base64 -d > "$RUNNER_TEMP/developer-id-installer.p12"
+          security import "$RUNNER_TEMP/developer-id-installer.p12" -P "$APPLE_INSTALLER_CERT_PASSWORD" -T /usr/bin/productsign
+          rm -f "$RUNNER_TEMP"/developer-id-*.p12
+          # Let codesign/productsign use the private keys without a UI prompt.
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" cipfs-signing.keychain
-          security find-identity -v -p codesigning
+          security find-identity -v | grep 'Developer ID'
 
       - name: Sign binaries (macOS)
         if: runner.os == 'macOS'
@@ -245,8 +249,58 @@ jobs:
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" init >/dev/null
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" version
 
+      # .pkg installer: pkgbuild from the signed stage tree, productsign
+      # with the Developer ID Installer identity, notarize the package
+      # itself, then staple — unlike bare binaries, a .pkg carries its
+      # ticket, so Gatekeeper validates it offline. Installs to /usr/local
+      # (bin + lib/c-ipfs), which matches the binaries' @loader_path rpath.
+      - name: Build + sign installer package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          INSTALLER_IDENTITY: "${{ vars.APPLE_INSTALLER_IDENTITY || 'Developer ID Installer: Randy McMillan (M684FYCYG6)' }}"
+        run: |
+          set -e
+          pkg="c-ipfs_${VERSION}_darwin_arm64.pkg"
+          pkgbuild --root stage \
+            --identifier com.randymcmillan.c-ipfs \
+            --version "$VERSION" \
+            --install-location /usr/local \
+            --sign "$INSTALLER_IDENTITY" \
+            "dist/$pkg"
+          pkgutil --check-signature "dist/$pkg"
+
+      - name: Notarize + staple installer (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          APPLE_ID: ${{ vars.APPLE_ID || 'randymcmillan1@mac.com' }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || 'M684FYCYG6' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -e
+          pkg="c-ipfs_${VERSION}_darwin_arm64.pkg"
+          xcrun notarytool submit "dist/$pkg" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --wait
+          xcrun stapler staple "dist/$pkg"
+          spctl --assess --type install --verbose=4 "dist/$pkg"
+          # Checksum after stapling — the staple rewrites the package.
+          (cd dist && shasum -a 256 "$pkg" > "$pkg.sha256")
+
       - name: Upload artifacts to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: gh release upload "$TAG" dist/*.tar.gz dist/*.sha256 --clobber
+        run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
+
+      - name: Upload installer to the release (macOS)
+        if: runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: gh release upload "$TAG" dist/*.pkg dist/*.pkg.sha256 --clobber

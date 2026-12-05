@@ -2,8 +2,9 @@
 
 The darwin leg of `.github/workflows/release.yml` signs and notarizes the
 release binaries before packaging, so downloaded tarballs pass Gatekeeper.
-The flow mirrors disk-inventory-x `Release.sh`, adapted from an `.app`
-bundle to bare CLI executables.
+It also builds a signed, notarized, **stapled** `.pkg` installer. The flow
+mirrors disk-inventory-x `Release.sh`, adapted from an `.app` bundle to
+bare CLI executables plus a component package.
 
 What gets signed, in order (innermost first):
 
@@ -52,6 +53,22 @@ gh secret set APPLE_APP_SPECIFIC_PASSWORD -R RandyMcMillan/c-ipfs
 
 4. Delete the local `.p12` copy once the secrets are set.
 
+5. For the `.pkg` installer leg, create a **Developer ID Installer**
+   certificate at developer.apple.com → Certificates → + →
+   "Developer ID Installer" (no services/capabilities attach to it —
+   just upload a CSR from Keychain Access → Certificate Assistant →
+   "Request a Certificate From a Certificate Authority", download the
+   `.cer`, double-click to import). Then export it as a `.p12` the same
+   way and load two more secrets:
+
+```
+gh secret set APPLE_INSTALLER_CERT_P12 -R RandyMcMillan/c-ipfs < <(base64 -i developer-id-installer.p12)
+```
+
+```
+gh secret set APPLE_INSTALLER_CERT_PASSWORD -R RandyMcMillan/c-ipfs
+```
+
 Optional overrides (the workflow bakes in Randy's values as defaults):
 
 ```
@@ -64,6 +81,40 @@ gh variable set APPLE_ID -R RandyMcMillan/c-ipfs
 
 ```
 gh variable set APPLE_TEAM_ID -R RandyMcMillan/c-ipfs
+```
+
+```
+gh variable set APPLE_INSTALLER_IDENTITY -R RandyMcMillan/c-ipfs
+```
+
+## Installer package (.pkg)
+
+After the tarball is verified, the macOS leg builds a component package
+from the same signed stage tree:
+
+1. `pkgbuild --root stage --identifier com.randymcmillan.c-ipfs
+   --install-location /usr/local --sign "Developer ID Installer: ..."`
+   — installs `bin/c-ipfs`, `bin/c-ipfswatch`, and
+   `lib/c-ipfs/libp2p.dylib` under `/usr/local`, which matches the
+   binaries' `@loader_path/../lib/c-ipfs` rpath.
+2. `xcrun notarytool submit dist/*.pkg --wait` — `.pkg` is a first-class
+   notarization format.
+3. `xcrun stapler staple` — unlike bare binaries, a `.pkg` carries its
+   notarization ticket, so Gatekeeper validates it **offline**.
+4. `spctl --assess --type install` — the correct spctl assessment type
+   for packages (unlike `execute`, which only understands `.app`).
+5. The `.sha256` is computed **after** stapling, because stapling
+   rewrites the package.
+
+The installer ships as `c-ipfs_<version>_darwin_arm64.pkg` on the GitHub
+release next to the tarball. Verify a downloaded one with:
+
+```
+pkgutil --check-signature c-ipfs_0.1.55_darwin_arm64.pkg
+```
+
+```
+spctl --assess --type install --verbose=4 c-ipfs_0.1.55_darwin_arm64.pkg
 ```
 
 ## How the workflow uses them
