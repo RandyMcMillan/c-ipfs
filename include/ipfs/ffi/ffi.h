@@ -135,6 +135,23 @@ char* ipfs_ffi_node_start_api(uint64_t handle, const char* multiaddr);
  */
 char* ipfs_ffi_node_start_gateway(uint64_t handle, const char* multiaddr);
 
+/**
+ * kubo_node_add_static analogue: register a static directory served by the
+ * node's gateway listener at a URL prefix (e.g. "/dashboard" -> assets
+ * dir). GET/HEAD only; index.html for directory paths. Call before or
+ * after start_gateway — the registry is consulted per request. Returns 0
+ * on success, -1 with ipfs_ffi_last_error().
+ */
+int64_t ipfs_ffi_node_add_static(uint64_t handle, const char* prefix, const char* dir);
+
+/**
+ * kubo_get_logs analogue: the accumulated v2 log output since the last
+ * call (drain semantics — the pool's sidecar drains every 2s into
+ * ipfs-nodes.log). Process-global, no handle. Caller frees with
+ * ipfs_ffi_free_string. Never NULL on success; empty string when quiet.
+ */
+char* ipfs_ffi_get_logs(void);
+
 /* ---------------------------------------------------------------------------
  * Commands (#49 phase 4)
  * --------------------------------------------------------------------------- */

@@ -459,6 +459,7 @@ int test_ffi_libp2p_host_connect_self(void) {
 
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -577,6 +578,41 @@ int test_ffi_start_api_gateway(void) {
         ipfs_ffi_free_string(cid);
         if (!ffi_http_get(gw_port, path, buf, sizeof(buf))) goto out;
         if (!strstr(buf, "200 OK") || !strstr(buf, payload)) goto out;
+    }
+
+    /* add_static: serve a file through the FFI-started gateway (#49 item b) */
+    {
+        const char* sdir = "./tmp/test-ffi-static";
+        rmrf(sdir);
+        if (mkdir(sdir, 0755) != 0) goto out;
+        FILE* f = fopen("./tmp/test-ffi-static/index.html", "w");
+        if (!f) goto out;
+        fputs("static-ok", f);
+        fclose(f);
+        if (ipfs_ffi_node_add_static(b, "/static", sdir) != 0) goto out;
+        if (!ffi_http_get(gw_port, "/static/", buf, sizeof(buf))) goto out;
+        if (!strstr(buf, "200 OK") || !strstr(buf, "static-ok")) goto out;
+        /* traversal refused */
+        if (!ffi_http_get(gw_port, "/static/../test_ffi.h", buf, sizeof(buf))) goto out;
+        if (!strstr(buf, "403")) goto out;
+    }
+
+    /* get_logs: drain semantics (#49 item b) */
+    {
+        extern void libp2p_v2_logger_info(const char*, const char*, ...);
+        libp2p_v2_logger_info("ffi-test", "get_logs marker");
+        char* logs = ipfs_ffi_get_logs();
+        if (!logs || !strstr(logs, "get_logs marker")) {
+            if (logs) ipfs_ffi_free_string(logs);
+            goto out;
+        }
+        ipfs_ffi_free_string(logs);
+        logs = ipfs_ffi_get_logs(); /* drained: the marker is gone */
+        if (!logs || strstr(logs, "get_logs marker")) {
+            if (logs) ipfs_ffi_free_string(logs);
+            goto out;
+        }
+        ipfs_ffi_free_string(logs);
     }
 
     /* clean stop: node_stop tears the listeners down (ports refuse) */

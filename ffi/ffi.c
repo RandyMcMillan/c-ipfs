@@ -1836,6 +1836,33 @@ char* ipfs_ffi_node_start_gateway(uint64_t handle, const char* multiaddr) {
     return strdup(bound);
 }
 
+/* kubo_node_add_static analogue: register a static dir on the node's
+ * gateway listener (the pool's dashboard serving). 0 on success. */
+int64_t ipfs_ffi_node_add_static(uint64_t handle, const char* prefix, const char* dir) {
+    struct IpfsNode* node = node_lookup(handle);
+    if (node == NULL) {
+        set_error("invalid handle %llu", (unsigned long long)handle);
+        return -1;
+    }
+    if (!ipfs_gateway_add_static(node, prefix, dir)) {
+        set_error("add_static refused (need prefix '/...', an existing dir, and a free slot)");
+        return -1;
+    }
+    clear_error();
+    return 0;
+}
+
+/* kubo_get_logs analogue: drain the accumulated v2 log output (process-
+ * global; the pool's sidecar appends it to ipfs-nodes.log every 2s). */
+char* ipfs_ffi_get_logs(void) {
+    extern char* libp2p_v2_logger_drain(void);
+    char* s = libp2p_v2_logger_drain();
+    if (s == NULL)
+        s = strdup("");
+    clear_error();
+    return s;
+}
+
 /* ---------------------------------------------------------------------------
  * Commands (#49 phase 4)
  * --------------------------------------------------------------------------- */

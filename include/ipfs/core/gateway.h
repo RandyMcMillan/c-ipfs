@@ -25,4 +25,14 @@ int ipfs_gateway_stop(struct IpfsNode* node);
  * Returns 1 on success, 0 if no instance / small buffer. */
 int ipfs_gateway_bound_addr(struct IpfsNode* node, char* out, size_t out_len);
 
+/* Static dir serving (#49: the pool's dashboard/registry model —
+ * start_gateway + add_static, no writable API). Registers prefix -> dir
+ * for the node's gateway listener; GET/HEAD only, index.html for dir
+ * paths, ".." refused. Returns 1 on success. */
+int ipfs_gateway_add_static(struct IpfsNode* node, const char* prefix, const char* dir);
+
+/* Serve target from a registered static prefix; 1 = prefix claimed (a
+ * response was written, 200 or 404), 0 = no prefix matched. */
+int ipfs_gateway_try_static(int fd, int is_head, const char* target, struct IpfsNode* node);
+
 #endif /* IPFS_CORE_GATEWAY_H */

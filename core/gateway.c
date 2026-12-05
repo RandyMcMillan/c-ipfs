@@ -17,6 +17,8 @@
 #include <poll.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 
 #include "ipfs/core/gateway.h"
@@ -91,6 +93,14 @@ static void *gateway_connection_thread(void *arg) {
 		return NULL;
 	}
 
+	/* Registered static prefixes (#49: the pool's dashboard/registry model —
+	 * start_gateway + add_static, no writable API). A matched prefix claims
+	 * the namespace: misses inside it 404 here, never fall through to /ipfs. */
+	if (ipfs_gateway_try_static(fd, is_head, target, node)) {
+		close(fd);
+		return NULL;
+	}
+
 	/* Range header (case-insensitive scan of the head). */
 	char range[256] = "";
 	{
@@ -124,6 +134,141 @@ static void *gateway_connection_thread(void *arg) {
 	}
 	close(fd);
 	return NULL;
+}
+
+/* ---- static dir serving (#49: ipfs_ffi_node_add_static) ------------------
+ * Per-node (prefix -> dir) registrations served by the gateway listener.
+ * GET/HEAD only; content-type by extension; ".." rejected; empty/dir paths
+ * serve index.html. */
+struct gateway_static_entry {
+	struct IpfsNode *node;
+	char prefix[128];
+	char dir[512];
+	struct gateway_static_entry *next;
+};
+static struct gateway_static_entry *gateway_statics = NULL;
+static pthread_mutex_t gateway_static_lock = PTHREAD_MUTEX_INITIALIZER;
+#define GATEWAY_STATIC_MAX 16
+
+int ipfs_gateway_add_static(struct IpfsNode *node, const char *prefix, const char *dir)
+{
+	if (node == NULL || prefix == NULL || prefix[0] != '/' || dir == NULL || dir[0] == 0)
+		return 0;
+	if (strlen(prefix) >= 128 || strlen(dir) >= 512)
+		return 0;
+	struct stat st;
+	if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+		return 0;
+	pthread_mutex_lock(&gateway_static_lock);
+	/* replace an existing (node, prefix) registration; else append */
+	struct gateway_static_entry *e = NULL;
+	int count = 0;
+	for (struct gateway_static_entry *c = gateway_statics; c != NULL; c = c->next) {
+		count++;
+		if (c->node == node && strcmp(c->prefix, prefix) == 0)
+			e = c;
+	}
+	if (e == NULL) {
+		if (count >= GATEWAY_STATIC_MAX) {
+			pthread_mutex_unlock(&gateway_static_lock);
+			return 0;
+		}
+		e = (struct gateway_static_entry *)calloc(1, sizeof(*e));
+		if (e == NULL) {
+			pthread_mutex_unlock(&gateway_static_lock);
+			return 0;
+		}
+		e->node = node;
+		snprintf(e->prefix, sizeof(e->prefix), "%s", prefix);
+		e->next = gateway_statics;
+		gateway_statics = e;
+	}
+	snprintf(e->dir, sizeof(e->dir), "%s", dir);
+	pthread_mutex_unlock(&gateway_static_lock);
+	libp2p_logger_info("gateway", "static prefix %s -> %s\n", prefix, dir);
+	return 1;
+}
+
+static const char *gateway_static_content_type(const char *path)
+{
+	const char *dot = strrchr(path, '.');
+	if (dot == NULL)
+		return "application/octet-stream";
+	if (strcmp(dot, ".html") == 0 || strcmp(dot, ".htm") == 0) return "text/html";
+	if (strcmp(dot, ".js") == 0 || strcmp(dot, ".mjs") == 0) return "text/javascript";
+	if (strcmp(dot, ".css") == 0) return "text/css";
+	if (strcmp(dot, ".json") == 0 || strcmp(dot, ".map") == 0) return "application/json";
+	if (strcmp(dot, ".png") == 0) return "image/png";
+	if (strcmp(dot, ".jpg") == 0 || strcmp(dot, ".jpeg") == 0) return "image/jpeg";
+	if (strcmp(dot, ".svg") == 0) return "image/svg+xml";
+	if (strcmp(dot, ".ico") == 0) return "image/x-icon";
+	if (strcmp(dot, ".woff") == 0) return "font/woff";
+	if (strcmp(dot, ".woff2") == 0) return "font/woff2";
+	if (strcmp(dot, ".txt") == 0) return "text/plain";
+	if (strcmp(dot, ".wasm") == 0) return "application/wasm";
+	return "application/octet-stream";
+}
+
+/* serve target from a registered static prefix; returns 1 when the prefix
+ * matched (response written — 200 or 404), 0 when no prefix claims it */
+int ipfs_gateway_try_static(int fd, int is_head, const char *target, struct IpfsNode *node)
+{
+	const char *rel = NULL;
+	char dir[512];
+	dir[0] = 0;
+	pthread_mutex_lock(&gateway_static_lock);
+	for (struct gateway_static_entry *e = gateway_statics; e != NULL; e = e->next) {
+		if (e->node != node)
+			continue;
+		size_t pl = strlen(e->prefix);
+		if (strncmp(target, e->prefix, pl) == 0 && (target[pl] == 0 || target[pl] == '/')) {
+			rel = target + pl;
+			snprintf(dir, sizeof(dir), "%s", e->dir);
+			break;
+		}
+	}
+	pthread_mutex_unlock(&gateway_static_lock);
+	if (rel == NULL)
+		return 0;
+	while (*rel == '/')
+		rel++;
+
+	char path[1024];
+	if (*rel == 0 || rel[strlen(rel) - 1] == '/')
+		snprintf(path, sizeof(path), "%s/%sindex.html", dir, rel);
+	else
+		snprintf(path, sizeof(path), "%s/%s", dir, rel);
+	if (strstr(rel, "..") != NULL) {
+		const char *bad = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+		(void)!write(fd, bad, strlen(bad));
+		return 1;
+	}
+
+	int f = open(path, O_RDONLY);
+	struct stat st;
+	if (f < 0 || fstat(f, &st) != 0 || !S_ISREG(st.st_mode)) {
+		if (f >= 0)
+			close(f);
+		const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found";
+		(void)!write(fd, nf, strlen(nf));
+		return 1;
+	}
+	char hdr[512];
+	int hl = snprintf(hdr, sizeof(hdr),
+		"HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+		gateway_static_content_type(path), (long long)st.st_size);
+	if (hl > 0)
+		(void)!write(fd, hdr, (size_t)hl);
+	if (!is_head) {
+		char buf[65536];
+		ssize_t r;
+		while ((r = read(f, buf, sizeof(buf))) > 0) {
+			if (write(fd, buf, (size_t)r) != r)
+				break;
+		}
+	}
+	close(f);
+	return 1;
 }
 
 /* ---------------------------------------------------------------------------
