@@ -67,7 +67,9 @@ static void watch_ignore_refresh(struct watch_ignore* ig, const char* root) {
     struct stat sb;
     time_t mt = 0;
     off_t sz = 0;
-    if (lstat(p, &sb) == 0 && S_ISREG(sb.st_mode)) {
+    /* stat, not lstat: a symlinked .ipfsignore (e.g. -> .gitignore) must
+     * work, and the TARGET's mtime is what should drive reloads */
+    if (stat(p, &sb) == 0 && S_ISREG(sb.st_mode)) {
         mt = sb.st_mtime;
         sz = sb.st_size;
     }
