@@ -19,7 +19,8 @@ curl() { command curl --disable "$@"; }
 #      A delivers none, bans F after 10 strikes, drops the rest pre-verify,
 #      and still delivers B's valid publish on the same topic
 #   7. partition heal: publisher daemon killed + restarted on the same repo;
-#      delivery must resume within the 60s re-announce cadence
+#      NO manual reconnect — the subscriber's announce pass must RE-DIAL the
+#      publisher from its peerstore address and delivery must resume
 #
 #   ./test/scripts/test_pubsub_mesh.sh                      # test 1 only
 #   ./test/scripts/test_pubsub_mesh.sh ./main/ipfs /opt/homebrew/bin/ipfs
@@ -50,6 +51,17 @@ start_cipfs() { # repo apip swp
               -e "s|/tcp/4001|/tcp/$3|g" -e "s|/udp/4001|/udp/$3|g" "$1/config" 2>/dev/null || \
     sed -i    -e "s|/ip4/127.0.0.1/tcp/5001|/ip4/127.0.0.1/tcp/$2|" \
               -e "s|/tcp/4001|/tcp/$3|g" -e "s|/udp/4001|/udp/$3|g" "$1/config"
+    # isolate the gate from the LAN: no mDNS, no bootstrap — a developer
+    # daemon on the same machine otherwise mesh-joins the test nodes and
+    # the results go non-deterministic (observed 2026-12-05)
+    python3 - "$1/config" <<'EOF'
+import json,sys
+p=sys.argv[1]
+c=json.load(open(p))
+c['Bootstrap']=[]
+c.setdefault('Discovery',{}).setdefault('MDNS',{})['Enabled']=False
+json.dump(c,open(p,'w'),indent=2)
+EOF
     IPFS_PATH=$1 $CIPFS daemon > "/tmp/mesh_gate_$(basename $1).log" 2>&1 &
     DPIDS="$DPIDS $!"
     LAST_DAEMON_PID=$!
@@ -239,7 +251,7 @@ fi
 # restarted on the SAME repo (same peer id, new sessions); B re-publishes.
 # A's announce pass must re-register the subscription on the healed session
 # and delivery must resume within the 60s re-announce cadence.
-curl -s -N -m 110 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=heal-topic" > /tmp/mesh_gate_heal.jsonl 2>&1 &
+curl -s -N -m 140 -X POST "http://127.0.0.1:$API_A/api/v0/pubsub/sub?arg=heal-topic" > /tmp/mesh_gate_heal.jsonl 2>&1 &
 HEAL=$!
 sleep 3
 printf '%s' 'pre-partition' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=heal-topic" > /dev/null
@@ -260,28 +272,27 @@ for i in $(seq 1 30); do
     curl -s -m 1 -X POST "http://127.0.0.1:$API_B/api/v0/version" > /dev/null 2>&1 && break
     sleep 1
 done
-BID2=$(curl -s -m 3 -X POST "http://127.0.0.1:$API_B/api/v0/id" | sed 's/.*"ID":"\([^"]*\)".*/\1/')
-curl -s -m 8 -X POST "http://127.0.0.1:$API_A/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$SW_B/p2p/$BID2" > /dev/null
-sleep 2
+# NO manual reconnect: A's announce pass must re-dial B from its peerstore
+# address (the on-demand re-dial in pubsub_outbound_get) and re-announce.
 printf '%s' 'post-heal' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=heal-topic" > /dev/null
 PH=$(printf 'post-heal' | base64 | tr '+/' '-_' | tr -d '=')
 GOT=0
-for i in $(seq 1 75); do
+for i in $(seq 1 100); do
     if grep -q "\"data\":\"u$PH\"" /tmp/mesh_gate_heal.jsonl 2>/dev/null; then
         GOT=1
         break
     fi
-    # re-publish every 15s so a missed early attempt does not wait a full window
-    if [ $((i % 15)) -eq 0 ]; then
+    # re-publish every 10s so a healed session is exercised promptly
+    if [ $((i % 10)) -eq 0 ]; then
         printf '%s' 'post-heal' | curl -s -m 5 -X POST -F file=@- "http://127.0.0.1:$API_B/api/v0/pubsub/pub?arg=heal-topic" > /dev/null
     fi
     sleep 1
 done
 kill $HEAL 2>/dev/null || true
 if [ "$GOT" = 1 ]; then
-    echo "PASS: partition heal — delivery resumed after publisher restart (announce re-registered on the healed session)"
+    echo "PASS: partition heal — subscriber re-dialed the restarted publisher; delivery resumed with no manual reconnect"
 else
-    echo "FAIL: partition heal — no delivery within 75s of restart"
+    echo "FAIL: partition heal — no delivery within 100s of restart"
     fail=1
 fi
 

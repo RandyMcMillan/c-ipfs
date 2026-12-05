@@ -33,6 +33,9 @@
 #include "libp2p/crypto/key.h"
 #include "libp2p/net/protocol.h"
 #include "libp2p/net/connectionstream.h"
+#include "libp2p/peer/peerstore.h"
+#include "libp2p/peer/peer.h"
+#include "multiaddr/multiaddr.h"
 #include "libp2p/utils/logger.h"
 #include "libp2p/utils/debug.h"
 #include "multiaddr/base58.h"
@@ -557,9 +560,43 @@ static void pubsub_outbound_drop(struct pubsub_outbound_entry *e) {
     free(e);
 }
 
+/* re-dial a peer whose session died (idle timeout, restart, partition):
+ * the peerstore holds the address from the original connect/discovery.
+ * Returns the fresh session (borrowed) or NULL. (#49 — the mesh must heal
+ * itself; before this, a dead session silently ended pubsub with that peer
+ * until something else re-dialed.) NOTE: blocks for the dial timeout on
+ * the caller's thread (announce loop or inbound handler) — acceptable for
+ * the mini-hub; async re-dial is #17b-proper territory. */
+static struct YamuxSession *pubsub_redial(struct IpfsNode *node, const char *peer) {
+    if (node == NULL || node->peerstore == NULL || node->identity == NULL)
+        return NULL;
+    /* borrowed internal peer — never free (see swarm_connect's note) */
+    struct Libp2pPeer *p = libp2p_peerstore_get_peer(node->peerstore, (const unsigned char *)peer, strlen(peer));
+    if (p == NULL || p->addr_head == NULL || p->addr_head->item == NULL)
+        return NULL;
+    struct MultiAddress *ma = (struct MultiAddress *)p->addr_head->item;
+    if (ma == NULL || ma->string == NULL)
+        return NULL;
+    /* dial_cached wants the base address without the /p2p/<id> suffix */
+    char base[256];
+    snprintf(base, sizeof(base), "%s", ma->string);
+    char *p2p = strstr(base, "/p2p/");
+    if (p2p != NULL)
+        *p2p = 0;
+    struct YamuxSession *session = NULL;
+    if (ipfs_v2_dial_cached(base, peer, &node->identity->private_key, node, &session) != 0)
+        return NULL;
+    libp2p_v2_logger_info("pubsub", "re-dialed %s on demand (session was gone)\n", peer);
+    return session;
+}
+
 /* get-or-open the outbound meshsub stream to a peer. NULL when the peer has
- * no live v2 session or the negotiation fails. */
-static struct pubsub_outbound_entry *pubsub_outbound_get(struct IpfsNode *node, const char *peer) {
+ * no live v2 session or the negotiation fails. allow_redial != 0 permits a
+ * BLOCKING re-dial from the peerstore address — announce-path only (the
+ * kick/loop threads); the forward path runs on the inbound handler / HTTP
+ * thread, where a dial timeout would stall message processing (observed as
+ * moving mesh-gate failures 2026-12-05). */
+static struct pubsub_outbound_entry *pubsub_outbound_get(struct IpfsNode *node, const char *peer, int allow_redial) {
     if (node == NULL || peer == NULL || peer[0] == 0 || strcmp(peer, "?") == 0)
         return NULL;
     pthread_mutex_lock(&pubsub_outbound_lock);
@@ -573,6 +610,8 @@ static struct pubsub_outbound_entry *pubsub_outbound_get(struct IpfsNode *node, 
     struct YamuxSession *session = ipfs_v2_listen_session_find(peer);
     if (session == NULL)
         session = ipfs_v2_dial_session_find(peer);
+    if (session == NULL && allow_redial)
+        session = pubsub_redial(node, peer);
     if (session == NULL)
         return NULL;
     struct Libp2pV2Stream *s = libp2p_yamux_stream_open(session);
@@ -633,7 +672,7 @@ static size_t pubsub_announce_node_count = 0;
 static int pubsub_announce_loop_started = 0;
 
 static int pubsub_announce_send(struct IpfsNode *node, const char *peer, const char *topic) {
-    struct pubsub_outbound_entry *o = pubsub_outbound_get(node, peer);
+    struct pubsub_outbound_entry *o = pubsub_outbound_get(node, peer, 1); /* announce may re-dial */
     if (o == NULL)
         return 0;
     uint8_t buf[512];
@@ -656,6 +695,23 @@ static void pubsub_announce_pass(struct IpfsNode *node) {
     char ids[64][128];
     int n = ipfs_v2_listen_sessions_snapshot(ids, 64);
     n += ipfs_v2_dial_sessions_snapshot(ids + n, 64 - n);
+    /* peers we have announced to before count even when their session is
+     * GONE — sending to them re-dials on demand (#49 self-heal: after a
+     * restart/partition the peer vanishes from the live snapshots, so a
+     * live-sessions-only pass would never heal it). */
+    pthread_mutex_lock(&pubsub_announce_lock);
+    for (struct pubsub_announce_entry *e = pubsub_announce; e != NULL && n < 64; e = e->next) {
+        if (e->node != node)
+            continue;
+        int known = 0;
+        for (int i = 0; i < n; i++)
+            if (strcmp(ids[i], e->peer) == 0) { known = 1; break; }
+        if (!known) {
+            snprintf(ids[n], 128, "%s", e->peer);
+            n++;
+        }
+    }
+    pthread_mutex_unlock(&pubsub_announce_lock);
     if (n == 0)
         return;
     /* this node's live local-sub topics */
@@ -755,7 +811,7 @@ static void pubsub_announce_unsubscribe(struct IpfsNode *node, const char *topic
         if (hit == NULL)
             break;
         if (l > 0) {
-            struct pubsub_outbound_entry *o = pubsub_outbound_get(node, hit->peer);
+            struct pubsub_outbound_entry *o = pubsub_outbound_get(node, hit->peer, 0);
             if (o != NULL)
                 pubsub_outbound_write(o, buf, (size_t)l);
         }
@@ -936,7 +992,7 @@ static void pubsub_hub_forward_peers(struct IpfsNode *node, const char *exclude_
     }
     pthread_mutex_unlock(&pubsub_hub_lock);
     for (size_t i = 0; i < np; i++) {
-        struct pubsub_outbound_entry *o = pubsub_outbound_get(node, peers[i]);
+        struct pubsub_outbound_entry *o = pubsub_outbound_get(node, peers[i], 0);
         if (o == NULL)
             continue;
         if (pubsub_outbound_write(o, rpc, rpc_len))
