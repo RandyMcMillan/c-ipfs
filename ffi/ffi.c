@@ -49,7 +49,11 @@ extern int repo_config_write_config_file(char* full_filename, struct RepoConfig*
 #include "libp2p/net/p2pnet.h"
 #include "multiaddr/multiaddr.h"
 
+#ifdef C_IPFS_VERSION
+#define IPFS_FFI_VERSION C_IPFS_VERSION
+#else
 #define IPFS_FFI_VERSION "0.0.1-dev"
+#endif
 
 /* ---------------------------------------------------------------------------
  * Error handling

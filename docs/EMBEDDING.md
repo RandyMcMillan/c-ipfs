@@ -1,0 +1,44 @@
+# Embedding c-ipfs (libipfs.a)
+
+`make libipfs.a` produces a single fat static archive — every c-ipfs module,
+the c-libp2p v2 stack, and the companion static archives (libp2p, multiaddr,
+multihash, libwebsockets, libnostr, lmdb, secp256k1) merged into one
+linkable `libipfs.a`. This is the gnostr-pool swap artifact (#49 phase 6):
+it replaces the kubo Go FFI archive (`libkubo_ffi.a`) in their `build.rs`.
+
+## Link line
+
+```
+cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -o app
+```
+
+On macOS add the frameworks:
+
+```
+cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -framework SystemConfiguration -framework CoreFoundation -o app
+```
+
+On Linux with OpenSSL 3 from a package manager, `-lssl -lcrypto` resolve as
+usual; on macOS point at Homebrew's (`-L/opt/homebrew/opt/openssl/lib`).
+
+## Symbol naming
+
+The FFI surface is `ipfs_ffi_*` (`include/ipfs/ffi/ffi.h`). Consumers coming
+from the kubo FFI fork (`kubo_*` names) map mechanically —
+`kubo_node_start` → `ipfs_ffi_node_start`, `kubo_pubsub_publish` →
+`ipfs_ffi_pubsub_publish`, `kubo_get_logs` → `ipfs_ffi_get_logs`, etc. The
+phase-6 differential harness (`test/scripts/test_pool_differential.sh`)
+generates that mapping from the pool's `src/lib.rs` binding list and runs
+the same behavior sequence against both archives.
+
+## Notes for embedders
+
+- One process can host N nodes (`ipfs_ffi_node_start` per repo); the pubsub
+  mesh, seen-cache, strike/ban, and session registries are all node-scoped.
+- `ipfs_ffi_node_start_api` binds loopback only unless
+  `IPFS_FFI_ALLOW_NON_LOOPBACK_API=1` (the CoreAPI is writable — see
+  `docs/INTEROP.md` shim 4).
+- `IPFS_RPC_PORT` governs the daemon's legacy RPC listener only; FFI nodes
+  use `ipfs_ffi_node_start_api` (ephemeral `tcp/0` supported).
+- `ipfs_ffi_get_logs()` drains the process-global v2 log ring — call it on a
+  timer if you want a log file (there is no per-node stdout).

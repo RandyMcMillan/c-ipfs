@@ -104,6 +104,46 @@ uninstall:
 	rm -rf $(DESTDIR)$(LIB_DIR)
 
 # ---------------------------------------------------------------------------
+# libipfs.a — fat static archive for embedders (#49 phase 6: gnostr-pool
+# links a static archive in place of the kubo Go FFI). All module objects +
+# the c-libp2p v2 stack + the companion static archives, merged into one
+# linkable libipfs.a. Consumer link line (documented in docs/EMBEDDING.md):
+#   cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto
+#   (macOS: -framework SystemConfiguration -framework CoreFoundation)
+# ---------------------------------------------------------------------------
+LIBIPFS_OBJS = ffi/*.o blocks/*.o car/*.o cid/*.o cmd/*.o cmd/ipfs/*.o \
+	commands/*.o commands/cli/*.o core/*.o crypto/*.o datastore/*.o \
+	dnslink/*.o exchange/bitswap/*.o flatfs/*.o importer/*.o ipld/*.o \
+	journal/*.o merkledag/*.o multibase/*.o namesys/*.o nostr/*.o path/*.o \
+	pin/*.o pubsub/*.o repo/init.o repo/fsrepo/*.o repo/config/*.o \
+	routing/*.o rbsr/*.o security/*.o thirdparty/ipfsaddr/*.o transport/*.o \
+	unixfs/*.o util/*.o bitcoin/*.o \
+	c-libp2p/c-protobuf/protobuf.o c-libp2p/c-protobuf/varint.o \
+	c-libp2p/v2/src/conn/*.o c-libp2p/v2/src/crypto/*.o c-libp2p/v2/src/net/*.o \
+	c-libp2p/v2/src/identify/*.o c-libp2p/v2/src/peer/*.o c-libp2p/v2/src/swarm/*.o \
+	c-libp2p/v2/src/utils/*.o \
+	nostril/sha256.o
+LIBIPFS_ARS = c-libp2p/libp2p.a c-libp2p/c-multihash/libmultihash.a \
+	c-libp2p/c-multiaddr/libmultiaddr.a \
+	libwebsockets/build-c-ipfs/lib/libwebsockets.a \
+	c-libnostr/build/libnostr.a lmdb/libraries/liblmdb/liblmdb.a \
+	nostril/libsecp256k1.a
+
+libipfs.a: all
+	rm -f libipfs.a
+ifeq ($(shell uname -s),Darwin)
+	libtool -static -o libipfs.a $(LIBIPFS_OBJS) $(LIBIPFS_ARS)
+else
+	@rm -f /tmp/libipfs-mri.$$$$; \
+	echo "create libipfs.a" > /tmp/libipfs-mri.$$$$; \
+	for a in $(LIBIPFS_ARS); do echo "addlib $$a" >> /tmp/libipfs-mri.$$$$; done; \
+	for o in $(LIBIPFS_OBJS); do echo "addmod $$o" >> /tmp/libipfs-mri.$$$$; done; \
+	echo "save" >> /tmp/libipfs-mri.$$$$; echo "end" >> /tmp/libipfs-mri.$$$$; \
+	ar -M < /tmp/libipfs-mri.$$$$; rm -f /tmp/libipfs-mri.$$$$
+endif
+	@echo "libipfs.a: $$(du -h libipfs.a | cut -f1) — $(words $(LIBIPFS_ARS)) archives merged"
+
+# ---------------------------------------------------------------------------
 # Submodule builds
 # ---------------------------------------------------------------------------
 c-libp2p: libwebsockets
