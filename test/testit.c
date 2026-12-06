@@ -308,6 +308,7 @@ int build_test_collection() {
 	add_test("test_dnsaddr_resolver_dns4_materialize", test_dnsaddr_resolver_dns4_materialize, 1);
 	add_test("test_dnsaddr_resolver_no_records", test_dnsaddr_resolver_no_records, 1);
 	add_test("test_dnsaddr_resolver_missing_dnsaddr_prefix", test_dnsaddr_resolver_missing_dnsaddr_prefix, 1);
+	add_test("test_dnsaddr_bootstrap_peers_end_to_end", test_dnsaddr_bootstrap_peers_end_to_end, 1);
 	add_test("test_yamux_v2_stream_roundtrip", test_yamux_v2_stream_roundtrip, 3);
 	add_test("test_yamux_v2_ping", test_yamux_v2_ping, 1);
 	add_test("test_yamux_v2_goaway", test_yamux_v2_goaway, 1);

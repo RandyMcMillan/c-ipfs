@@ -9,6 +9,9 @@
 #include <resolv.h>
 
 #include "ipfs/transport/dnsaddr_resolver.h"
+#include "ipfs/repo/config/bootstrap_peers.h"
+#include "multiaddr/multiaddr.h"
+#include "libp2p/utils/vector.h"
 
 static size_t encode_dns_name(const char *name, uint8_t *out, size_t out_len) {
 	size_t off = 0;
@@ -319,6 +322,56 @@ int test_dnsaddr_resolver_missing_dnsaddr_prefix(void) {
 
 exit:
 	ipfs_free_resolved_multiaddrs(results, count);
+	mock_dns_reset();
+	ipfs_dnsaddr_resolver_set_res_query(NULL);
+	ipfs_dnsaddr_resolver_set_getaddrinfo(NULL);
+	ipfs_dnsaddr_resolver_set_freeaddrinfo(NULL);
+	return retVal;
+}
+
+/* #7 end-to-end: bootstrap peer construction resolves /dnsaddr entries via
+ * the (injected) DNS layer and materializes them next to the hardcoded
+ * direct IPv4 peer — the exact production path in
+ * repo_config_bootstrap_peers_retrieve, hermetic. */
+int test_dnsaddr_bootstrap_peers_end_to_end(void) {
+	int retVal = 0;
+	struct Libp2pVector* list = NULL;
+	uint8_t answer[512];
+	const char *txts[] = {
+		"dnsaddr=/dns4/boot1.example.com/tcp/4001/p2p/QmBootPeerA",
+		"dnsaddr=/dns4/boot2.example.com/tcp/4001/p2p/QmBootPeerB",
+	};
+	size_t len = build_txt_response("_dnsaddr.bootstrap.libp2p.io", txts, 2, answer, sizeof(answer));
+	if (len == 0)
+		return 0;
+
+	mock_dns_reset();
+	ipfs_dnsaddr_resolver_set_res_query(mock_res_query);
+	ipfs_dnsaddr_resolver_set_getaddrinfo(mock_getaddrinfo);
+	ipfs_dnsaddr_resolver_set_freeaddrinfo(mock_freeaddrinfo);
+	mock_dns_add_response("_dnsaddr.bootstrap.libp2p.io", answer, (int)len);
+	snprintf(mock_getaddrinfo_ip, sizeof(mock_getaddrinfo_ip), "5.6.7.8");
+
+	if (!repo_config_bootstrap_peers_retrieve(&list) || list == NULL)
+		goto exit;
+
+	int have_direct = 0, have_one = 0, have_two = 0;
+	for (int i = 0; i < list->total; i++) {
+		struct MultiAddress* ma = (struct MultiAddress*)libp2p_utils_vector_get(list, i);
+		if (ma == NULL || ma->string == NULL)
+			continue;
+		if (strstr(ma->string, "104.131.131.82") != NULL)
+			have_direct = 1;
+		if (strcmp(ma->string, "/ip4/5.6.7.8/tcp/4001/p2p/QmBootPeerA") == 0)
+			have_one = 1;
+		if (strcmp(ma->string, "/ip4/5.6.7.8/tcp/4001/p2p/QmBootPeerB") == 0)
+			have_two = 1;
+	}
+	retVal = have_direct && have_one && have_two;
+
+exit:
+	if (list != NULL)
+		repo_config_bootstrap_peers_free(list);
 	mock_dns_reset();
 	ipfs_dnsaddr_resolver_set_res_query(NULL);
 	ipfs_dnsaddr_resolver_set_getaddrinfo(NULL);
