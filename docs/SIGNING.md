@@ -31,8 +31,37 @@ linked Mach-O image — `codesign` rejects it and notarytool has nothing to
 attach a ticket to. Signing happens at the CONSUMER's link step: embedders
 link `libipfs.a` into their own binary and sign/notarize that result with
 their own Developer ID, which covers the linked objects. Our integrity
-story for the archive is the published `.sha256` plus the release gate that
-extracts the tarball, links a minimal consumer against it, and runs it.
+story for the archive is the cosign signature below, the published
+`.sha256`, and the release gate that extracts the tarball, links a minimal
+consumer against it, and runs it.
+
+## Archive signatures (cosign keyless)
+
+Every archive the release publishes — binary tarballs, libipfs embed
+tarballs, the .pkg, the .dmg — carries a detached cosign signature (`X.sig`)
+and certificate (`X.pem`) next to it on the release page. Keyless means
+there is no repository secret and no long-lived key: the workflow mints a
+GitHub OIDC token, Fulcio exchanges it for a short-lived certificate whose
+identity IS the release workflow, and Rekor logs the signing event. The
+Apple signatures above answer "is this binary trustworthy on macOS"; the
+cosign signature answers "did this exact archive come from THIS repo's
+release workflow" — the question a `.sha256` sitting next to its artifact
+cannot answer.
+
+Verify any asset:
+
+```
+cosign verify-blob \
+  --certificate c-ipfs_0.2.2_darwin_arm64.tar.gz.pem \
+  --signature c-ipfs_0.2.2_darwin_arm64.tar.gz.sig \
+  --certificate-identity-regexp \
+    'https://github.com/RandyMcMillan/c-ipfs/.github/workflows/release.yml@.*' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  c-ipfs_0.2.2_darwin_arm64.tar.gz
+```
+
+The cosign binary itself is pinned (`COSIGN_VERSION` in release.yml) and
+checksum-verified against the release's `cosign_checksums.txt` before use.
 
 
 ## One-time credential setup
