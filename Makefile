@@ -79,28 +79,18 @@ BIN_NAME ?= c-ipfs
 LIB_DIR := $(PREFIX)/lib/c-ipfs
 
 install: all
-	@mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(LIB_DIR) 2>/dev/null || { \
-		echo "error: cannot create $(PREFIX)/bin or $(LIB_DIR)"; \
+	@mkdir -p $(DESTDIR)$(PREFIX)/bin 2>/dev/null || { \
+		echo "error: cannot create $(PREFIX)/bin"; \
 		echo "hint: sudo make install, or make install PREFIX=~/.local"; \
 		exit 1; }
 	install -m 755 main/ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
-ifeq ($(shell uname -s),Darwin)
-	install -m 644 c-libp2p/libp2p.dylib $(DESTDIR)$(LIB_DIR)/libp2p.dylib
-	-install_name_tool -delete_rpath @loader_path/../c-libp2p $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) 2>/dev/null
-	-install_name_tool -add_rpath @loader_path/../lib/c-ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) 2>/dev/null
-else
-	-if [ -f c-libp2p/libp2p.so ]; then install -m 644 c-libp2p/libp2p.so $(DESTDIR)$(LIB_DIR)/; fi
-	-if command -v patchelf >/dev/null 2>&1; then patchelf --remove-rpath '$$ORIGIN/../c-libp2p' $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) 2>/dev/null; patchelf --add-rpath '$$ORIGIN/../lib/c-ipfs' $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME); \
-	else echo "note: patchelf not found; set LD_LIBRARY_PATH=$(LIB_DIR) if the loader cannot find libp2p"; fi
-endif
-	# The watch hardlink must come AFTER the rpath fixups: install_name_tool
-	# and patchelf replace the file, so a link made earlier keeps the
-	# pre-fixup content and cannot find libp2p (shipped broken in v0.1.54).
+	# libp2p is statically linked — no dylib to install, no rpath surgery.
+	# The v0.1.54 hardlink-ordering trap died with them.
 	ln -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)watch
-	@echo "installed: $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) (libs in $(LIB_DIR))"
+	@echo "installed: $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) (self-contained, static libp2p)"
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)watch
 	rm -rf $(DESTDIR)$(LIB_DIR)
 
 # ---------------------------------------------------------------------------

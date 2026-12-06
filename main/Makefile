@@ -2,7 +2,12 @@ CC = gcc
 IPFS_VERSION := $(shell cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
 CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../thirdparty/tuibox -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
 LWS_LIB = ../libwebsockets/build-c-ipfs/lib/libwebsockets.a
-LFLAGS = -L../c-libp2p -L../c-libp2p/c-multihash -L../c-libp2p/c-multiaddr -lp2p -lm -lmultihash -lmultiaddr -lpthread -lresolv $(LWS_LIB)
+# libp2p is linked STATICALLY (libp2p.a) — no bundled dylib, no rpath.
+# The standalone multihash/multiaddr archives stay on the line because
+# Linux libp2p.a carries them as nested members GNU ld won't recurse into
+# (Darwin's libtool-flattened archive already defines them; archives only
+# resolve undefined symbols, so listing both is safe on either).
+LFLAGS = ../c-libp2p/libp2p.a -L../c-libp2p/c-multihash -L../c-libp2p/c-multiaddr -lm -lmultihash -lmultiaddr -lpthread -lresolv $(LWS_LIB)
 SECP256K1_AR = ../secp256k1/.libs/libsecp256k1.a
 $(SECP256K1_AR):
 	$(MAKE) -C .. secp256k1
@@ -17,9 +22,7 @@ LSQUIC_LIB = ../lsquic/build-c-ipfs/src/liblsquic/liblsquic.a
 BORINGSSL_LIB = ../boringssl/build-c-ipfs/libssl.a ../boringssl/build-c-ipfs/libcrypto.a
 
 ifeq ($(shell uname -s),Darwin)
-LFLAGS += -Wl,-rpath,@loader_path/../c-libp2p -framework SystemConfiguration -framework CoreFoundation
-else
-LFLAGS += -Wl,-rpath,'$$ORIGIN/../c-libp2p'
+LFLAGS += -framework SystemConfiguration -framework CoreFoundation
 endif
 
 ifdef HAS_LSQUIC

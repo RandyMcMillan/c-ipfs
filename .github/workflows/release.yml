@@ -114,13 +114,6 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
-      - name: Install patchelf (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        # make install uses patchelf to set the $ORIGIN/../lib/c-ipfs rpath;
-        # without it the shipped binary cannot find the bundled libp2p.
-        run: sudo apt-get install -y patchelf
-
       - name: Build c-ipfs (clean, no shared cache)
         shell: bash
         run: make clean all
@@ -190,7 +183,8 @@ jobs:
           set -e
           # c-ipfswatch is a hardlink of c-ipfs at this point; signing by
           # path covers both the shared-inode and split-inode cases.
-          for f in stage/lib/c-ipfs/*.dylib stage/bin/c-ipfs stage/bin/c-ipfswatch; do
+          # libp2p is statically linked — no dylib to sign.
+          for f in stage/bin/c-ipfs stage/bin/c-ipfswatch; do
             echo "signing $f"
             codesign --force --sign "$SIGNING_IDENTITY" --options runtime --timestamp "$f"
           done
@@ -241,20 +235,20 @@ jobs:
           (cd dist && shasum -a 256 "$pkg.tar.gz" > "$pkg.tar.gz.sha256")
           ls -l dist
 
-      - name: Verify packaged tarball (extract, rpath assertions, run)
+      - name: Verify packaged tarball (extract, static-link assertions, run)
         shell: bash
         run: |
           set -e
           t=$(mktemp -d)
           tar -C "$t" -xzf dist/*.tar.gz
           pkgroot=$(echo "$t"/c-ipfs_*)
-          # Both binaries must carry the install rpath — v0.1.54 shipped
-          # c-ipfswatch without it (the hardlink predated the
-          # install_name_tool/patchelf rewrite of the main binary).
+          # Static libp2p: the tarball must NOT carry a lib/ dir, and no
+          # binary may reference the old bundled-dylib rpath.
+          [ ! -d "$pkgroot/lib" ] || { echo "error: unexpected lib/ dir in static build"; exit 1; }
           case "$(uname -s)" in
             Darwin)
               for b in c-ipfs c-ipfswatch; do
-                otool -l "$pkgroot/bin/$b" | grep -q '@loader_path/../lib/c-ipfs' || { echo "error: $b missing install rpath"; exit 1; }
+                ! otool -l "$pkgroot/bin/$b" | grep -q 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
                 codesign --verify --deep --strict "$pkgroot/bin/$b" || { echo "error: $b code signature invalid"; exit 1; }
                 # spctl --assess rejects bare executables ("does not seem to
                 # be an app") even when properly signed + notarized, so it
@@ -269,7 +263,7 @@ jobs:
               ;;
             Linux)
               for b in c-ipfs c-ipfswatch; do
-                readelf -d "$pkgroot/bin/$b" | grep -qF "\$ORIGIN/../lib/c-ipfs" || { echo "error: $b missing install rpath"; exit 1; }
+                ! readelf -d "$pkgroot/bin/$b" | grep -qF 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
               done
               ;;
           esac
@@ -351,7 +345,7 @@ jobs:
       # with the Developer ID Installer identity, notarize the package
       # itself, then staple — unlike bare binaries, a .pkg carries its
       # ticket, so Gatekeeper validates it offline. Installs to /usr/local
-      # (bin + lib/c-ipfs), which matches the binaries' @loader_path rpath.
+      # (bin only — static libp2p, no bundled dylib).
       - name: Build + sign installer package (macOS)
         timeout-minutes: 5
         if: runner.os == 'macOS'
@@ -406,8 +400,8 @@ jobs:
       # image — signed with the Developer ID APPLICATION identity (no
       # Installer cert needed for dmg containers), notarized, then STAPLED:
       # the image carries its ticket, so Gatekeeper validates it offline.
-      # Contents keep the bin/ + lib/ layout so the @loader_path rpath
-      # resolves when run from the mounted image.
+      # Contents are bin/ only (static libp2p); the binary is
+      # self-contained when run from the mounted image.
       - name: Build + sign + notarize + staple .dmg (macOS)
         timeout-minutes: 20
         if: runner.os == 'macOS'
@@ -428,7 +422,7 @@ jobs:
           dmg="c-ipfs_${VERSION}_darwin_${arch}.dmg"
           rm -rf dist/dmg-root
           mkdir -p dist/dmg-root
-          cp -R stage/bin stage/lib dist/dmg-root/
+          cp -R stage/bin dist/dmg-root/
           cp LICENSE README.md dist/dmg-root/
           hdiutil create -volname "c-ipfs $VERSION" -srcfolder dist/dmg-root -ov -format UDZO "dist/$dmg"
           rm -rf dist/dmg-root
