@@ -13,6 +13,7 @@ BORINGSSL_LIB = ../boringssl/build-c-ipfs/libssl.a ../boringssl/build-c-ipfs/lib
 
 ifdef HAS_LSQUIC
 CFLAGS += -DHAS_LSQUIC -I../lsquic/include -I../boringssl/include
+TEST_SSL_LIBS = $(BORINGSSL_LIB) -lz
 LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz -lcurl -lz ../secp256k1/.libs/libsecp256k1.a
 ifeq ($(shell uname -s),Darwin)
 LFLAGS += -lc++
@@ -25,6 +26,7 @@ CFLAGS += -I/opt/homebrew/opt/openssl@3/include
 LFLAGS += -L/opt/homebrew/opt/openssl@3/lib
 endif
 LFLAGS += -lcurl -lz -lssl -lcrypto ../secp256k1/.libs/libsecp256k1.a
+TEST_SSL_LIBS = -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto
 endif
 DEPS = cmd/ipfs/test_init.h repo/test_repo_bootstrap_peers.h repo/test_repo_config.h repo/test_repo_identity.h cid/test_cid.h transport/test_transport.h
 OBJS = testit.o test_helper.o identify/test_identify_v2.o \
@@ -138,7 +140,7 @@ test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB)
 # signed kind-1 event generator (legacy event API) for the relay gate;
 # driven by test/scripts/test_nostr_relay.sh
 test_nostr_event_gen: nostr/test_nostr_event_gen.c
-	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o ../secp256k1/.libs/libsecp256k1.a -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -lpthread
+	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
 
 all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen test_nostr_stream_client
 
