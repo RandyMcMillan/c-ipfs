@@ -157,6 +157,8 @@ jobs:
           chmod +x test/scripts/test_kubo_dag.sh test/scripts/test_cid_parity.sh
           ./test/scripts/test_kubo_dag.sh ./main/ipfs "$KUBO_BIN"
           ./test/scripts/test_cid_parity.sh ./main/ipfs "$KUBO_BIN"
+          chmod +x test/scripts/test_dag_put_get.sh
+          ./test/scripts/test_dag_put_get.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_kubo_pubsub.sh
           ./test/scripts/test_kubo_pubsub.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_kubo_car.sh

@@ -68,6 +68,7 @@ int ipfs_ipld_dag_cbor_link_is_tag42(const uint8_t *bytes, size_t len);
 struct DagCborValue *dag_cbor_value_new_null(void);
 struct DagCborValue *dag_cbor_value_new_bool(int v);
 struct DagCborValue *dag_cbor_value_new_int(int64_t v);
+struct DagCborValue *dag_cbor_value_new_float(double v);
 struct DagCborValue *dag_cbor_value_new_string(const char *s);
 struct DagCborValue *dag_cbor_value_new_bytes(const uint8_t *data, size_t len);
 struct DagCborValue *dag_cbor_value_new_array(void);

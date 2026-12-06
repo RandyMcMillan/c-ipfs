@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 
 #include "ipfs/ipld/dag_cbor.h"
 
@@ -98,6 +99,13 @@ struct DagCborValue *dag_cbor_value_new_int(int64_t v) {
     memset(val, 0, sizeof(*val));
     val->type = DAG_CBOR_TYPE_INT;
     val->as.integer = v;
+    return val;
+}
+struct DagCborValue *dag_cbor_value_new_float(double v) {
+    struct DagCborValue *val = xmalloc(sizeof(*val));
+    memset(val, 0, sizeof(*val));
+    val->type = DAG_CBOR_TYPE_FLOAT;
+    val->as.floating = v;
     return val;
 }
 struct DagCborValue *dag_cbor_value_new_string(const char *s) {
@@ -255,6 +263,15 @@ static int encode_value(const struct DagCborValue *v, uint8_t **buf, size_t *len
                 uint64_t n = (uint64_t)(-(v->as.integer + 1));
                 return encode_uint_major(buf, len, cap, 1, n);
             }
+        case DAG_CBOR_TYPE_FLOAT: {
+            /* dag-cbor canonical: floats are always 64-bit (0xfb + IEEE754 BE) */
+            append_byte(buf, len, cap, 0xfb);
+            uint64_t bits;
+            memcpy(&bits, &v->as.floating, sizeof(bits));
+            for (int i = 7; i >= 0; i--)
+                append_byte(buf, len, cap, (uint8_t)(bits >> (i * 8)));
+            return 1;
+        }
         case DAG_CBOR_TYPE_STRING:
             encode_uint_major(buf, len, cap, 3, v->as.string.len);
             append(buf, len, cap, (const uint8_t*)v->as.string.data, v->as.string.len);
@@ -269,20 +286,42 @@ static int encode_value(const struct DagCborValue *v, uint8_t **buf, size_t *len
                 if (!encode_value(v->as.array.items[i], buf, len, cap)) return 0;
             }
             return 1;
-        case DAG_CBOR_TYPE_MAP:
-            encode_uint_major(buf, len, cap, 5, v->as.map.count);
-            for (size_t i = 0; i < v->as.map.count; i++) {
-                /* key as text string */
+        case DAG_CBOR_TYPE_MAP: {
+            /* dag-cbor canonical form (RFC 7049 §3.9): keys sorted by
+             * length first, then bytewise lexicographic — kubo
+             * (go-ipld-prime) emits this order, so CID parity requires it.
+             * Insertion order would fork the CID for unsorted input. */
+            size_t n = v->as.map.count;
+            size_t order[n > 0 ? n : 1];
+            for (size_t i = 0; i < n; i++) order[i] = i;
+            for (size_t i = 1; i < n; i++) {
+                size_t key = order[i];
+                size_t klen = strlen(v->as.map.keys[key]);
+                size_t j = i;
+                while (j > 0) {
+                    const char *prev = v->as.map.keys[order[j - 1]];
+                    size_t plen = strlen(prev);
+                    int cmp = (klen < plen) ? -1 : (klen > plen) ? 1
+                              : memcmp(v->as.map.keys[key], prev, klen);
+                    if (cmp >= 0) break;
+                    order[j] = order[j - 1];
+                    j--;
+                }
+                order[j] = key;
+            }
+            encode_uint_major(buf, len, cap, 5, n);
+            for (size_t i = 0; i < n; i++) {
+                size_t idx = order[i];
                 struct DagCborValue keyval;
                 memset(&keyval, 0, sizeof(keyval));
                 keyval.type = DAG_CBOR_TYPE_STRING;
-                keyval.as.string.data = strdup(v->as.map.keys[i]);
-                keyval.as.string.len = strlen(v->as.map.keys[i]);
-                if (!encode_value(&keyval, buf, len, cap)) { free(keyval.as.string.data); return 0; }
-                free(keyval.as.string.data);
-                if (!encode_value(v->as.map.values[i], buf, len, cap)) return 0;
+                keyval.as.string.data = v->as.map.keys[idx];
+                keyval.as.string.len = strlen(v->as.map.keys[idx]);
+                if (!encode_value(&keyval, buf, len, cap)) return 0;
+                if (!encode_value(v->as.map.values[idx], buf, len, cap)) return 0;
             }
             return 1;
+        }
         case DAG_CBOR_TYPE_LINK: {
             /* tag 42 */
             append_byte(buf, len, cap, 0xD8);
@@ -459,12 +498,37 @@ static int decode_value(const uint8_t *buf, size_t len, size_t *pos, struct DagC
         if (info == 21) { *out = dag_cbor_value_new_bool(1); return *out != NULL; }
         if (info == 22) { *out = dag_cbor_value_new_null(); return *out != NULL; } /* undefined -> null */
         if (info == 23) { *out = dag_cbor_value_new_null(); return *out != NULL; } /* null */
-        if (info == 25 || info == 26 || info == 27) {
-            /* half/single/double float - treat as int 0 for simplicity */
-            if (info == 25) *pos += 2;
-            else if (info == 26) *pos += 4;
-            else *pos += 8;
-            *out = dag_cbor_value_new_int(0);
+        if (info == 25) { /* half float -> double */
+            if (*pos + 2 > len) return 0;
+            uint16_t h = ((uint16_t)buf[*pos] << 8) | buf[*pos + 1];
+            *pos += 2;
+            int sign = (h >> 15) & 1;
+            int exp = (h >> 10) & 0x1F;
+            uint32_t mant = h & 0x3FF;
+            double d;
+            if (exp == 0) d = ldexp((double)mant, -24);
+            else if (exp == 31) d = mant ? (0.0 / 0.0) : (1.0 / 0.0);
+            else d = ldexp((double)(mant + 1024), exp - 25);
+            *out = dag_cbor_value_new_float(sign ? -d : d);
+            return *out != NULL;
+        }
+        if (info == 26) { /* single float -> double */
+            if (*pos + 4 > len) return 0;
+            uint32_t bits = ((uint32_t)buf[*pos] << 24) | ((uint32_t)buf[*pos+1] << 16) |
+                            ((uint32_t)buf[*pos+2] << 8) | buf[*pos+3];
+            *pos += 4;
+            float f;
+            memcpy(&f, &bits, sizeof(f));
+            *out = dag_cbor_value_new_float((double)f);
+            return *out != NULL;
+        }
+        if (info == 27) { /* double (the dag-cbor canonical float form) */
+            if (*pos + 8 > len) return 0;
+            uint64_t bits = 0;
+            for (int i = 0; i < 8; i++) bits = (bits << 8) | buf[(*pos)++];
+            double d;
+            memcpy(&d, &bits, sizeof(d));
+            *out = dag_cbor_value_new_float(d);
             return *out != NULL;
         }
         return 0;

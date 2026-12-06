@@ -41,7 +41,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  commit <dir>  Snapshot a folder as a dag-cbor commit on its IPNS head (-m msg)\n");
 	fprintf(out, "  log <dir|cid> Walk the commit history (oneline)\n");
 	fprintf(out, "  checkout <cid|/ipns/name> <dir>  Recreate a committed tree\n");
-	fprintf(out, "  dag           Import/export DAGs as CAR v1 files\n");
+	fprintf(out, "  dag           CAR import/export; dag put/get (dag-cbor, kubo-parity)\n");
 	fprintf(out, "  tui           Live node dashboard\n");
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
 	fprintf(out, "  id            Show IPFS node identity\n");
