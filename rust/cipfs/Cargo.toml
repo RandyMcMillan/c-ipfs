@@ -1,0 +1,10 @@
+[package]
+name = "cipfs"
+description = "Safe Rust API over libipfs.a — embed a c-ipfs node in-process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+cipfs-sys = { path = "../cipfs-sys" }

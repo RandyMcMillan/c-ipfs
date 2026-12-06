@@ -1,0 +1,12 @@
+[package]
+name = "cipfs-sys"
+description = "Raw FFI bindings to libipfs.a (the c-ipfs embed archive)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "ipfs"
+build = "build.rs"
+
+[lib]
+doctest = false

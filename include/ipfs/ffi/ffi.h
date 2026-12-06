@@ -130,7 +130,7 @@ int64_t ipfs_ffi_libp2p_host_connect(uint64_t handle, const char* addr);
  * from this header — declared now so consumers stop hand-rolling externs.
  * --------------------------------------------------------------------------- */
 
-/** Publish data on topic from the node. 1 on success, 0 with last_error. */
+/** Publish data on topic from the node. 0 on success, -1 with last_error. */
 int64_t ipfs_ffi_pubsub_publish(uint64_t handle, const char* topic, const uint8_t* data, size_t length);
 
 /** Subscribe the node to topic. Returns a subscription handle (0 = error). */
@@ -144,7 +144,7 @@ uint64_t ipfs_ffi_pubsub_subscribe(uint64_t handle, const char* topic);
 int64_t ipfs_ffi_pubsub_next(uint64_t sub_handle, int64_t timeout_ms,
                              uint8_t** out, size_t* out_len, char** from_out);
 
-/** Unsubscribe. Subsequent next() on the handle returns -1. 1 on success. */
+/** Unsubscribe. Subsequent next() on the handle returns -1. 0 on success, -1 on error. */
 int64_t ipfs_ffi_pubsub_unsubscribe(uint64_t sub_handle);
 
 /** JSON list of peer ids meshed on topic. Caller frees via free_string. */
