@@ -27,8 +27,8 @@
 #include "ipfs/cid/cid.h"
 #include "ipfs/namesys/publisher.h"
 #include "libp2p/utils/vector.h"
-#include "sha256.h"
-#include "hex.h"
+#include "ipfs/crypto/sha256.h"
+#include "ipfs/crypto/hex.h"
 
 #define SYNC_SCAN_MAX_FILES 100000
 

@@ -41,7 +41,7 @@ extern int repo_config_write_config_file(char* full_filename, struct RepoConfig*
 #include "libp2p/crypto/encoding/base64.h"
 #include "libp2p/utils/logger.h"
 #include "ipfs/nostr/event.h"
-#include "hex.h"
+#include "ipfs/crypto/hex.h"
 #include "ipfs/repo/fsrepo/jsmn.h"
 #include "libp2p/crypto/rsa.h"
 #include "libp2p/crypto/key.h"

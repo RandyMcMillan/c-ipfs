@@ -4,7 +4,7 @@
 #include <stdlib.h>
 
 #include "libp2p/crypto/sha256.h"
-#include "sha256.h" /* nostril */
+#include "ipfs/crypto/sha256.h" /* ex-nostril, now crypto/ */
 
 /* Cross-check the two SHA-256 implementations in the tree — c-libp2p's
  * (mbedtls-backed, used by CID/block hashing) and nostril's (used by the

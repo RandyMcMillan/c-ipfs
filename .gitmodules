@@ -37,3 +37,6 @@
 [submodule "thirdparty/tuibox"]
 	path = thirdparty/tuibox
 	url = https://github.com/RandyMcMillan/tuibox.git
+[submodule "secp256k1"]
+	path = secp256k1
+	url = https://github.com/bitcoin-core/secp256k1.git

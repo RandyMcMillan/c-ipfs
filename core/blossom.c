@@ -20,8 +20,8 @@
 #include "ipfs/importer/exporter.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
 #include "libp2p/crypto/encoding/base64.h"
-#include "sha256.h"
-#include "hex.h"
+#include "ipfs/crypto/sha256.h"
+#include "ipfs/crypto/hex.h"
 
 /* blobs up to one raw block go straight into the blockstore (their CIDv1 is
  * the digest itself); larger blobs go through the unixfs importer */

@@ -11,9 +11,9 @@
 #include "ipfs/nostr/kind.h"
 #include "ipfs/nostr/tag.h"
 
-#include "sha256.h"
-#include "hex.h"
-#include "random.h"
+#include "ipfs/crypto/sha256.h"
+#include "ipfs/crypto/hex.h"
+#include "ipfs/crypto/random.h"
 
 static int push_str(char **p, char *end, const char *s)
 {

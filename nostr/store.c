@@ -8,8 +8,8 @@
 #include "ipfs/repo/fsrepo/jsmn.h" /* vendored tokenizer (repo/fsrepo/jsmn.c) */
 #include "secp256k1.h"
 #include "secp256k1_schnorrsig.h"
-#include "sha256.h"
-#include "hex.h"
+#include "ipfs/crypto/sha256.h"
+#include "ipfs/crypto/hex.h"
 
 struct store_entry {
 	char id[65];

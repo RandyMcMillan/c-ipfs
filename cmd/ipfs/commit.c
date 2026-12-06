@@ -36,8 +36,8 @@
 #include "ipfs/nostr/event.h"
 #include "ipfs/pin/pin.h"
 #include "ipfs/nostr/event.h"
-#include "sha256.h"
-#include "hex.h"
+#include "ipfs/crypto/sha256.h"
+#include "ipfs/crypto/hex.h"
 
 #define COMMIT_CODEC 0x71 /* dag-cbor */
 

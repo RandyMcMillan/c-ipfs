@@ -1,6 +1,6 @@
 CC = gcc
 IPFS_VERSION := $(shell cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
-CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../nostril -I../nostril/deps/secp256k1/include -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
+CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
 LWS_LIB = ../libwebsockets/build-c-ipfs/lib/libwebsockets.a
 LFLAGS = -L../c-libp2p -L../c-libp2p/c-multihash -L../c-libp2p/c-multiaddr -lp2p -lm -lmultihash -lmultiaddr -lpthread -lresolv $(LWS_LIB)
 ifeq ($(shell uname -s),Darwin)
@@ -15,7 +15,7 @@ BORINGSSL_LIB = ../boringssl/build-c-ipfs/libssl.a ../boringssl/build-c-ipfs/lib
 
 ifdef HAS_LSQUIC
 CFLAGS += -DHAS_LSQUIC -I../lsquic/include -I../boringssl/include
-LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz -lcurl -lz ../nostril/libsecp256k1.a
+LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz -lcurl -lz ../secp256k1/.libs/libsecp256k1.a
 ifeq ($(shell uname -s),Darwin)
 LFLAGS += -lc++
 else
@@ -26,7 +26,7 @@ ifeq ($(shell uname -s),Darwin)
 CFLAGS += -I/opt/homebrew/opt/openssl/include
 LFLAGS += -L/opt/homebrew/opt/openssl/lib
 endif
-LFLAGS += -lcurl -lz -lssl -lcrypto ../nostril/libsecp256k1.a
+LFLAGS += -lcurl -lz -lssl -lcrypto ../secp256k1/.libs/libsecp256k1.a
 endif
 DEPS = cmd/ipfs/test_init.h repo/test_repo_bootstrap_peers.h repo/test_repo_config.h repo/test_repo_identity.h cid/test_cid.h transport/test_transport.h
 OBJS = testit.o test_helper.o identify/test_identify_v2.o \
@@ -81,7 +81,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../bitcoin/btc_cadence.o ../bitcoin/btc_relay.o \
 	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o \
 	../rbsr/rbsr.o \
-	../nostril/sha256.o \
+	../crypto/sha256.o \
 	../c-libp2p/c-protobuf/protobuf.o ../c-libp2p/c-protobuf/varint.o
 
 V2_OBJS = ../c-libp2p/v2/src/conn/noise.o ../c-libp2p/v2/src/conn/noise_callbacks.o ../c-libp2p/v2/src/conn/multistream.o ../c-libp2p/v2/src/conn/yamux.o ../c-libp2p/v2/src/conn/connection.o ../c-libp2p/v2/src/crypto/verify.o ../c-libp2p/v2/src/net/tcp_dial.o ../c-libp2p/v2/src/net/ws_dial.o ../c-libp2p/v2/src/net/ws_listen.o ../c-libp2p/v2/src/identify/identify_v2.o ../c-libp2p/v2/src/identify/identify_v2_ipfs.o ../c-libp2p/v2/src/peer/peerstore.o ../c-libp2p/v2/src/swarm/swarm.o ../c-libp2p/v2/src/net/multiaddr.o ../c-libp2p/v2/src/net/mdns.o ../c-libp2p/v2/src/utils/logger.o
@@ -93,7 +93,7 @@ endif
 identify/test_identify_v2.o: identify/test_identify_v2.c
 	$(CC) -c -o $@ $< $(CFLAGS_V2)
 
-CFLAGS_V2 = -O0 -I../c-libp2p/v2/include -I../c-libp2p/include -I../include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../nostril -I../nostril/deps/secp256k1/include -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99
+CFLAGS_V2 = -O0 -I../c-libp2p/v2/include -I../c-libp2p/include -I../include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99
 
 $(V2_OBJS):
 	$(MAKE) -C ../c-libp2p/v2
@@ -130,17 +130,17 @@ test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LI
 NOSTR_LIB = ../c-libnostr/build/libnostr.a
 
 test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB)
-	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../nostril/deps/secp256k1/.libs -lsecp256k1 -lpthread
+	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
 
 # NIP-01 sign/verify probe for the JS (nostr-tools) interop round-trip;
 # driven by test/scripts/test_nostr_interop.sh
 test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB)
-	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../nostril/deps/secp256k1/.libs -lsecp256k1 -lpthread
+	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
 
 # signed kind-1 event generator (legacy event API) for the relay gate;
 # driven by test/scripts/test_nostr_relay.sh
 test_nostr_event_gen: nostr/test_nostr_event_gen.c
-	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../nostril/sha256.o ../nostril/libsecp256k1.a -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -lpthread
+	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../secp256k1/.libs/libsecp256k1.a -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -lpthread
 
 all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen test_nostr_stream_client
 
@@ -149,7 +149,7 @@ OPENSSL_LDFLAGS =
 ifeq ($(shell uname -s),Darwin)
 OPENSSL_LDFLAGS += -L/opt/homebrew/opt/openssl/lib
 endif
-SECP256K1_LDFLAGS = -L../nostril/deps/secp256k1/.libs -lsecp256k1
+SECP256K1_LDFLAGS = -L../secp256k1/.libs -lsecp256k1
 
 test_secp256k1_cross_openssl: crypto/test_secp256k1_cross.c
 	$(CC) -o $@ $< $(CFLAGS) $(OPENSSL_LDFLAGS) -lssl -lcrypto $(SECP256K1_LDFLAGS) -lpthread

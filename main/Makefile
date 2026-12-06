@@ -1,11 +1,11 @@
 CC = gcc
 IPFS_VERSION := $(shell cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
-CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../nostril -I../nostril/deps/secp256k1/include -I../thirdparty/tuibox -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
+CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../thirdparty/tuibox -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
 LWS_LIB = ../libwebsockets/build-c-ipfs/lib/libwebsockets.a
 LFLAGS = -L../c-libp2p -L../c-libp2p/c-multihash -L../c-libp2p/c-multiaddr -lp2p -lm -lmultihash -lmultiaddr -lpthread -lresolv $(LWS_LIB)
-SECP256K1_AR = ../nostril/libsecp256k1.a
+SECP256K1_AR = ../secp256k1/.libs/libsecp256k1.a
 $(SECP256K1_AR):
-	$(MAKE) -C ../nostril libsecp256k1.a
+	$(MAKE) -C .. secp256k1
 
 # c-libnostr (hybrid Nostr protocol support)
 NOSTR_LIB = ../c-libnostr/build/libnostr.a
@@ -84,7 +84,7 @@ OBJS = main.o \
 	../bitcoin/btc_cadence.o ../bitcoin/btc_relay.o \
 	../nostr/event.o ../nostr/tag.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o \
 	../rbsr/rbsr.o \
-	../nostril/sha256.o
+	../crypto/sha256.o
 
 V2_OBJS = ../c-libp2p/v2/src/conn/noise.o ../c-libp2p/v2/src/conn/noise_callbacks.o ../c-libp2p/v2/src/conn/multistream.o ../c-libp2p/v2/src/conn/yamux.o ../c-libp2p/v2/src/conn/connection.o ../c-libp2p/v2/src/crypto/verify.o ../c-libp2p/v2/src/net/tcp_dial.o ../c-libp2p/v2/src/net/ws_dial.o ../c-libp2p/v2/src/net/ws_listen.o ../c-libp2p/v2/src/identify/identify_v2.o ../c-libp2p/v2/src/identify/identify_v2_ipfs.o ../c-libp2p/v2/src/peer/peerstore.o ../c-libp2p/v2/src/swarm/swarm.o ../c-libp2p/v2/src/net/multiaddr.o ../c-libp2p/v2/src/net/mdns.o ../c-libp2p/v2/src/utils/logger.o
 ifdef HAS_LSQUIC

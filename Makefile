@@ -7,7 +7,7 @@ export DEBUG
 MODULES := blocks car cid cmd commands core crypto exchange importer ipld journal merkledag multibase pin pubsub repo flatfs datastore thirdparty unixfs routing dnslink namesys path util rbsr nostr bitcoin main transport ffi
 
 # External submodules
-SUBMODULES := c-libp2p lmdb nostril libwebsockets boringssl lsquic c-libnostr
+SUBMODULES := c-libp2p lmdb secp256k1 nostril libwebsockets boringssl lsquic c-libnostr
 
 # Utility scripts
 SCRIPTS := scripts
@@ -122,13 +122,12 @@ LIBIPFS_OBJS = ffi/*.o blocks/*.o car/*.o cid/*.o cmd/*.o \
 	c-libp2p/c-protobuf/protobuf.o c-libp2p/c-protobuf/varint.o \
 	c-libp2p/v2/src/conn/*.o c-libp2p/v2/src/crypto/*.o c-libp2p/v2/src/net/*.o \
 	c-libp2p/v2/src/identify/*.o c-libp2p/v2/src/peer/*.o c-libp2p/v2/src/swarm/*.o \
-	c-libp2p/v2/src/utils/*.o \
-	nostril/sha256.o
+	c-libp2p/v2/src/utils/*.o
 LIBIPFS_ARS = c-libp2p/libp2p.a c-libp2p/c-multihash/libmultihash.a \
 	c-libp2p/c-multiaddr/libmultiaddr.a \
 	libwebsockets/build-c-ipfs/lib/libwebsockets.a \
 	c-libnostr/build/libnostr.a lmdb/libraries/liblmdb/liblmdb.a \
-	nostril/libsecp256k1.a
+	secp256k1/.libs/libsecp256k1.a
 
 # HAS_LSQUIC builds compile tls.c/noise.c against vendored BoringSSL and
 # quic_dial.c against lsquic, whose symbols (CBB_*, EVP_AEAD_*, lsquic_*)
@@ -174,6 +173,33 @@ c-libp2p: libwebsockets
 lmdb:
 	cd lmdb/libraries/liblmdb && $(MAKE) all XCFLAGS="-fno-unwind-tables"
 
+# Root secp256k1 (bitcoin-core, pinned in .gitmodules): THE secp256k1 for
+# c-ipfs code (nostr/, crypto/, FFI, main). nostril/deps/secp256k1 stays as
+# the fork's own nested dep so the differential CLI keeps building
+# standalone; c-ipfs library code no longer includes anything from nostril/.
+secp256k1:
+	@if [ ! -f secp256k1/config.log ]; then \
+		cd secp256k1 && \
+		(if [ ! -x ./configure ]; then ./autogen.sh; fi) && \
+		CFLAGS="-std=c99 -O2" ./configure --disable-shared --disable-tests --disable-benchmark --disable-examples --enable-module-ecdh --enable-module-schnorrsig --enable-module-extrakeys; \
+	fi
+	@# Same stale-configure-cache guard as the nostril target (act containers).
+	@# uname says arm64 where config triplets say aarch64 — normalize or the
+	@# guard eats a perfectly good fresh configure (bitten on the first run).
+	@if [ -f secp256k1/config.log ]; then \
+		host_triplet=$$(grep "^host='" secp256k1/config.log | head -1 | sed "s/host='//;s/'$$//"); \
+		current_arch=$$(uname -m); \
+		[ "$$current_arch" = "arm64" ] && current_arch=aarch64; \
+		current_os=$$(uname -s | tr '[:upper:]' '[:lower:]'); \
+		if ! echo "$$host_triplet" | grep -q "$$current_arch" 2>/dev/null || \
+		   ! echo "$$host_triplet" | grep -q "$$current_os" 2>/dev/null; then \
+			echo "  CLEAN stale secp256k1 configure cache ($$host_triplet != $$current_arch-$$current_os)"; \
+			rm -rf secp256k1/config.log secp256k1/config.status secp256k1/Makefile secp256k1/src/*.lo secp256k1/src/.libs; \
+		fi; \
+	fi
+	@# -j1: secp256k1's libtool build races under inherited -j (see nostril note).
+	cd secp256k1 && $(MAKE) -j1
+
 nostril:
 	@# Ensure secp256k1 submodule exists (it may have been deleted by a prior clean)
 	@if [ ! -d nostril/deps/secp256k1 ]; then \
@@ -192,6 +218,7 @@ nostril:
 	@if [ -f nostril/deps/secp256k1/config.log ]; then \
 		host_triplet=$$(grep "^host='" nostril/deps/secp256k1/config.log | head -1 | sed "s/host='//;s/'$$//"); \
 		current_arch=$$(uname -m); \
+		[ "$$current_arch" = "arm64" ] && current_arch=aarch64; \
 		current_os=$$(uname -s | tr '[:upper:]' '[:lower:]'); \
 		if ! echo "$$host_triplet" | grep -q "$$current_arch" 2>/dev/null || \
 		   ! echo "$$host_triplet" | grep -q "$$current_os" 2>/dev/null; then \
@@ -236,11 +263,11 @@ lsquic: boringssl
 		cmake --build lsquic/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
 
-c-libnostr:
+c-libnostr: secp256k1
 	@if [ ! -f c-libnostr/build/libnostr.a ]; then \
 		cmake -B c-libnostr/build -S c-libnostr -DCMAKE_BUILD_TYPE=Release \
-			-DSECP256K1_LIB_DIR=$(PWD)/nostril/deps/secp256k1/.libs \
-			-DSECP256K1_INCLUDE_DIRS=$(PWD)/nostril/deps/secp256k1/include \
+			-DSECP256K1_LIB_DIR=$(PWD)/secp256k1/.libs \
+			-DSECP256K1_INCLUDE_DIRS=$(PWD)/secp256k1/include \
 			-DSECP256K1_FOUND=TRUE \
 			-DNOSTR_FEATURE_RELAY=OFF -DBUILD_SHARED_LIBS=OFF \
 			&& cmake --build c-libnostr/build --target nostr_static -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \

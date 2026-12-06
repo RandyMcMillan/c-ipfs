@@ -16,8 +16,8 @@
 #include "ipfs/nostr/pip.h"
 #include "ipfs/nostr/nostr_client.h"
 #include "ipfs/rbsr.h"
-#include "hex.h"
-#include "sha256.h"
+#include "ipfs/crypto/hex.h"
+#include "ipfs/crypto/sha256.h"
 
 /* c-libp2p v2 logger: this module's -I order resolves
  * libp2p/utils/logger.h to the LEGACY stack's header, so declare the one
