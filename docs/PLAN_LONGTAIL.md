@@ -271,3 +271,23 @@ this).
 killer codec-kit demo — browser-side repo.car inspection). Phases B/C
 stay behind the native long tail unless a browser-node requirement
 lands sooner.
+
+---
+
+## 8. `ipfs config` verb (kubo parity) — planned 2026-12-06
+
+Kubo's `ipfs config <dotted.key> [value]` / `--json` / `--exists` over the
+raw repo config JSON. Discovered missing when test setup had to edit
+config files by hand (no CLI path to set Addresses.API/Swarm for an
+isolated test daemon).
+
+Design: operate on the raw config JSON file (NOT the typed RepoConfig
+struct — kubo semantics are arbitrary dotted paths incl. keys our struct
+doesn't model). Requires a small JSON DOM: vendor cJSON (single-file
+MIT) into thirdparty/ rather than hand-rolling a parser that can corrupt
+user configs. Verbs: get (strings unquoted; `--json` for raw),
+set (string by default, `--json` parses the value), `--exists`.
+Daemon behavior unchanged (config read at start; kubo same). Gate:
+round-trip set/get on a scratch IPFS_PATH incl. nested
+(`Addresses.API`), array index (`Bootstrap.0`), `--json` object set,
+and a corrupted-file refusal. Estimate: half a session once cJSON is in.
