@@ -27,6 +27,18 @@ const char* ipfs_ffi_version(void);
 
 int64_t ipfs_ffi_init_repo(const char* repo_path);
 
+/** kubo's networked-init name; ours always initializes swarm-ready. */
+int64_t ipfs_ffi_init_repo_networked(const char* repo_path);
+
+/**
+ * init_repo, then apply embedder config overrides from config_json.
+ * Honors Addresses.API, Addresses.Swarm (strings) and Bootstrap (array of
+ * multiaddr strings); Identity is never overwritten. (Kubo's FFI also
+ * gates pubsub on Pubsub.Enabled in this JSON; ours does not — the key is
+ * harmless to include for kubo compatibility.) 0 on success, -1 with
+ * ipfs_ffi_last_error(). */
+int64_t ipfs_ffi_init_repo_with_config(const char* repo_path, const char* config_json);
+
 /* ---------------------------------------------------------------------------
  * Node lifecycle
  * --------------------------------------------------------------------------- */
