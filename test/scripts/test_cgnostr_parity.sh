@@ -22,6 +22,8 @@ bad()  { echo "FAIL: $1"; FAILURES=$((FAILURES+1)); }
 [ -x "$CG" ] || { echo "error: $CG not built (make -C cmd/c-gnostr)"; exit 1; }
 UPSTREAM="$(bash "${SCRIPT_DIR}/nostril_upstream.sh")"
 NAK="${NAK:-$(command -v nak || true)}"
+WORK_GW="$(mktemp -d)"
+trap 'rm -rf "$WORK_GW"' EXIT
 
 jid() { python3 -c "import json,sys; print(json.load(sys.stdin)['$2'])" <<<"$1"; }
 
@@ -79,6 +81,33 @@ PY
     && ok "nip04 cross-decrypt (nak)" || bad "nip04 cross-decrypt"
 else
   echo "skip: nak not found — dm decrypt leg skipped"
+fi
+
+# 7. giftwrap: NIP-59 layered cross-decrypt parity — nak peels BOTH
+# implementations to identical plaintext layers (ciphertexts differ:
+# random nip44 nonces + ephemeral keys).
+if [ -n "$NAK" ]; then
+  PUB2=$("$NAK" key public "$SEC2" </dev/null)
+  PUB1=$("$NAK" key public "$SEC1" </dev/null)
+  W="$WORK_GW"; mkdir -p "$W"
+  "$CG" --sec "$SEC1" --giftwrap-to "$PUB2" --kind 1 --content "gift parity" --created-at 1700000009 2>/dev/null > "$W/ours.json"
+  "$UPSTREAM" --sec "$SEC1" --giftwrap-to "$PUB2" --kind 1 --content "gift parity" --created-at 1700000009 2>/dev/null > "$W/upstream.json"
+  peel() {
+    python3 - "$1" "$NAK" "$SEC2" "$PUB1" <<'PY'
+import json,subprocess,sys
+gw=json.load(open(sys.argv[1])); nak,sec2,pub1=sys.argv[2],sys.argv[3],sys.argv[4]
+d=lambda s,p: subprocess.run([nak,"decrypt","--sec",sec2,"--sender-pubkey",p,s],capture_output=True,text=True).stdout.strip()
+seal=json.loads(d(gw["content"],gw["pubkey"]))
+rumor=json.loads(d(seal["content"],seal["pubkey"]))
+assert gw["kind"]==1059
+print(seal["kind"], seal["pubkey"]==pub1, rumor["kind"], repr(rumor["content"]), "sig" in rumor, rumor["created_at"], rumor["pubkey"][:8], sorted(t[0] for t in rumor.get("tags",[])))
+PY
+  }
+  O=$(peel "$W/ours.json" 2>/dev/null); B=$(peel "$W/upstream.json" 2>/dev/null)
+  [ -n "$O" ] && [ "$O" = "$B" ] && ok "giftwrap layered cross-decrypt parity" || bad "giftwrap layers: ours=[$O] upstream=[$B]"
+  rm -rf "$W"
+else
+  echo "skip: nak not found — giftwrap leg skipped"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

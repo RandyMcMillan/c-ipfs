@@ -1,16 +1,27 @@
 CC = gcc
 IPFS_VERSION := $(shell cat ../../VERSION 2>/dev/null || echo 0.0.0-dev)
 CFLAGS = -O0 -I../../include -I../../secp256k1/include -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -g3 -Wall -std=gnu99 -MMD -MP
+# flavor-correct TLS libs: chacha20.o carries BoringSSL refs in HAS_LSQUIC
+# builds (the fourth single-flavor-blindness catch of the day).
+ifdef HAS_LSQUIC
+SSL_LIBS = ../../boringssl/build-c-ipfs/libssl.a ../../boringssl/build-c-ipfs/libcrypto.a -lz
+ifeq ($(shell uname -s),Darwin)
+SSL_LIBS += -lc++
+else
+SSL_LIBS += -lstdc++
+endif
+else
 ifeq ($(shell uname -s),Darwin)
 SSL_CFLAGS = -I/opt/homebrew/opt/openssl@3/include
 SSL_LIBS = -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto
 else
 SSL_LIBS = -lssl -lcrypto
 endif
+endif
 
 OBJS = c-gnostr.o ../../nostr/event.o ../../nostr/tag.o ../../nostr/kind.o \
-	../../nostr/nip04.o \
-	../../crypto/sha256.o ../../crypto/aes.o ../../crypto/base64.o
+	../../nostr/nip04.o ../../nostr/giftwrap.o ../../nostr/nip44.o \
+	../../crypto/sha256.o ../../crypto/aes.o ../../crypto/base64.o ../../crypto/hkdf_sha256.o ../../crypto/hmac_sha256.o ../../crypto/chacha20.o
 
 all: c-gnostr
 

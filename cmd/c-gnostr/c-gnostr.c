@@ -20,6 +20,7 @@
 
 #include "ipfs/nostr/event.h"
 #include "ipfs/nostr/kind.h"
+#include "ipfs/nostr/giftwrap.h"
 #include "ipfs/nostr/nip04.h"
 #include "ipfs/crypto/hex.h"
 #include "ipfs/crypto/random.h"
@@ -191,7 +192,7 @@ int main(int argc, char **argv)
 		.giftwrap_pubkey = NULL, .created_at = -1, .kind = -1,
 		.envelope = 0, .difficulty = -1, .mine_pubkey = 0,
 	};
-	struct NostrTags user_tags;
+	static struct NostrTags user_tags; /* ~2MB — keep off the stack */
 	ipfs_nostr_tags_init(&user_tags);
 	int have_tags = 0;
 
@@ -269,11 +270,6 @@ int main(int argc, char **argv)
 		}
 	}
 	(void)have_tags;
-
-	if (a.giftwrap_pubkey) {
-		fprintf(stderr, "error: --giftwrap-to is PLAN_CGNOSTR phase 2b (not yet implemented)\n");
-		return 1;
-	}
 
 	void *ctx = ipfs_nostr_context_new();
 	if (!ctx) {
@@ -361,7 +357,38 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	struct NostrEvent ev;
+	if (a.giftwrap_pubkey) {
+		unsigned char to[32];
+		if (!hex32(a.giftwrap_pubkey, to)) {
+			fprintf(stderr, "error: --giftwrap-to expects a 64-hex pubkey\n");
+			return 1;
+		}
+		static struct NostrEvent rumor;
+		ipfs_nostr_event_init(&rumor);
+		rumor.kind = kind;
+		rumor.created_at = (uint64_t)(a.created_at >= 0 ? a.created_at
+							      : (long long)time(NULL));
+		ipfs_nostr_event_set_content(&rumor, content ? content : "");
+		memcpy(&rumor.tags, &user_tags, sizeof(user_tags));
+		char wrap_json[65536];
+		unsigned char wrap_sec[32];
+		if (!ipfs_nostr_giftwrap(ctx, &key, to, &rumor,
+					 wrap_json, sizeof(wrap_json), wrap_sec)) {
+			fprintf(stderr, "error: giftwrap failed\n");
+			return 1;
+		}
+		char wrap_sech[65];
+		to_hex(wrap_sec, 32, wrap_sech);
+		fprintf(stderr, "giftwrap_sec %s\n", wrap_sech);
+		if (a.envelope) {
+			printf("[\"EVENT\",%s]\n", wrap_json);
+		} else {
+			printf("%s\n", wrap_json);
+		}
+		return 0;
+	}
+
+	static struct NostrEvent ev;
 	if (!build_and_sign(ctx, &key, &a, &user_tags, kind, content, &ev)) {
 		fprintf(stderr, "error: event build/sign failed\n");
 		return 1;

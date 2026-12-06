@@ -158,7 +158,8 @@ int ipfs_nostr_event_sign(void *ctx, struct NostrKey *key, struct NostrEvent *ev
     return secp256k1_schnorrsig_sign32((secp256k1_context*)ctx, ev->sig, ev->id, &pair, aux);
 }
 
-int ipfs_nostr_event_to_json(struct NostrEvent *ev, char *buf, size_t buflen)
+static int event_to_json_impl(struct NostrEvent *ev, char *buf, size_t buflen,
+                              int include_sig)
 {
     char *p = buf;
     char *end = buf + buflen;
@@ -174,11 +175,25 @@ int ipfs_nostr_event_to_json(struct NostrEvent *ev, char *buf, size_t buflen)
     p += strlen(p);
     if (!push_str(&p, end, ",\"content\":")) return 0;
     if (!push_json_str(&p, end, ev->content)) return 0;
-    if (!push_str(&p, end, ",\"sig\":\"")) return 0;
-    if (!push_hex(&p, end, ev->sig, 64)) return 0;
-    if (!push_str(&p, end, "\"}")) return 0;
+    if (include_sig) {
+        if (!push_str(&p, end, ",\"sig\":\"")) return 0;
+        if (!push_hex(&p, end, ev->sig, 64)) return 0;
+        if (!push_str(&p, end, "\"")) return 0;
+    }
+    if (!push_str(&p, end, "}")) return 0;
     *p = '\0';
     return 1;
+}
+
+int ipfs_nostr_event_to_json(struct NostrEvent *ev, char *buf, size_t buflen)
+{
+    return event_to_json_impl(ev, buf, buflen, 1);
+}
+
+/* NIP-59 rumor layer: serialized with id but WITHOUT the sig field. */
+int ipfs_nostr_event_to_json_nosig(struct NostrEvent *ev, char *buf, size_t buflen)
+{
+    return event_to_json_impl(ev, buf, buflen, 0);
 }
 
 int ipfs_nostr_event_to_envelope_json(struct NostrEvent *ev, char *buf, size_t buflen)

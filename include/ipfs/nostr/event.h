@@ -50,6 +50,8 @@ int ipfs_nostr_event_verify(void *ctx, struct NostrEvent *ev);
 
 /* Serialization */
 int ipfs_nostr_event_to_json(struct NostrEvent *ev, char *buf, size_t buflen);
+/* NIP-59 rumor serialization: id present, sig field omitted. */
+int ipfs_nostr_event_to_json_nosig(struct NostrEvent *ev, char *buf, size_t buflen);
 int ipfs_nostr_event_to_envelope_json(struct NostrEvent *ev, char *buf, size_t buflen);
 
 /* Pretty printing */
