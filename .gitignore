@@ -119,3 +119,4 @@ test/test_nostr_stream_client.dSYM/
 
 libipfs.a
 cmd/c-gnostr/c-gnostr
+.build-flavor

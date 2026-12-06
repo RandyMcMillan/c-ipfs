@@ -28,8 +28,14 @@ all: c-gnostr
 c-gnostr: $(OBJS)
 	$(CC) -o $@ $(OBJS) ../../secp256k1/.libs/libsecp256k1.a $(SSL_LIBS) -lpthread
 
-%.o: %.c
+c-gnostr.o: c-gnostr.c
 	$(CC) -c -o $@ $< $(CFLAGS) $(SSL_CFLAGS)
+
+# cross-dir objects belong to their own modules — delegate so they build
+# with the module's flavor-correct flags (a bare pattern rule here built
+# crypto/chacha20.o with no ssl includes after a flavor-switch clean).
+../../crypto/%.o ../../nostr/%.o:
+	$(MAKE) -C $(dir $@) $(notdir $@)
 
 clean:
 	rm -f c-gnostr c-gnostr.o

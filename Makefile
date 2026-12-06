@@ -34,6 +34,27 @@ prepare:
 # ---------------------------------------------------------------------------
 # Top-level aggregates
 # ---------------------------------------------------------------------------
+BUILD_FLAVOR := $(if $(filter true,$(HAS_LSQUIC)),lsquic,openssl)
+FLAVOR_STAMP := .build-flavor
+
+# Runs before everything (prepare depends on it): if the requested flavor
+# differs from the stamp, delete flavor-dependent objects so they rebuild.
+# The cmake submodules are handled separately (lws has its own cache guard;
+# boringssl/lsquic/secp256k1/lmdb are flavor-independent).
+flavor-check:
+	@prev=$$(cat $(FLAVOR_STAMP) 2>/dev/null || echo none); \
+	if [ "$$prev" != "$(BUILD_FLAVOR)" ] && \
+	   find c-libp2p/v2/src -name '*.o' 2>/dev/null | grep -q .; then \
+		echo "  FLAVOR SWITCH $$prev -> $(BUILD_FLAVOR): cleaning flavor-dependent objects"; \
+		find $(MODULES) main test c-libp2p/v2/src -name '*.o' -delete 2>/dev/null; \
+		rm -f main/ipfs test/test_ipfs test/test_c_libnostr_standalone \
+			test/test_nostr_interop_probe test/test_nostr_event_gen \
+			test/test_nostr_stream_client cmd/c-gnostr/c-gnostr; \
+	fi
+	@echo "$(BUILD_FLAVOR)" > $(FLAVOR_STAMP)
+
+prepare: flavor-check
+
 all: prepare $(SUBMODULES) $(MODULES) $(SCRIPTS) build-test-module
 
 # -j ordering: modules link against submodule artifacts (libp2p, secp256k1,
