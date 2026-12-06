@@ -978,10 +978,48 @@ struct autorelay_arg {
     char *relays; /* owned copy of the IPFS_RELAY_STATIC value (may be NULL) */
 };
 
+/* ---- client circuit-addr registry (#13) ----------------------------------
+ * After a successful RESERVE the node is dialable at
+ * <relay-multiaddr>/p2p-circuit — Identify must advertise it or peers never
+ * learn the relayed path (go-libp2p autorelay advertises the same form).
+ * Built from the DIALED relay multiaddr (a known-good string) rather than
+ * the reservation's addr list (binary multiaddrs on the wire — decoding
+ * them buys nothing here). */
+#define RELAY_CIRCUIT_MAX 8
+static char g_circuit_addrs[RELAY_CIRCUIT_MAX][512];
+static int g_circuit_count = 0;
+static pthread_mutex_t g_circuit_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void ipfs_relay_client_note_circuit_addr(const char *relay_multiaddr) {
+    char addr[512];
+    int n = snprintf(addr, sizeof(addr), "%s/p2p-circuit", relay_multiaddr);
+    if (n <= 0 || n >= (int)sizeof(addr))
+        return;
+    pthread_mutex_lock(&g_circuit_lock);
+    int found = 0;
+    for (int i = 0; i < g_circuit_count; i++)
+        if (strcmp(g_circuit_addrs[i], addr) == 0) { found = 1; break; }
+    if (!found && g_circuit_count < RELAY_CIRCUIT_MAX)
+        snprintf(g_circuit_addrs[g_circuit_count++], 512, "%s", addr);
+    pthread_mutex_unlock(&g_circuit_lock);
+}
+
+/* Copy the active circuit addrs into out (each >=512 bytes); returns count. */
+int ipfs_relay_client_circuit_addrs(char out[][512], int max) {
+    int n = 0;
+    pthread_mutex_lock(&g_circuit_lock);
+    for (int i = 0; i < g_circuit_count && n < max; i++) {
+        snprintf(out[n], 512, "%s", g_circuit_addrs[i]);
+        n++;
+    }
+    pthread_mutex_unlock(&g_circuit_lock);
+    return n;
+}
+
 /* Reserve on one relay with a few retries (the first reserve can race the fresh
  * session's Identify exchange on the relay's single-threaded accept loop; the
- * dial is cached so retries are cheap). */
-static void ipfs_relay_autorelay_reserve_one(struct IpfsNode *node, const char *relay) {
+ * dial is cached so retries are cheap). Returns 1 on success. */
+static int ipfs_relay_autorelay_reserve_one(struct IpfsNode *node, const char *relay) {
     int ok = 0;
     for (int attempt = 0; attempt < 6 && !ok; attempt++) {
         if (attempt > 0)
@@ -989,9 +1027,32 @@ static void ipfs_relay_autorelay_reserve_one(struct IpfsNode *node, const char *
         libp2p_v2_logger_info("relay", "autorelay: reserving on %s (attempt %d)\n", relay, attempt + 1);
         ok = ipfs_relay_client_reserve(node, relay);
     }
-    if (!ok)
+    if (ok)
+        ipfs_relay_client_note_circuit_addr(relay);
+    else
         libp2p_v2_logger_error("relay", "autorelay: reservation on %s failed after retries\n", relay);
+    return ok;
 }
+
+/* kubo's relay v2 reservation TTL is 120s; refresh at ~2/3 of that.
+ * IPFS_AUTORELAY_REFRESH_SECS / IPFS_AUTORELAY_TICK_SECS override (gates). */
+#define AUTORELAY_REFRESH_AFTER_SECONDS 90
+#define AUTORELAY_TICK_SECONDS 30
+
+static int autorelay_env_secs(const char *name, int fallback) {
+    const char *v = getenv(name);
+    if (v != NULL && v[0] != '\0') {
+        int n = atoi(v);
+        if (n > 0)
+            return n;
+    }
+    return fallback;
+}
+
+struct autorelay_relay {
+    char *addr;      /* owned */
+    time_t last_ok;  /* 0 = never reserved */
+};
 
 static void *ipfs_relay_autorelay_thread(void *arg) {
     struct autorelay_arg *a = (struct autorelay_arg *)arg;
@@ -1000,25 +1061,62 @@ static void *ipfs_relay_autorelay_thread(void *arg) {
     /* Give the swarm listener a moment to come up before dialing out. */
     sleep(2);
 
-    /* 1. Swarm.RelayClient.StaticRelays from config. */
+    /* Collect the relay list: Swarm.RelayClient.StaticRelays config + the
+     * IPFS_RELAY_STATIC env var (comma/space separated). */
+    struct autorelay_relay relays[RELAY_CIRCUIT_MAX];
+    int nrelays = 0;
     if (a->node->repo && a->node->repo->config) {
         for (struct Libp2pLinkedList *cur = a->node->repo->config->relay_static_relays;
-             cur != NULL; cur = cur->next) {
-            if (cur->item != NULL)
-                ipfs_relay_autorelay_reserve_one(a->node, (const char *)cur->item);
+             cur != NULL && nrelays < RELAY_CIRCUIT_MAX; cur = cur->next) {
+            if (cur->item != NULL) {
+                relays[nrelays].addr = strdup((const char *)cur->item);
+                relays[nrelays].last_ok = 0;
+                nrelays++;
+            }
         }
     }
-
-    /* 2. IPFS_RELAY_STATIC env var (comma/space separated). */
     if (a->relays != NULL) {
         char *save = NULL;
-        for (char *tok = strtok_r(a->relays, ", \t\n", &save); tok != NULL;
-             tok = strtok_r(NULL, ", \t\n", &save))
-            ipfs_relay_autorelay_reserve_one(a->node, tok);
+        for (char *tok = strtok_r(a->relays, ", \t\n", &save);
+             tok != NULL && nrelays < RELAY_CIRCUIT_MAX;
+             tok = strtok_r(NULL, ", \t\n", &save)) {
+            relays[nrelays].addr = strdup(tok);
+            relays[nrelays].last_ok = 0;
+            nrelays++;
+        }
     }
-
+    struct IpfsNode *node = a->node;
     free(a->relays);
     free(a);
+    if (nrelays == 0)
+        return NULL;
+
+    /* Initial reserve pass (with retries), then a refresh loop: reservations
+     * EXPIRE on the relay (kubo TTL 120s) — without renewal the circuit addr
+     * silently dies and inbound relayed dials stop working (#13). */
+    for (int i = 0; i < nrelays; i++) {
+        if (ipfs_relay_autorelay_reserve_one(node, relays[i].addr))
+            relays[i].last_ok = time(NULL);
+    }
+    int refresh_after = autorelay_env_secs("IPFS_AUTORELAY_REFRESH_SECS", AUTORELAY_REFRESH_AFTER_SECONDS);
+    int tick = autorelay_env_secs("IPFS_AUTORELAY_TICK_SECS", AUTORELAY_TICK_SECONDS);
+    for (;;) {
+        sleep(tick);
+        time_t now = time(NULL);
+        for (int i = 0; i < nrelays; i++) {
+            if (relays[i].last_ok != 0 && now - relays[i].last_ok < refresh_after)
+                continue;
+            /* single attempt per tick — a down relay must not stall the loop */
+            if (ipfs_relay_client_reserve(node, relays[i].addr)) {
+                ipfs_relay_client_note_circuit_addr(relays[i].addr);
+                relays[i].last_ok = time(NULL);
+                libp2p_v2_logger_info("relay", "autorelay: reservation refreshed on %s\n", relays[i].addr);
+            } else {
+                libp2p_v2_logger_error("relay", "autorelay: reservation refresh on %s failed; retrying next tick\n",
+                                       relays[i].addr);
+            }
+        }
+    }
     return NULL;
 }
 

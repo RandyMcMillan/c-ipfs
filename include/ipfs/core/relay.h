@@ -25,6 +25,11 @@ int ipfs_relay_client_reserve(struct IpfsNode *node, const char *relay_multiaddr
  * separated relay multiaddrs). No-op if unset. Runs in the background. */
 int ipfs_relay_autorelay_start(struct IpfsNode *node);
 
+/* Copy the active autorelay circuit addrs (<relay>/p2p-circuit, one per
+ * successfully-reserved relay) into out (each >=512 bytes); returns the
+ * count. Identify advertises these so peers learn the relayed path (#13). */
+int ipfs_relay_client_circuit_addrs(char out[][512], int max);
+
 
 struct YamuxSession;
 struct IpfsNode;

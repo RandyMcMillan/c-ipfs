@@ -12,6 +12,7 @@
 #include "libp2p/conn/noise.h"
 #include "libp2p/conn/yamux.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
+#include "ipfs/core/relay.h"
 #include "libp2p/identify/identify.h"
 #include "libp2p/identify/identify_v2.h"
 #include "libp2p/identify/identify_v2_ipfs.h"
@@ -230,6 +231,23 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
                 cur = cur->next;
             }
             listen_count = idx;
+        }
+    }
+
+    /* #13: advertise active autorelay circuit addrs (<relay>/p2p-circuit) so
+     * peers learn the relayed path — go-libp2p autorelay does the same. The
+     * identify encoder strdups each addr, so the stack buffer is safe. */
+    char circuit_addrs[8][512];
+    int n_circuit = ipfs_relay_client_circuit_addrs(circuit_addrs, 8);
+    if (n_circuit > 0) {
+        char **grown = (char **)realloc(listen_addrs,
+                                        (listen_count + (size_t)n_circuit) * sizeof(char *));
+        if (grown) {
+            listen_addrs = grown;
+            for (int i = 0; i < n_circuit; i++)
+                listen_addrs[listen_count++] = circuit_addrs[i];
+            libp2p_v2_logger_info("v2-listen", "identify: advertising %d circuit addr(s), first: %s\n",
+                                  n_circuit, circuit_addrs[0]);
         }
     }
 
