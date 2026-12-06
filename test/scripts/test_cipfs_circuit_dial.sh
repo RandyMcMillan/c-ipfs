@@ -102,6 +102,15 @@ grep -aq "stop CONNECT accepted" "$LOG_A" \
     || fail "A did not handle the inbound relayed connection"
 echo "PASS: A handled the inbound relayed connection"
 
+echo "== #24 follow-up: the INBOUND stop-accepted stream spawns A's DCUtR auto-trigger =="
+TRIG=""
+for i in $(seq 1 20); do
+    if grep -aq "auto-trigger: initiating DCUtR" "$LOG_A" 2>/dev/null; then TRIG=1; break; fi
+    sleep 0.5
+done
+[ -n "$TRIG" ] || fail "A's inbound stop path never spawned the DCUtR auto-trigger"
+echo "PASS: inbound stop-accepted stream spawned the auto-trigger on A"
+
 echo "== waiting for the DCUtR upgrade (c-ipfs <-> c-ipfs) =="
 UP=""
 for i in $(seq 1 30); do
