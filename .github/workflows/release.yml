@@ -271,6 +271,30 @@ jobs:
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" init >/dev/null
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" version
 
+      # wss smoke: the released binary must actually publish over TLS — the
+      # whole point of the per-flavor lws TLS build. Runs the EXTRACTED
+      # tarball binary against a live open relay before anything uploads;
+      # a broken TLS stack stops the release here. Throwaway key per run.
+      - name: wss smoke (nostr publish from the packaged binary)
+        shell: bash
+        run: |
+          set -e
+          t=$(mktemp -d)
+          tar -C "$t" -xzf dist/c-ipfs_*.tar.gz
+          bin=$(echo "$t"/c-ipfs_*/bin/c-ipfs)
+          export IPFS_PATH="$t/repo"
+          key=$(openssl rand -hex 32)
+          ok=1
+          for _ in 1 2 3; do
+            if "$bin" nostr note --seckey "$key" --content "c-ipfs release wss smoke ${TAG:-}" \
+                --tag t=c-ipfs-ops --relay wss://offchain.pub 2>&1 | grep -q "published (relay OK)"; then
+              ok=0; break
+            fi
+            sleep 4
+          done
+          [ "$ok" = 0 ] || { echo "error: wss publish failed from the packaged binary"; exit 1; }
+          echo "wss smoke: published (relay OK)"
+
       # Embed package: libipfs.a + the public headers + the embedding doc.
       # The existing "Upload artifacts" glob (dist/*.tar.gz{,.sha256}) picks
       # this up alongside the binary tarball.
@@ -522,18 +546,20 @@ jobs:
           ref: ${{ env.TAG }}
           fetch-depth: 0
 
-      # nak pinned by version + our own sha256 of the binary (nak ships no
-      # upstream checksums — a hash we baked in beats none).
-      - name: Install nak (pinned + sha256-verified)
+      # Dogfood: announce WITH the binary this release just shipped (wss
+      # capable since the per-flavor lws TLS build; the build-leg wss smoke
+      # already proved this exact operation before upload).
+      - name: Install the released c-ipfs binary
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          NAK_VERSION=0.22.3
-          NAK_SHA256=a0d2b7be59572cddeb63f216fd5b0d4b63f73b4a0ae2216114ffc35a3e6c4b2b
-          curl -sSLo "$RUNNER_TEMP/nak" "https://github.com/fiatjaf/nak/releases/download/v${NAK_VERSION}/nak-nodb-v${NAK_VERSION}-linux-amd64"
-          echo "$NAK_SHA256  $RUNNER_TEMP/nak" | sha256sum -c -
-          install -D -m 755 "$RUNNER_TEMP/nak" "$RUNNER_TEMP/nak-bin/nak"
-          echo "$RUNNER_TEMP/nak-bin" >> "$GITHUB_PATH"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p 'c-ipfs_*_linux_amd64.tar.gz' -D "$RUNNER_TEMP/dist" --clobber
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP"/dist/c-ipfs_*_linux_amd64.tar.gz
+          bin=$(echo "$RUNNER_TEMP"/c-ipfs_*_linux_amd64/bin/c-ipfs)
+          echo "CIPFS=$bin" >> "$GITHUB_ENV"
+          "$bin" version
 
       - name: Broadcast release announcement (nostr)
         env:
@@ -558,37 +584,33 @@ jobs:
             echo "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
           } > "$RUNNER_TEMP/note.txt"
           cat "$RUNNER_TEMP/note.txt"
-          # --github: GH Actions always opens stdin; treat empty stdin as none.
           # SC2086: NOSTR_RELAYS is an intentional space-separated list.
-          nak event --github --sec "$NOSTR_RELEASE_KEY" -k 1 \
-            -t t=c-ipfs -t t=release -t t=ipfs \
-            -t "r=https://github.com/$GITHUB_REPOSITORY" \
-            -c @"$RUNNER_TEMP/note.txt" \
-            $NOSTR_RELAYS
+          RELAY_ARGS=()
+          for r in $NOSTR_RELAYS; do RELAY_ARGS+=(--relay "$r"); done
+          "$CIPFS" nostr note --seckey "$NOSTR_RELEASE_KEY" \
+            --content "$(cat "$RUNNER_TEMP/note.txt")" \
+            --tag t=c-ipfs --tag t=release --tag t=ipfs \
+            --tag "r=https://github.com/$GITHUB_REPOSITORY" \
+            "${RELAY_ARGS[@]}"
 
           TAG_SHA=$(git rev-parse 'HEAD^{commit}')
           MASTER_SHA=$(git ls-remote origin refs/heads/master | cut -f1)
-          RELAYS_SEMI=$(echo $NOSTR_RELAYS | tr ' ' ';')
           REPO_URL="https://github.com/$GITHUB_REPOSITORY"
 
           # NIP-34 kind 30617: repo announcement — parameterized replaceable
           # (same d + pubkey replaces), so each release refreshes it.
-          nak event --github --sec "$NOSTR_RELEASE_KEY" -k 30617 \
-            -t d=c-ipfs \
-            -t name=c-ipfs \
-            -t "description=C (GNU99) implementation of the IPFS node stack — Kubo-conformant" \
-            -t "web=$REPO_URL" \
-            -t "clone=$REPO_URL.git" \
-            -t "relays=$RELAYS_SEMI" \
-            -t "r=$MASTER_SHA" \
-            -t t=ipfs -t t=c -t t=p2p \
-            $NOSTR_RELAYS
+          "$CIPFS" nostr repo --seckey "$NOSTR_RELEASE_KEY" \
+            --id c-ipfs --name c-ipfs \
+            --description "C (GNU99) implementation of the IPFS node stack — Kubo-conformant" \
+            --web "$REPO_URL" --clone "$REPO_URL.git" \
+            --topic ipfs --topic c --topic p2p \
+            "${RELAY_ARGS[@]}"
 
           # NIP-34 kind 30618: repo state — master HEAD + the new tag ref,
           # how nostr git clients learn the release exists.
-          nak event --github --sec "$NOSTR_RELEASE_KEY" -k 30618 \
-            -t d=c-ipfs \
-            -t "refs/heads/master=$MASTER_SHA" \
-            -t "refs/tags/$TAG=$TAG_SHA" \
-            -t "HEAD=ref: refs/heads/master" \
-            $NOSTR_RELAYS
+          "$CIPFS" nostr note --seckey "$NOSTR_RELEASE_KEY" --kind 30618 --content "" \
+            --tag d=c-ipfs \
+            --tag "refs/heads/master=$MASTER_SHA" \
+            --tag "refs/tags/$TAG=$TAG_SHA" \
+            --tag "HEAD=ref: refs/heads/master" \
+            "${RELAY_ARGS[@]}"
