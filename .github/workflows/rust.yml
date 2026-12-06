@@ -38,17 +38,22 @@ jobs:
         shell: bash
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
 
-      - name: Download + verify the pinned libipfs release asset
+      - name: Download + verify the pinned release assets
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
           gh release download "v${CIPFS_PINNED}" -R "$GITHUB_REPOSITORY" \
-            -p "libipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz*" -D "$RUNNER_TEMP/dist" --clobber
+            -p "libipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz*" \
+            -p "c-ipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz*" -D "$RUNNER_TEMP/dist" --clobber
           (cd "$RUNNER_TEMP/dist" && shasum -a 256 -c "libipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz.sha256")
+          (cd "$RUNNER_TEMP/dist" && shasum -a 256 -c "c-ipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz.sha256")
           tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/dist/libipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/dist/c-ipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz"
           echo "CIPFS_LIB_DIR=$RUNNER_TEMP/libipfs_${CIPFS_PINNED}_${{ matrix.asset }}" >> "$GITHUB_ENV"
+          # the C bins for the alignment tests (rust bins vs shipped C bins)
+          echo "CIPFS_BIN_DIR=$RUNNER_TEMP/c-ipfs_${CIPFS_PINNED}_${{ matrix.asset }}/bin" >> "$GITHUB_ENV"
 
       - name: Bindings freshness (header <-> bindings)
         shell: bash
