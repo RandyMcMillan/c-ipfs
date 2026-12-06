@@ -1,0 +1,114 @@
+# Bindings & builds plan — wasm / rust / swift + interop + gh-pages
+
+Status 2026-12-06: `libipfs.a` is a published, cosign-signed release asset
+(v0.2.2+), link+run gated on all three release platforms. The FFI surface
+is a fixed contract: the pool's 54-symbol binding list, machine-parsed by
+`test/scripts/gen_pool_differential.py` and diffed against kubo's Go FFI
+as control. Every binding below wraps THAT one artifact — one C core,
+many skins, one interop pattern.
+
+The interop pattern (already proven by the pool differential):
+
+1. a machine-readable contract (the 54-symbol list) every binding
+   generates/checks against — no hand-copied extern blocks drifting;
+2. a behavior sequence run through the binding (init repo → start node →
+   pubsub roundtrip between two in-process nodes → gateway/api fetch);
+3. a cross-implementation control where one exists (kubo FFI, helia,
+   a live c-ipfs daemon).
+
+## 1. rust/ — the `cipfs` crate (first; gnostr-pool is the consumer)
+
+- `cipfs-sys`: bindings over `include/ipfs/ffi/ffi.h`. Generate from the
+  same parsed contract as `gen_pool_differential.py` (not bindgen against
+  the whole header — the contract IS the 54 symbols; bindgen can come
+  later for the long tail). `build.rs` locates `libipfs.a`:
+  `CIPFS_LIB_DIR` env → local `make libipfs.a` → download the pinned
+  release asset + verify against its `.sha256` (cosign verify optional).
+- `cipfs` (safe wrapper): `Node` (start/stop, `Drop`), pubsub
+  (`publish`/`subscribe`/`next` — document the post-unsubscribe `-1`
+  vs kubo `0` semantic), repo init, api addrs, `run_command_on_node`,
+  `add_static`, `get_logs` drain.
+- Versioning: crate version tracks the c-ipfs release (`0.2.x`).
+- Interop gate: a `cargo test` running the same behavior sequence the
+  differential harness emits, plus the existing
+  `test/scripts/test_pool_differential.sh` unchanged as the C-level
+  control. gnostr-pool swap = replace their `src/lib.rs` extern block
+  with a `cipfs` dependency; their gates (`cargo test --workspace`,
+  ffi_mesh, smoke) are the consumer proof.
+- CI: `rust.yml` — fmt/clippy/test on the three platforms, linking the
+  release asset on tags and a source-built archive on PRs.
+- Publish: git-tag dependency for the pool first; crates.io once the
+  surface stops moving.
+
+## 2. wasm/ — Phase A now (unblocked: #28 CAR done 2026-12-02)
+
+Phases per `docs/PLAN_LONGTAIL.md` §7 (codec kit → WASI node → browser
+node); §7 stays the canonical phase text. What changes now:
+
+- **Phase A starts**: emcc codec kit — cid, multihash, multibase, varint,
+  dag-pb, dag-cbor, unixfs reassembly, CAR reader. Files per §7:
+  `wasm/Makefile`, `wasm/exports.c`, `wasm/cipfs-codec.mjs`.
+- **Interop gate**: `helia/wasm-codec-test.mjs` cross-checks the wasm
+  outputs against `@multiformats/cid`, `@ipld/dag-cbor`, `@helia/unixfs`
+  over shared fixtures (repo manifest CIDs + kubo-generated blocks);
+  runs beside the helia compat suite in CI (`emscripten/emsdk` pinned
+  docker image for the build leg).
+- **Release**: `cipfs-codec_<ver>_wasm.tar.gz` (.wasm + .mjs + d.ts)
+  becomes a release asset — cosign-signed like every archive.
+- Phases B (WASI node under wasmtime) / C (browser node) stay behind
+  the native long tail per §7, revisited once A proves the toolchain.
+
+## 3. swift/ — SwiftPM package + signed XCFramework
+
+- **Phase 1 (macOS)**: release workflow gains a job that lipos the
+  arm64 + x86_64 `libipfs.a` (both already built per tag) into a fat
+  archive, `xcodebuild -create-xcframework` with the `include/` headers
+  as the module map, signs with Developer ID, notarizes, zips, cosigns.
+  `swift/Package.swift` uses a `binaryTarget` pointing at that release
+  asset (url + checksum bumped per release by the same automation pass
+  as the Homebrew formula). Thin Swift wrapper: `Node`, `PubSub` as
+  AsyncSequence, errors from `ipfs_ffi_last_error`.
+- **Interop gate**: `swift test` on a macos runner — the shared behavior
+  sequence, plus a swift-node ↔ c-ipfs-daemon bitswap fetch (the daemon
+  is the control).
+- **Phase 2 (iOS, decision point)**: ios-arm64 + simulator slices need
+  every vendored dep cross-built for iOS (boringssl/lws/lmdb have cmake
+  iOS paths; lsquic/QUIC likely out). Only when an iOS consumer exists.
+- Swift-on-Linux is the same C FFI later if wanted; not planned.
+
+## 4. Interop test matrix
+
+| binding | contract check | behavior sequence | cross-impl control |
+|---|---|---|---|
+| rust    | 54-symbol presence | cargo test | kubo Go FFI (existing differential) |
+| wasm A  | exported-fn list   | mjs test runner | helia / @multiformats / @ipld |
+| swift   | module-map symbols | swift test | c-ipfs daemon (bitswap fetch) |
+
+- Promote the contract from "parsed out of the pool's lib.rs" to a
+  checked-in `bindings/contract.json` that all three generators consume;
+  the pool's lib.rs remains a *consumer* of the contract, not its source.
+- The kubo-middle chain test and multi-machine suites stay native-only.
+
+## 5. GH Pages
+
+- Deploy pipeline is green (the v0.2.2 push self-recovered the parked
+  `deploy-pages` failure — transient, as suspected).
+- The wasm codec kit's demo — browser-side `repo.car` inspector, §7's
+  killer demo — deploys through the existing `ipfs-gh-pages` reusable
+  action as a new overlay input next to `include_tui`; the pages
+  workflow pulls the signed wasm bundle from the release assets.
+- Later: render `docs/EMBEDDING.md` / `docs/SIGNING.md` into the site.
+
+## Sequencing
+
+1. **rust/ crate + cargo gate** — the gnostr-pool swap is the payoff and
+   the contract/differential already exist. Next session-sized slot.
+2. **wasm Phase A + helia codec gate** — then the pages demo overlay.
+3. **swift Phase 1** — reuses the release-asset automation pattern from
+   the Homebrew formula (per-release url+checksum bump).
+4. Decision points: wasm B/C, swift iOS, crates.io publish.
+
+Standing constraints: every new archive joins the release's cosign +
+sha256 + nostr-announce pipeline automatically; every deliberate
+accommodation for another implementation registers in `docs/INTEROP.md`
+in the same commit.
