@@ -142,9 +142,19 @@ jobs:
           make clean all CC=clang CXX=clang++
           cd test && make clean all CC=clang CXX=clang++
 
-      - name: Build nostril for Nostr tests
+      - name: Cache upstream nostril (differential reference)
+        uses: actions/cache@v4
+        with:
+          path: .cache/nostril-upstream
+          key: nostril-upstream-${{ vars.NOSTRIL_UPSTREAM_PIN || 'c8e67cd6411d73ce42c321a238be09acfec9b257' }}
+
+      - name: Build upstream nostril for the differential gates
         shell: bash
-        run: make nostril
+        run: NOSTRIL_UPSTREAM_DIR="$GITHUB_WORKSPACE/.cache/nostril-upstream" bash test/scripts/nostril_upstream.sh
+
+      - name: Export NOSTRIL_UPSTREAM_DIR for the gates
+        shell: bash
+        run: echo "NOSTRIL_UPSTREAM_DIR=$GITHUB_WORKSPACE/.cache/nostril-upstream" >> "$GITHUB_ENV"
 
       - name: Smoke test — nostril signed event generation
         shell: bash

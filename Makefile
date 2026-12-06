@@ -7,7 +7,7 @@ export DEBUG
 MODULES := blocks car cid cmd commands core crypto exchange importer ipld journal merkledag multibase pin pubsub repo flatfs datastore thirdparty unixfs routing dnslink namesys path util rbsr nostr bitcoin main transport ffi
 
 # External submodules
-SUBMODULES := c-libp2p lmdb secp256k1 nostril libwebsockets boringssl lsquic c-libnostr
+SUBMODULES := c-libp2p lmdb secp256k1 libwebsockets boringssl lsquic c-libnostr
 
 # Utility scripts
 SCRIPTS := scripts
@@ -164,9 +164,8 @@ lmdb:
 	cd lmdb/libraries/liblmdb && $(MAKE) all XCFLAGS="-fno-unwind-tables"
 
 # Root secp256k1 (bitcoin-core, pinned in .gitmodules): THE secp256k1 for
-# c-ipfs code (nostr/, crypto/, FFI, main). nostril/deps/secp256k1 stays as
-# the fork's own nested dep so the differential CLI keeps building
-# standalone; c-ipfs library code no longer includes anything from nostril/.
+# all c-ipfs code (nostr/, crypto/, FFI, main). The differential gates build
+# upstream jb55/nostril out-of-tree (test/scripts/nostril_upstream.sh).
 secp256k1:
 	@# Fresh clone/pull without submodule init leaves an empty dir —
 	@# autogen.sh missing, Error 127 (bitten on DeepSpaceM1).
@@ -178,7 +177,7 @@ secp256k1:
 		(if [ ! -x ./configure ]; then ./autogen.sh; fi) && \
 		CFLAGS="-std=c99 -O2" ./configure --disable-shared --disable-tests --disable-benchmark --disable-examples --enable-module-ecdh --enable-module-schnorrsig --enable-module-extrakeys; \
 	fi
-	@# Same stale-configure-cache guard as the nostril target (act containers).
+	@# Stale-configure-cache guard for act containers (linux vs macOS).
 	@# uname says arm64 where config triplets say aarch64 — normalize or the
 	@# guard eats a perfectly good fresh configure (bitten on the first run).
 	@if [ -f secp256k1/config.log ]; then \
@@ -192,38 +191,9 @@ secp256k1:
 			rm -rf secp256k1/config.log secp256k1/config.status secp256k1/Makefile secp256k1/src/*.lo secp256k1/src/.libs; \
 		fi; \
 	fi
-	@# -j1: secp256k1's libtool build races under inherited -j (see nostril note).
-	cd secp256k1 && $(MAKE) -j1
-
-nostril:
-	@# Ensure secp256k1 submodule exists (it may have been deleted by a prior clean)
-	@if [ ! -d nostril/deps/secp256k1 ]; then \
-		cd nostril && git submodule update --init --recursive; \
-	fi
-	@# Pre-configure secp256k1 with conservative CFLAGS so older GCCs
-	@# (e.g. act containers) don't fail on auto-detected -std=gnu23.
-	@if [ ! -f nostril/deps/secp256k1/config.log ]; then \
-		cd nostril/deps/secp256k1 && \
-		(if [ ! -x ./configure ]; then ./autogen.sh; fi) && \
-		CFLAGS="-std=c99 -O2" ./configure --disable-shared --enable-module-ecdh --enable-module-schnorrsig --enable-module-extrakeys; \
-	fi
-	@# Remove stale generated files so ./configurator and secp256k1 rebuild for
-	@# the current platform (macOS vs Linux act containers).
-	rm -f nostril/config.h nostril/configurator nostril/*.o nostril/*.a
-	@if [ -f nostril/deps/secp256k1/config.log ]; then \
-		host_triplet=$$(grep "^host='" nostril/deps/secp256k1/config.log | head -1 | sed "s/host='//;s/'$$//"); \
-		current_arch=$$(uname -m); \
-		[ "$$current_arch" = "arm64" ] && current_arch=aarch64; \
-		current_os=$$(uname -s | tr '[:upper:]' '[:lower:]'); \
-		if ! echo "$$host_triplet" | grep -q "$$current_arch" 2>/dev/null || \
-		   ! echo "$$host_triplet" | grep -q "$$current_os" 2>/dev/null; then \
-			echo "  CLEAN stale secp256k1 configure cache ($$host_triplet != $$current_arch-$$current_os)"; \
-			rm -rf nostril/deps/secp256k1/config.log nostril/deps/secp256k1/config.status nostril/deps/secp256k1/Makefile nostril/deps/secp256k1/src/*.lo nostril/deps/secp256k1/src/.libs; \
-		fi; \
-	fi
 	@# -j1: secp256k1's libtool build races under inherited -j (ar runs before
 	@# precomputed_ecmult_gen.o exists — bitten on M1 twice).
-	cd nostril && $(MAKE) -j1 config.h libsecp256k1.a
+	cd secp256k1 && $(MAKE) -j1
 
 libwebsockets:
 	@if [ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ]; then \
@@ -286,11 +256,6 @@ clean-c-libp2p:
 clean-lmdb:
 	-cd lmdb/libraries/liblmdb && $(MAKE) clean
 
-clean-nostril:
-	@# Don't run 'make clean' inside nostril because it does 'rm -rf deps/secp256k1',
-	@# which destroys the submodule and breaks subsequent builds.
-	-cd nostril && rm -f nostril configurator *.o *.a config.h
-
 clean-libwebsockets:
 	-rm -rf libwebsockets/build-c-ipfs
 
@@ -316,9 +281,10 @@ clean-scripts:
 $(addprefix clean-,$(MODULES)):
 	-cd $(@:clean-%=%) && $(MAKE) clean
 
-# Ordered after main: both link lists compile ../nostril/sha256.o via their
-# own pattern rules — running them in parallel under -j races the shared .o
-# (observed as "Unknown endian"/missing-object failures on clean builds).
+# Ordered after main: both link lists compile shared ../crypto + ../nostr
+# objects via their own pattern rules — running them in parallel under -j
+# races the shared .o files (observed as missing-object failures on clean
+# builds).
 build-test-module: main
 	cd test && $(MAKE) all
 
@@ -420,7 +386,6 @@ help:
 	@echo "Submodule targets:"
 	@echo "  make c-libp2p           Build c-libp2p submodule"
 	@echo "  make lmdb               Build LMDB submodule"
-	@echo "  make nostril            Build nostril submodule"
 	@echo ""
 	@echo "Module targets:"
 	@echo "  make <module>           Build a single module (e.g., make namesys)"

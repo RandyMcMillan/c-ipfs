@@ -66,7 +66,7 @@ jobs:
 
       - name: Build shared dependencies
         shell: bash
-        run: make nostril libwebsockets boringssl lsquic c-libnostr
+        run: make secp256k1 libwebsockets boringssl lsquic c-libnostr
 
       - name: Save shared cache
         uses: ./.github/actions/cache-save
@@ -76,7 +76,5 @@ jobs:
             lsquic/build-c-ipfs
             libwebsockets/build-c-ipfs
             c-libnostr/build
-            nostril/deps/secp256k1
-            nostril/libsecp256k1.a
-            nostril/config.h
+            secp256k1/.libs
           key: ${{ steps.cache-key.outputs.key }}

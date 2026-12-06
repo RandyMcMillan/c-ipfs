@@ -3,16 +3,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-NOSTRIL_DIR="${REPO_ROOT}/nostril"
 SECRET="0000000000000000000000000000000000000000000000000000000000000001"
 
-cd "${NOSTRIL_DIR}"
-make -k >/dev/null 2>&1 || make
-
-if ! test -x ./nostril; then
-    echo "FAIL: nostril binary was not built"
-    exit 1
-fi
+NOSTRIL_BIN="$(bash "${SCRIPT_DIR}/nostril_upstream.sh")"
+NOSTRIL_DIR="$(dirname "$NOSTRIL_BIN")"
+cd "$NOSTRIL_DIR"
 
 failures=0
 check() {
@@ -22,7 +17,7 @@ check() {
 }
 
 # A signed text note must be accepted by c-ipfs when the event is copied verbatim.
-NOTE_JSON="$(./nostril --sec "${SECRET}" --kind 1 --tag t nostr-test-report --content "c-ipfs nostril smoke test")"
+NOTE_JSON="$("$NOSTRIL_BIN" --sec "${SECRET}" --kind 1 --tag t nostr-test-report --content "c-ipfs nostril smoke test")"
 printf '%s\n' "$NOTE_JSON"
 if ! "${REPO_ROOT}/main/ipfs" nostr verify --event "$NOTE_JSON" | grep -q "signature valid"; then
     echo "FAIL: note signature was not valid"
@@ -40,7 +35,7 @@ PY
 check "$?"
 
 # NIP-34 style patch event generation.
-PATCH_JSON="$(./nostril --sec "${SECRET}" --kind 1617 \
+PATCH_JSON="$("$NOSTRIL_BIN" --sec "${SECRET}" --kind 1617 \
     --tag a "30617:79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798:c-ipfs" \
     --tag subject "test nostril nip34 patch" \
     --tag r "0000000000000000000000000000000000000000000000000000000000000001" \

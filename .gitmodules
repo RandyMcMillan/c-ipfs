@@ -7,10 +7,6 @@
 	path = lmdb
 	url = https://github.com/RandyMcMillan/lmdb.git
 	branch = mdb.master
-[submodule "nostril"]
-	path = nostril
-    url = https://github.com/RandyMcMillan/nostril.git
-    ignore = dirty
 [submodule "lsquic"]
 	path = lsquic
 	url = https://github.com/RandyMcMillan/lsquic.git

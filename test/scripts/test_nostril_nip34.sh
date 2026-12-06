@@ -5,11 +5,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SECRET="0000000000000000000000000000000000000000000000000000000000000001"
 
-cd "${REPO_ROOT}/nostril"
-make -k >/dev/null 2>&1 || make
+NOSTRIL_BIN="$(bash "${SCRIPT_DIR}/nostril_upstream.sh")"
+NOSTRIL_DIR="$(dirname "$NOSTRIL_BIN")"
+cd "$NOSTRIL_DIR"
 
 FAILURES=0
-PATCH_JSON="$(./nostril --sec "${SECRET}" --kind 1617 \
+PATCH_JSON="$("$NOSTRIL_BIN" --sec "${SECRET}" --kind 1617 \
     --tag a "30617:79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798:c-ipfs" \
     --tag subject "test nostril nip34 patch" \
     --tag r "0000000000000000000000000000000000000000000000000000000000000001" \

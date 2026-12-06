@@ -88,6 +88,12 @@ jb55/nostril, not our fork and not ourselves:
 
 ## Phases — each independently committable, gates green
 
+Status 2026-12-06: phases 1, 3, and 5 are DONE (1: crypto absorbed,
+1b9f422; 3+5 pulled ahead of 2 by owner order: gates now differential-test
+against pinned UPSTREAM jb55/nostril via test/scripts/nostril_upstream.sh,
+the submodule is removed). Phase 2 (the c-gnostr binary itself) and 4
+(release integration) remain — parity fixtures now come from upstream.
+
 1. **Absorb primitives**: aes/base64/hkdf/hmac → crypto/, nip44 → nostr/
    (boringssl-backed), unit vectors. No behavior change, fork untouched.
 2. **c-gnostr parity**: CLI + differential gate against the STILL-PRESENT
