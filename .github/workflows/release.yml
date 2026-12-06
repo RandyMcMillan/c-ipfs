@@ -85,13 +85,18 @@ jobs:
 
   build:
     needs: [verify, create-release]
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       TAG: ${{ needs.verify.outputs.tag }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macos-15-intel is a NATIVE x86_64 leg, deliberately not a
+        # cross-compile: the Makefile has no -arch plumbing and every
+        # vendored dep (boringssl, lws, lmdb, secp256k1) plus Homebrew
+        # openssl would need x86_64 rebuilds. Intel runners are available
+        # to public repos until ~Dec 2027.
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
@@ -349,7 +354,12 @@ jobs:
           INSTALLER_IDENTITY: "${{ vars.APPLE_INSTALLER_IDENTITY || 'Developer ID Installer: Randy McMillan (M684FYCYG6)' }}"
         run: |
           set -e
-          pkg="c-ipfs_${VERSION}_darwin_arm64.pkg"
+          case "$(uname -m)" in
+            x86_64)        arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "unsupported arch: $(uname -m)"; exit 1 ;;
+          esac
+          pkg="c-ipfs_${VERSION}_darwin_${arch}.pkg"
           pkgbuild --root stage \
             --identifier com.randymcmillan.c-ipfs \
             --version "$VERSION" \
@@ -369,7 +379,12 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           set -e
-          pkg="c-ipfs_${VERSION}_darwin_arm64.pkg"
+          case "$(uname -m)" in
+            x86_64)        arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "unsupported arch: $(uname -m)"; exit 1 ;;
+          esac
+          pkg="c-ipfs_${VERSION}_darwin_${arch}.pkg"
           xcrun notarytool submit "dist/$pkg" \
             --apple-id "$APPLE_ID" \
             --team-id "$APPLE_TEAM_ID" \
@@ -398,7 +413,12 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
           set -e
-          dmg="c-ipfs_${VERSION}_darwin_arm64.dmg"
+          case "$(uname -m)" in
+            x86_64)        arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "unsupported arch: $(uname -m)"; exit 1 ;;
+          esac
+          dmg="c-ipfs_${VERSION}_darwin_${arch}.dmg"
           rm -rf dist/dmg-root
           mkdir -p dist/dmg-root
           cp -R stage/bin stage/lib dist/dmg-root/

@@ -13,7 +13,9 @@ runs:
       run: |
         # coreutils provides `gtimeout`; macOS ships no `timeout` binary.
         brew install libtool autoconf automake coreutils
-        echo "/opt/homebrew/opt/libtool/libexec/gnubin" >> "$GITHUB_PATH"
+        # brew --prefix: /opt/homebrew on Apple Silicon, /usr/local on the
+        # macos-15-intel release leg — never hardcode either.
+        echo "$(brew --prefix libtool)/libexec/gnubin" >> "$GITHUB_PATH"
 
     - name: Install dependencies (Ubuntu)
       if: runner.os == 'Linux'
