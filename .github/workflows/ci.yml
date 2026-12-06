@@ -154,6 +154,10 @@ jobs:
         shell: bash
         run: bash test/scripts/test_nostril_nip34.sh
 
+      - name: Gate — ipfs nostr CLI event surface (dogfood path)
+        shell: bash
+        run: bash test/scripts/test_nostr_cli.sh
+
       - name: Publish real c-ipfs test report to Nostr
         if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         shell: bash

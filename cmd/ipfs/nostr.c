@@ -19,6 +19,11 @@
 #include "hex.h"
 #include "sha256.h"
 
+/* c-libp2p v2 logger: this module's -I order resolves
+ * libp2p/utils/logger.h to the LEGACY stack's header, so declare the one
+ * v2 entry point used here (defined in c-libp2p/v2/src/utils/logger.c). */
+void libp2p_v2_logger_set_stream(void* stream);
+
 struct sync_download_state {
     FILE *fp;
     struct sha256_ctx sha_ctx;
@@ -76,7 +81,8 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "USAGE:\n");
     fprintf(out, "  ipfs nostr <subcommand> [options]\n\n");
     fprintf(out, "SUBCOMMANDS:\n");
-    fprintf(out, "  note --content <text>                     Publish a text note (kind 1)\n");
+    fprintf(out, "  note --content <text> [--kind <n>] [--tag k=v]...\n");
+    fprintf(out, "       [--relay <wss://...>]...              Publish a text note (kind 1)\n");
     fprintf(out, "  publish --cid <cid> [--content <text>] [--relay <wss://...>]\n");
     fprintf(out, "                                            Publish IPFS content (kind 1064)\n");
     fprintf(out, "  provider --cid <cid> [--addr <multiaddr>] Announce provider record (kind 1065)\n");
@@ -88,8 +94,11 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "  attest --manifest <id> --sha256 <h> --cid <c> PIP attestation (kind 39080)\n");
     fprintf(out, "  sync --cid <cid> [--sha256 <h>]           Fetch CID via gateway and verify\n");
     fprintf(out, "       [--gateway <url>] [--output <path>]\n");
-    fprintf(out, "  repo --id <id> --name <name> --cid <cid>  Announce git repo over IPFS (kind 30617)\n");
-    fprintf(out, "       [--maintainer <pubkey>] [--topic <t>]\n");
+    fprintf(out, "  repo --id <id> --name <name> (--cid <cid>|--clone <url>)\n");
+    fprintf(out, "       [--web <url>] [--description <text>] [--euc <commit>]\n");
+    fprintf(out, "       [--maintainer <pubkey>] [--topic <t>] [--relay <wss://...>]...\n");
+    fprintf(out, "                                            Announce git repo (kind 30617); --relay both\n");
+    fprintf(out, "                                            tags the event and publishes to that relay\n");
     fprintf(out, "  state --repo <pubkey:id> [--refs <file>] [--raw-refs]  Publish repo state (RBSR, optionally hybrid raw refs)\n");
     fprintf(out, "  grasp --relay <url> [--relay <url>...]    Publish grasp relay list (kind 10317)\n");
     fprintf(out, "  verify --event <json>                     Weak-verify event signature\n");
@@ -117,6 +126,47 @@ static int has_flag(int argc, char** argv, const char *flag) {
         if (strcmp(argv[i], flag) == 0) return 1;
     }
     return 0;
+}
+
+/* Publish the signed event JSON to every `--relay <url>` occurrence.
+ * Returns the number of relays attempted (0 = none given). */
+static int publish_to_relays(int argc, char** argv, const char *json) {
+    int attempted = 0;
+    for (int i = 2; i < argc - 1; i++) {
+        if (strcmp(argv[i], "--relay") == 0) {
+            attempted++;
+            int pr = ipfs_nostr_relay_publish(argv[i + 1], json);
+            fprintf(stderr, "%s: %s\n", argv[i + 1], pr == 0 ? "published (relay OK)" :
+                    pr == 1 ? "relay rejected the event" : "publish failed (connect/timeout)");
+        }
+    }
+    return attempted;
+}
+
+/* Add every `--tag k=v` occurrence to the event (split on the first '='). */
+static int add_cli_tags(int argc, char** argv, struct NostrEvent *ev) {
+    for (int i = 2; i < argc - 1; i++) {
+        if (strcmp(argv[i], "--tag") != 0) continue;
+        const char *kv = argv[i + 1];
+        const char *eq = strchr(kv, '=');
+        if (!eq || eq == kv || !eq[1]) {
+            fprintf(stderr, "Error: --tag expects k=v (got '%s')\n", kv);
+            return 0;
+        }
+        char key[128];
+        size_t klen = (size_t)(eq - kv);
+        if (klen >= sizeof(key)) {
+            fprintf(stderr, "Error: --tag key too long\n");
+            return 0;
+        }
+        memcpy(key, kv, klen);
+        key[klen] = '\0';
+        if (!ipfs_nostr_tags_add(&ev->tags, key, eq + 1)) {
+            fprintf(stderr, "Error: failed to add tag '%s'\n", key);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /* Weak verify: extract id/pubkey/sig from JSON and check schnorr signature */
@@ -155,6 +205,10 @@ int ipfs_nostr(int argc, char** argv) {
         fprintf(stderr, "Error: failed to create secp256k1 context\n");
         return 0;
     }
+
+    /* stdout carries the signed event JSON — a failed relay dial must not
+     * corrupt the pipe (v2 logger defaults to stdout). */
+    libp2p_v2_logger_set_stream(stderr);
 
     const char *seckey_arg = get_arg(argc, argv, "--seckey");
     int identity_is_new = 0;
@@ -211,7 +265,17 @@ int ipfs_nostr(int argc, char** argv) {
         }
         ipfs_nostr_event_init(&ev);
         ev.kind = NOSTR_KIND_TEXT_NOTE;
+        const char *kind_s = get_arg(argc, argv, "--kind");
+        if (kind_s) {
+            int k = atoi(kind_s);
+            if (k < 0 || k > 65535) {
+                fprintf(stderr, "Error: --kind out of range (0-65535)\n");
+                goto cleanup;
+            }
+            ev.kind = k;
+        }
         ipfs_nostr_event_set_content(&ev, content);
+        if (!add_cli_tags(argc, argv, &ev)) goto cleanup;
         memcpy(ev.pubkey, key.pubkey, 32);
         unsigned char nbuf[4096];
         if (!ipfs_nostr_event_commit(&ev, nbuf, sizeof(nbuf))) {
@@ -228,12 +292,7 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
-        const char *nrelay = get_arg(argc, argv, "--relay");
-        if (nrelay != NULL) {
-            int pr = ipfs_nostr_relay_publish(nrelay, json_buf);
-            fprintf(stderr, "%s: %s\n", nrelay, pr == 0 ? "published (relay OK)" :
-                    pr == 1 ? "relay rejected the event" : "publish failed (connect/timeout)");
-        }
+        publish_to_relays(argc, argv, json_buf);
     }
     else if (strcmp(subcmd, "publish") == 0) {
         const char *cid = get_arg(argc, argv, "--cid");
@@ -256,12 +315,7 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
-        const char *relay = get_arg(argc, argv, "--relay");
-        if (relay != NULL) {
-            int pr = ipfs_nostr_relay_publish(relay, json_buf);
-            fprintf(stderr, "%s: %s\n", relay, pr == 0 ? "published (relay OK)" :
-                    pr == 1 ? "relay rejected the event" : "publish failed (connect/timeout)");
-        }
+        publish_to_relays(argc, argv, json_buf);
     }
     else if (strcmp(subcmd, "provider") == 0) {
         const char *cid = get_arg(argc, argv, "--cid");
@@ -334,19 +388,33 @@ int ipfs_nostr(int argc, char** argv) {
         const char *name = get_arg(argc, argv, "--name");
         const char *cid = get_arg(argc, argv, "--cid");
         const char *euc = get_arg(argc, argv, "--euc");
-        if (!id || !name || !cid) {
-            fprintf(stderr, "Error: --id, --name, and --cid required\n");
+        const char *clone = get_arg(argc, argv, "--clone");
+        const char *web = get_arg(argc, argv, "--web");
+        const char *desc = get_arg(argc, argv, "--description");
+        if (!id || !name || (!cid && !clone)) {
+            fprintf(stderr, "Error: --id, --name, and --cid (or --clone) required\n");
             goto cleanup;
         }
-        if (!ipfs_validate_cid(cid)) {
+        if (cid && !ipfs_validate_cid(cid)) {
             fprintf(stderr, "SECURITY ERROR: Invalid CID payload format.\n");
             goto cleanup;
         }
         struct NostrGitRepo repo = {0};
         strncpy(repo.repo_id, id, sizeof(repo.repo_id) - 1);
         strncpy(repo.name, name, sizeof(repo.name) - 1);
-        snprintf(repo.clone, sizeof(repo.clone), "ipfs://%s", cid);
+        if (clone) {
+            strncpy(repo.clone, clone, sizeof(repo.clone) - 1);
+        } else {
+            snprintf(repo.clone, sizeof(repo.clone), "ipfs://%s", cid);
+        }
+        if (web) strncpy(repo.web, web, sizeof(repo.web) - 1);
+        if (desc) strncpy(repo.description, desc, sizeof(repo.description) - 1);
         if (euc) strncpy(repo.euc, euc, sizeof(repo.euc) - 1);
+        for (int i = 2; i < argc - 1 && repo.num_relays < 4; i++) {
+            if (strcmp(argv[i], "--relay") == 0) {
+                strncpy(repo.relays[repo.num_relays++], argv[i + 1], 511);
+            }
+        }
         for (int i = 2; i < argc - 1 && repo.num_maintainers < 8; i++) {
             if (strcmp(argv[i], "--maintainer") == 0) {
                 strncpy(repo.maintainers[repo.num_maintainers++], argv[i + 1], 64);
@@ -367,6 +435,7 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
+        publish_to_relays(argc, argv, json_buf);
     }
     else if (strcmp(subcmd, "state") == 0) {
         int raw_refs_requested = 0;
@@ -488,6 +557,7 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
+        publish_to_relays(argc, argv, json_buf);
     }
     else if (strcmp(subcmd, "grasp") == 0) {
         const char *relays[4];

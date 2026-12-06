@@ -45,8 +45,18 @@ See `include/ipfs/rbsr.h` and `rbsr/rbsr.c` for the C implementation.
 # Announce IPFS content
 ipfs nostr publish --cid Qm... --content "hello world"
 
+# Text note with tags (any kind via --kind; spec NIP-34 repo state shown)
+ipfs nostr note --content "hello" --tag t=topic --relay wss://relay.damus.io
+ipfs nostr note --kind 30618 --content "" --tag d=myrepo \
+    --tag "refs/heads/main=<commit>" --tag "HEAD=ref: refs/heads/main"
+
 # Announce a git repo backed by IPFS
 ipfs nostr repo --id myrepo --name "My Repo" --cid QmRepoCID
+
+# Announce a repo with a plain git clone URL (no CID needed); --relay both
+# adds the NIP-34 relays tag and publishes the event to that relay
+ipfs nostr repo --id myrepo --name "My Repo" --clone https://example.com/myrepo.git \
+    --web https://example.com --description "..." --relay wss://relay.damus.io
 
 # Publish repo state with RBSR
 printf 'refs/heads/main abcdef...\n' > refs.txt

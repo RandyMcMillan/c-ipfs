@@ -24,6 +24,16 @@ int ipfs_nostr_git_repo_announce(void *ctx, struct NostrKey *key,
         if (!ipfs_nostr_tags_add(&ev->tags, "clone", repo->clone)) return 0;
     if (repo->euc[0])
         if (!ipfs_nostr_tags_add_n(&ev->tags, 3, "r", repo->euc, "euc")) return 0;
+    if (repo->num_relays > 0) {
+        /* NIP-34: one "relays" tag carrying every relay as a value. */
+        struct NostrTags *tags = &ev->tags;
+        if (tags->num_tags >= NOSTR_MAX_TAGS) return 0;
+        struct NostrTag *t = &tags->tags[tags->num_tags++];
+        t->num_elems = 0;
+        snprintf(t->elems[t->num_elems++], NOSTR_TAG_STR_LEN, "relays");
+        for (int i = 0; i < repo->num_relays && t->num_elems < NOSTR_MAX_TAG_ELEMS; i++)
+            snprintf(t->elems[t->num_elems++], NOSTR_TAG_STR_LEN, "%s", repo->relays[i]);
+    }
     for (int i = 0; i < repo->num_maintainers; i++) {
         if (!ipfs_nostr_tags_add_pubkey(&ev->tags, repo->maintainers[i])) return 0;
     }
