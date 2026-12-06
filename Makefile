@@ -168,6 +168,11 @@ lmdb:
 # the fork's own nested dep so the differential CLI keeps building
 # standalone; c-ipfs library code no longer includes anything from nostril/.
 secp256k1:
+	@# Fresh clone/pull without submodule init leaves an empty dir —
+	@# autogen.sh missing, Error 127 (bitten on DeepSpaceM1).
+	@if [ ! -f secp256k1/autogen.sh ]; then \
+		git submodule update --init secp256k1; \
+	fi
 	@if [ ! -f secp256k1/config.log ]; then \
 		cd secp256k1 && \
 		(if [ ! -x ./configure ]; then ./autogen.sh; fi) && \
