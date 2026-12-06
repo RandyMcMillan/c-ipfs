@@ -197,10 +197,14 @@ boringssl:
 	if echo 'int x;' | $${CXX:-c++} -x c++ -Werror -Wno-stringop-overflow -fsyntax-only - >/dev/null 2>&1; then \
 		BORINGSSL_CXX_FLAGS="-Wno-stringop-overflow"; \
 	fi; \
+	# Only the ssl/crypto targets: the default target also builds boringssl's
+	# test binaries, and ssl_test.cc trips gcc-12's -Werror=array-bounds false
+	# positive on Debian 12 (ubuntu-latest/gcc-13 does not reproduce). The
+	# tests are not shipped; lsquic only needs libssl.a + libcrypto.a.
 	if [ ! -f boringssl/build-c-ipfs/libssl.a ]; then \
 		cmake -B boringssl/build-c-ipfs -S boringssl -DCMAKE_BUILD_TYPE=Release \
 			-DCMAKE_CXX_FLAGS="$$BORINGSSL_CXX_FLAGS" && \
-		cmake --build boringssl/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
+		cmake --build boringssl/build-c-ipfs --target ssl crypto -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
 
 lsquic: boringssl

@@ -1,39 +1,39 @@
 [submodule "c-libp2p"]
 	path = c-libp2p
-	url = git@github.com:RandyMcMillan/c-libp2p.git
+	url = https://github.com/RandyMcMillan/c-libp2p.git
     branch = master
     ignore = dirty
 [submodule "lmdb"]
 	path = lmdb
-	url = git@github.com:RandyMcMillan/lmdb.git
+	url = https://github.com/RandyMcMillan/lmdb.git
 	branch = mdb.master
 [submodule "nostril"]
 	path = nostril
-    url = git@github.com:RandyMcMillan/nostril.git
+    url = https://github.com/RandyMcMillan/nostril.git
     ignore = dirty
 [submodule "lsquic"]
 	path = lsquic
-	url = git@github.com:RandyMcMillan/lsquic.git
+	url = https://github.com/RandyMcMillan/lsquic.git
 [submodule "libwebsockets"]
 	path = libwebsockets
-	url = git@github.com:RandyMcMillan/libwebsockets.git
+	url = https://github.com/RandyMcMillan/libwebsockets.git
 [submodule "boringssl"]
 	path = boringssl
-    url = git@github.com:RandyMcMillan/boringssl.git
+    url = https://github.com/RandyMcMillan/boringssl.git
     branch = main
     ignore = dirty
 [submodule "c-libnostr"]
 	path = c-libnostr
-	url = git@github.com:RandyMcMillan/c-libnostr.git
+	url = https://github.com/RandyMcMillan/c-libnostr.git
 [submodule "specs"]
 	path = specs
 	url = https://github.com/ipfs/specs.git
 [submodule "c-multicodec"]
 	path = c-multicodec
-	url = git@github.com:RandyMcMillan/c-multicodec.git
+	url = https://github.com/RandyMcMillan/c-multicodec.git
 [submodule "c-ipld"]
 	path = c-ipld
-	url = git@github.com:RandyMcMillan/c-ipld.git
+	url = https://github.com/RandyMcMillan/c-ipld.git
 [submodule "thirdparty/tuibox"]
 	path = thirdparty/tuibox
 	url = https://github.com/RandyMcMillan/tuibox.git
