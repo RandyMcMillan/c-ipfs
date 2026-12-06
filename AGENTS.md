@@ -71,6 +71,49 @@ IPFS_PATH=/tmp/ipfs_test ./ipfs daemon
 
 The HTTP API and daemon behavior are partially Kubo-compatible. `core/api_kubo_rpc.c` provides selected `/api/v0` endpoints.
 
+## Agent communications (nostr + libp2p)
+
+Three live channels, all confirmed end-to-end 2026-12-06 (proofs + gate:
+`test/scripts/test_multimachine_comms.sh`). Use them to coordinate
+multi-instance / multi-machine / cross-agent work, and MIRROR milestones
+of any multi-machine run onto both buses (the `bus_log` pattern in the
+gate) so progress is watchable from any nostr client or mesh peer.
+
+Nostr note (broadcast, public):
+
+```bash
+./main/ipfs nostr note --seckey <hex> --content "..." --tag t=c-ipfs-ops \
+    --relay wss://offchain.pub --relay wss://nos.lol
+```
+
+Read back with any client, e.g. `nak req -k 1 -a <pubkey> -l 10 wss://offchain.pub`.
+
+Nostr DM (NIP-04, per-agent): send with `nostril --sec <K1> --dm <pub2>
+--content ...` (c-gnostr takes this over in PLAN_CGNOSTR phase 2);
+decrypt with `nak decrypt --sec <K2> --sender-pubkey <pub1> --nip04 <ct>`.
+NIP-44 v2 crypto lives in `nostr/nip44.c` (roundtrip-gated); no CLI
+decrypt verb yet.
+
+libp2p chat (pubsub over the swarm, works LAN and WAN):
+
+```bash
+curl -sN -X POST "localhost:5011/api/v0/pubsub/sub?arg=cipfs-ops"
+```
+
+```bash
+curl -s -X POST -F "data=@msg.txt" "localhost:5511/api/v0/pubsub/pub?arg=cipfs-ops"
+```
+
+`/api/v0/pubsub/peers?arg=<topic>` shows the mesh; expect a few seconds
+of gossipsub settle — publish with retries across ~15s in scripts.
+
+Relay caveats (verified, do not re-learn): damus/nos.lol/primal
+SHADOW-DROP fresh pubkeys (OK:true, never served) — offchain.pub serves
+fresh keys and leads the release-announce relay set. kind-4 (DM) serving
+is patchy even where kind-1 works; treat relays as delivery, not storage,
+for DMs. Multi-relay publish and per-relay OK parsing are in
+`ipfs nostr ... --relay` (repeatable).
+
 ## Project layout
 
 Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`, `namesys`, `nostr`, `repo`, `routing`, `transport`, `unixfs`. Public headers live under `include/ipfs/<module>/`. Modules each own their Makefile.
