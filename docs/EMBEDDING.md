@@ -6,6 +6,21 @@ multihash, libwebsockets, libnostr, lmdb, secp256k1) merged into one
 linkable `libipfs.a`. This is the gnostr-pool swap artifact (#49 phase 6):
 it replaces the kubo Go FFI archive (`libkubo_ffi.a`) in their `build.rs`.
 
+## Prebuilt release asset
+
+Every release tag publishes `libipfs_<version>_<os>_<arch>.tar.gz`
+alongside the binary tarballs: `lib/libipfs.a`, the public `include/`
+tree, this document, LICENSE, and README — no source build needed. The
+release workflow hard-gates the artifact before upload: it extracts the
+tarball, compiles a minimal consumer (`ipfs_ffi_version`) against the
+shipped headers, links with the line below, and runs it.
+
+The archive is not (and cannot be) Apple-signed — a static archive is not
+a linked Mach-O, so there is nothing for codesign/notarytool to attach to.
+Integrity is the published `.sha256`; the signature story happens at your
+link step, when your own Developer ID signs the binary the archive is
+linked into. See `docs/SIGNING.md` §"What is NOT signed: libipfs.a".
+
 ## Link line
 
 ```

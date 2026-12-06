@@ -119,6 +119,14 @@ jobs:
 
       - uses: ./.github/actions/smoke-test-ipfs
 
+      # The embedder artifact (#49: gnostr-pool links this in place of the
+      # kubo Go FFI). `make libipfs.a` merges every module object + the
+      # companion static archives into one fat archive; it depends on `all`,
+      # so this is just the merge after the clean build above.
+      - name: Build libipfs.a (embed archive)
+        shell: bash
+        run: make libipfs.a
+
       - name: Stage install tree
         shell: bash
         run: make install PREFIX="$GITHUB_WORKSPACE/stage" BIN_NAME=c-ipfs
@@ -260,6 +268,72 @@ jobs:
           # End-to-end: the extracted binary must locate the bundled libp2p.
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" init >/dev/null
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" version
+
+      # Embed package: libipfs.a + the public headers + the embedding doc.
+      # The existing "Upload artifacts" glob (dist/*.tar.gz{,.sha256}) picks
+      # this up alongside the binary tarball.
+      - name: Package libipfs embed tarball + checksum
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -e
+          case "$(uname -s)" in
+            Linux)  os=linux ;;
+            Darwin) os=darwin ;;
+            *) echo "unsupported OS: $(uname -s)"; exit 1 ;;
+          esac
+          case "$(uname -m)" in
+            x86_64)        arch=amd64 ;;
+            aarch64|arm64) arch=arm64 ;;
+            *) echo "unsupported arch: $(uname -m)"; exit 1 ;;
+          esac
+          pkg="libipfs_${VERSION}_${os}_${arch}"
+          rm -rf "dist/$pkg"
+          mkdir -p "dist/$pkg/lib"
+          cp libipfs.a "dist/$pkg/lib/"
+          cp -R include "dist/$pkg/include"
+          cp docs/EMBEDDING.md LICENSE README.md "dist/$pkg/"
+          tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+          (cd dist && shasum -a 256 "$pkg.tar.gz" > "$pkg.tar.gz.sha256")
+          ls -l "dist/$pkg.tar.gz"
+
+      # Embed artifact gate: the shipped archive must LINK and RUN for a
+      # consumer using only the documented link line (docs/EMBEDDING.md) —
+      # the same "shipped broken" class as the v0.1.54 rpath fiasco, caught
+      # here instead of downstream. A static archive carries no signature,
+      # so link+run is the whole check.
+      - name: Verify embed tarball (extract, link, run)
+        shell: bash
+        run: |
+          set -e
+          t=$(mktemp -d)
+          tar -C "$t" -xzf dist/libipfs_*.tar.gz
+          pkgroot=$(echo "$t"/libipfs_*)
+          cat > "$t/consumer.c" <<'EOF'
+          #include <stdio.h>
+          #include "ipfs/ffi/ffi.h"
+          int main(void) {
+              const char *v = ipfs_ffi_version();
+              if (!v || !v[0]) return 1;
+              printf("embedded libipfs %s\n", v);
+              return 0;
+          }
+          EOF
+          case "$(uname -s)" in
+            Darwin)
+              SSL_PREFIX=$(brew --prefix openssl@3 2>/dev/null || echo /opt/homebrew/opt/openssl)
+              cc -I"$pkgroot/include" "$t/consumer.c" "$pkgroot/lib/libipfs.a" \
+                -L"$SSL_PREFIX/lib" -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto \
+                -framework SystemConfiguration -framework CoreFoundation -framework Security \
+                -o "$t/consumer"
+              ;;
+            Linux)
+              cc -I"$pkgroot/include" "$t/consumer.c" "$pkgroot/lib/libipfs.a" \
+                -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -o "$t/consumer"
+              ;;
+          esac
+          "$t/consumer"
 
       # .pkg installer: pkgbuild from the signed stage tree, productsign
       # with the Developer ID Installer identity, notarize the package

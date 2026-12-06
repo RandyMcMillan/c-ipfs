@@ -140,7 +140,7 @@ else
 	for a in $(LIBIPFS_ARS); do echo "addlib $$a" >> /tmp/libipfs-mri.$$$$; done; \
 	for o in $(LIBIPFS_OBJS); do echo "addmod $$o" >> /tmp/libipfs-mri.$$$$; done; \
 	echo "save" >> /tmp/libipfs-mri.$$$$; echo "end" >> /tmp/libipfs-mri.$$$$; \
-	ar -M < /tmp/libipfs-mri.$$$$; rm -f /tmp/libipfs-mri.$$$$
+	ar -M < /tmp/libipfs-mri.$$$$ && ranlib libipfs.a && rm -f /tmp/libipfs-mri.$$$$
 endif
 	@echo "libipfs.a: $$(du -h libipfs.a | cut -f1) — $(words $(LIBIPFS_ARS)) archives merged"
 

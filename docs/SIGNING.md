@@ -23,6 +23,18 @@ binaries online against the ticket registered by the notary submission.
 Binaries fetched with `curl` never get a quarantine attribute anyway;
 notarization matters for browser downloads and other quarantined paths.
 
+## What is NOT signed: libipfs.a
+
+The `libipfs_<version>_<os>_<arch>.tar.gz` embed package is deliberately
+unsigned. A static archive is an `ar` container of object files, not a
+linked Mach-O image — `codesign` rejects it and notarytool has nothing to
+attach a ticket to. Signing happens at the CONSUMER's link step: embedders
+link `libipfs.a` into their own binary and sign/notarize that result with
+their own Developer ID, which covers the linked objects. Our integrity
+story for the archive is the published `.sha256` plus the release gate that
+extracts the tarball, links a minimal consumer against it, and runs it.
+
+
 ## One-time credential setup
 
 The Developer ID Application certificate already lives in the login
