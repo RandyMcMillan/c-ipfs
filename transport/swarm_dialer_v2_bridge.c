@@ -760,6 +760,8 @@ struct v2_accept_args {
     struct YamuxSession* session;
     struct IpfsNode* node;
     char peer_id[128];
+    /* the transport addr WE dialed — our observed addr for the peer (#14) */
+    char dialed_addr[256];
 };
 
 static void* v2_cached_accept_thread(void* arg) {
@@ -785,8 +787,10 @@ static void* v2_cached_accept_thread(void* arg) {
         }
 
         if (strcmp(protocol, "/ipfs/id/1.0.0") == 0) {
-            /* Peer-initiated identify: respond and close, like the listener. */
-            ipfs_v2_listen_send_identify(stream, a->node, NULL);
+            /* Peer-initiated identify: respond and close, like the listener.
+             * #14: report the transport addr WE dialed as observedAddr. */
+            ipfs_v2_listen_send_identify(stream, a->node,
+                                         a->dialed_addr[0] ? a->dialed_addr : NULL);
             stream->close(stream);
             continue;
         }
@@ -963,7 +967,7 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
         transport_stream = libp2p_net_ws_dial_ex(whost, (uint16_t)wport, tls);
         if (transport_stream == NULL)
             return -ECONNREFUSED;
-        return ipfs_v2_session_over_stream(transport_stream, peer_id, private_key, node, out_session);
+        return ipfs_v2_session_over_stream(transport_stream, peer_id, private_key, node, out_session, multiaddr_str);
     }
     if (!bridge_parse_multiaddr(multiaddr_str, ip, sizeof(ip), &port))
         return -EINVAL;
@@ -972,7 +976,7 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
     if (transport_stream == NULL)
         return -ECONNREFUSED;
 
-    return ipfs_v2_session_over_stream(transport_stream, peer_id, private_key, node, out_session);
+    return ipfs_v2_session_over_stream(transport_stream, peer_id, private_key, node, out_session, multiaddr_str);
 }
 
 /* Run the v2 client pipeline (multistream -> noise -> yamux -> cached accept
@@ -983,9 +987,21 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
  * transport_stream in all cases. */
 int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const char* peer_id,
                                 void* private_key, struct IpfsNode* node,
-                                struct YamuxSession** out_session) {
+                                struct YamuxSession** out_session, const char* dialed_addr) {
     if (out_session != NULL)
         *out_session = NULL;
+
+    /* #14: observedAddr is a TRANSPORT address — strip any /p2p/<id> suffix
+     * from the dialed multiaddr before it is reported to the peer. */
+    char obs_transport[256];
+    obs_transport[0] = 0;
+    if (dialed_addr != NULL) {
+        snprintf(obs_transport, sizeof(obs_transport), "%s", dialed_addr);
+        char* p2p = strstr(obs_transport, "/p2p/");
+        if (p2p != NULL)
+            *p2p = 0;
+    }
+    dialed_addr = obs_transport[0] ? obs_transport : NULL;
 
     if (!libp2p_v2_net_multistream_connect(transport_stream) ||
         !libp2p_net_multistream_negotiate_protocol(transport_stream, "/noise")) {
@@ -1030,6 +1046,8 @@ int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const c
     args->node = node;
     if (peer_id != NULL)
         snprintf(args->peer_id, sizeof(args->peer_id), "%s", peer_id);
+    if (dialed_addr != NULL)
+        snprintf(args->dialed_addr, sizeof(args->dialed_addr), "%s", dialed_addr);
     if (peer_id != NULL)
         snprintf(entry->peer_id, sizeof(entry->peer_id), "%s", peer_id);
     entry->session = session;
@@ -1073,7 +1091,10 @@ int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const c
                 libp2p_v2_logger_error("v2-bridge", "dial_cached: no /ipfs/id/1.0.0 echo\n");
             } else {
                 DBG_SCOPE("v2_bridge", "dial_cached: id negotiated (%s); sending identify\n", msg);
-                ipfs_v2_listen_send_identify(id_stream, node, NULL);
+                /* #14: on a dialed connection our observed addr for the peer
+                 * is the transport addr we dialed. */
+                ipfs_v2_listen_send_identify(id_stream, node,
+                                             (dialed_addr != NULL && dialed_addr[0] != 0) ? dialed_addr : NULL);
             }
         }
         id_stream->close(id_stream);

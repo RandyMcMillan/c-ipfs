@@ -234,6 +234,9 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
         }
     }
 
+    if (observed_addr != NULL && observed_addr[0] != '\0')
+        libp2p_v2_logger_info("v2-listen", "identify: reporting observed addr %s\n", observed_addr);
+
     /* #13: advertise active autorelay circuit addrs (<relay>/p2p-circuit) so
      * peers learn the relayed path — go-libp2p autorelay does the same. The
      * identify encoder strdups each addr, so the stack buffer is safe. */

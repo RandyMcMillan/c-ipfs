@@ -93,7 +93,7 @@ struct YamuxSession;
 struct IpfsNode;
 int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const char* peer_id,
                                 void* private_key, struct IpfsNode* node,
-                                struct YamuxSession** out_session);
+                                struct YamuxSession** out_session, const char* dialed_addr);
 
 #ifdef __cplusplus
 }

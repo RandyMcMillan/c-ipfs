@@ -54,6 +54,9 @@ c["Bootstrap"]=["/ip4/127.0.0.1/tcp/4671/p2p/"+sys.argv[2]]
 c["Addresses"]["API"]="/ip4/127.0.0.1/tcp/5672"
 c["Addresses"]["Swarm"]=["/ip4/127.0.0.1/tcp/4672"]
 c["Addresses"]["Gateway"]="/ip4/127.0.0.1/tcp/8672"
+# LAN daemons (the dev box runs one) mesh-join via mDNS and poison provider
+# selection — the moving-failure-point flake. Same cure as the mesh gate.
+c.setdefault("Discovery",{}).setdefault("MDNS",{})["Enabled"]=False
 json.dump(c,open(sys.argv[1],"w"),indent=2)
 EOF
 IPFS_PATH="$ROOT_C" "$CIPFS" daemon >"$ROOT_C/daemon.log" 2>&1 & PID_C=$!

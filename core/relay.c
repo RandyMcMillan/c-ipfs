@@ -886,10 +886,14 @@ int ipfs_relay_circuit_dial(struct IpfsNode *node, const char *circuit_multiaddr
                           dest_id);
 
     /* The hop stream is now the raw relayed transport: run the full v2 client
-     * pipeline over it (noise verifies we reach the real destination). */
+     * pipeline over it (noise verifies we reach the real destination).
+     * #14: our observed addr for the destination here is the circuit
+     * TRANSPORT addr (no /p2p suffix). */
+    char circuit_obs[600];
+    snprintf(circuit_obs, sizeof(circuit_obs), "%s/p2p-circuit", relay_addr);
     struct YamuxSession *session = NULL;
     int rc = ipfs_v2_session_over_stream(hop, dest_id, &node->identity->private_key,
-                                         node, &session);
+                                         node, &session, circuit_obs);
     free(relay_addr);
     free(relay_peer_id);
     if (rc != 0 || session == NULL) {

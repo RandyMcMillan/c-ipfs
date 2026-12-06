@@ -564,7 +564,7 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 			if (sscanf(address, "/ip4/%63[^/]/tcp/%u/ws", wip, &wport) == 2) {
 				struct Libp2pV2Stream* ws = libp2p_net_ws_dial(wip, (uint16_t)wport);
 				if (ws != NULL && ipfs_v2_session_over_stream(ws, peer_id_str,
-				        &local_node->identity->private_key, local_node, NULL) == 0) {
+				        &local_node->identity->private_key, local_node, NULL, address) == 0) {
 					if (peer_id_str != NULL)
 						free(peer_id_str);
 					struct Libp2pPeer* ws_peer = libp2p_peer_new_from_multiaddress(ma);
