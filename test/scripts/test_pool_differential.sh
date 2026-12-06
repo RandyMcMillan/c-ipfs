@@ -44,11 +44,15 @@ run_harness() {
 echo "== building libipfs.a (ours) =="
 [ -f libipfs.a ] || make libipfs.a > "$WORK/build.log" 2>&1
 
+# Link line mirrors docs/EMBEDDING.md: since the HAS_LSQUIC merge fix the
+# archive carries BoringSSL C++ (needs -lc++/-lstdc++); -lssl/-lcrypto cover
+# OpenSSL-flavor local archives and are inert against boringssl-flavored
+# release archives.
 SYS_LIBS="-lpthread -lresolv -lm -lcurl -lz"
 if [ "$(uname -s)" = "Darwin" ]; then
-    SYS_LIBS="$SYS_LIBS -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -framework SystemConfiguration -framework CoreFoundation -framework Security"
+    SYS_LIBS="$SYS_LIBS -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -lc++ -framework SystemConfiguration -framework CoreFoundation -framework Security"
 else
-    SYS_LIBS="$SYS_LIBS -lssl -lcrypto"
+    SYS_LIBS="$SYS_LIBS -lssl -lcrypto -lstdc++"
 fi
 # normal linking only: the fat archive intentionally carries same-named
 # objects from different layers (c-ipfs util/thread_pool.o vs c-libp2p's),
