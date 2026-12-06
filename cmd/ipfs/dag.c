@@ -590,8 +590,11 @@ int ipfs_dag(int argc, char** argv) {
 			input_enc = argv[i] + 14; /* kubo's spelling */
 		} else if (strcmp(argv[i], "--input-codec") == 0 && i + 1 < argc) {
 			input_enc = argv[++i];
-		} else if (argv[i][0] != '-' && npositional < 3) {
-			positional[npositional++] = argv[i];
+		} else if (argv[i][0] != '-' || strcmp(argv[i], "-") == 0) {
+			/* a lone "-" is the conventional stdin/stdout positional, not a
+			 * switch (dag import - / dag put -) */
+			if (npositional < 3)
+				positional[npositional++] = argv[i];
 		}
 	}
 	if (npositional < 3) {
