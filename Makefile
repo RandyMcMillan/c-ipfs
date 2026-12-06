@@ -105,13 +105,15 @@ install: all
 		echo "hint: sudo make install, or make install PREFIX=~/.local"; \
 		exit 1; }
 	install -m 755 main/ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
+	install -m 755 cmd/c-gnostr/c-gnostr $(DESTDIR)$(PREFIX)/bin/c-gnostr
 	# libp2p is statically linked — no dylib to install, no rpath surgery.
 	# The v0.1.54 hardlink-ordering trap died with them.
 	ln -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)watch
 	@echo "installed: $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) (self-contained, static libp2p)"
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)watch
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)watch \
+		$(DESTDIR)$(PREFIX)/bin/c-gnostr
 	rm -rf $(DESTDIR)$(LIB_DIR)
 
 # ---------------------------------------------------------------------------

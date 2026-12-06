@@ -184,12 +184,13 @@ jobs:
           # c-ipfswatch is a hardlink of c-ipfs at this point; signing by
           # path covers both the shared-inode and split-inode cases.
           # libp2p is statically linked — no dylib to sign.
-          for f in stage/bin/c-ipfs stage/bin/c-ipfswatch; do
+          for f in stage/bin/c-ipfs stage/bin/c-ipfswatch stage/bin/c-gnostr; do
             echo "signing $f"
             codesign --force --sign "$SIGNING_IDENTITY" --options runtime --timestamp "$f"
           done
           codesign --verify --deep --strict --verbose=2 stage/bin/c-ipfs
           codesign --verify --deep --strict --verbose=2 stage/bin/c-ipfswatch
+          codesign --verify --deep --strict --verbose=2 stage/bin/c-gnostr
           codesign -dv --verbose=2 stage/bin/c-ipfs 2>&1 | sed -n '1,12p'
 
       - name: Notarize binaries (macOS)
@@ -247,7 +248,7 @@ jobs:
           [ ! -d "$pkgroot/lib" ] || { echo "error: unexpected lib/ dir in static build"; exit 1; }
           case "$(uname -s)" in
             Darwin)
-              for b in c-ipfs c-ipfswatch; do
+              for b in c-ipfs c-ipfswatch c-gnostr; do
                 ! otool -l "$pkgroot/bin/$b" | grep -q 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
                 codesign --verify --deep --strict "$pkgroot/bin/$b" || { echo "error: $b code signature invalid"; exit 1; }
                 # spctl --assess rejects bare executables ("does not seem to
@@ -262,14 +263,18 @@ jobs:
               done
               ;;
             Linux)
-              for b in c-ipfs c-ipfswatch; do
+              for b in c-ipfs c-ipfswatch c-gnostr; do
                 ! readelf -d "$pkgroot/bin/$b" | grep -qF 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
               done
               ;;
           esac
-          # End-to-end: the extracted binary must locate the bundled libp2p.
+          # End-to-end: the extracted binaries run self-contained.
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" init >/dev/null
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" version
+          "$pkgroot/bin/c-gnostr" --sec 0000000000000000000000000000000000000000000000000000000000000001 \
+            --created-at 1700000000 --content release-check \
+            | grep -q '"kind":1' || { echo "error: c-gnostr event generation failed"; exit 1; }
+          "$pkgroot/bin/c-gnostr" --version | grep -q "c-gnostr 0\." || { echo "error: c-gnostr version check failed"; exit 1; }
 
       # wss smoke: the released binary must actually publish over TLS — the
       # whole point of the per-flavor lws TLS build. Runs the EXTRACTED
