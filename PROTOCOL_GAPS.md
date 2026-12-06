@@ -245,6 +245,7 @@
 - **Complexity:** Medium (ws plumbing exists; TLS + JSON protocol are the bulk)
 
 ### 26. `ipfs get`: online fetch + directory recursion
+- **Status (2026-12-06): `DONE`** — directory recursion landed earlier (`ipfs_exporter_get_path`, 2026-12-03); the online half lands now. When a daemon is running (`MODE_API_AVAILABLE`), `ipfs get` walks the tree through the DAEMON's API — `ls` for structure (links with names = directory → mkdir + recurse; unnamed links = file chunks; no links = small file) and `cat` for bytes — so the daemon bitswap-fetches content the local repo doesn't have. Offline behavior (no daemon) is unchanged. Depth-capped at 32. Gate: `test/scripts/test_get_online.sh` — a directory tree (nested dirs + 600KB chunked file) fetched byte-identical from an EMPTY repo against a kubo provider, single-file get, and the offline path re-verified after the daemon stops.
 - **Priority: P1** (recorded 2026-11-30). `ipfs get` builds an OFFLINE node (`cmd/ipfs/get.c` → `ipfs_node_offline_new`), so it cannot fetch remote content at all — only `cat` (via the daemon API) fetches. It also has no directory recursion (`ipfs_exporter_to_file` handles files+chunks only). Found while writing `test_kubo_dag.sh` (Test 2 fetches dir children by CID as a workaround). Fix: route `get` through the API like `cat` does, and add dir-node walking to the exporter.
 
 ### 27. HTTP API surface completion
