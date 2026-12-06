@@ -63,6 +63,22 @@ cosign verify-blob \
 The cosign binary itself is pinned (`COSIGN_VERSION` in release.yml) and
 checksum-verified against the release's `cosign_checksums.txt` before use.
 
+## Release announcements (nostr)
+
+On a fully green release, the `announce` job posts a kind-1 note with the
+asset checksums and release link (tags `t=c-ipfs`, `t=release`, `t=ipfs`,
+`r=<repo url>`) to a public relay set. It is signed by the project release
+key — follow or verify announcements from:
+
+```
+npub13y0grs8axxd983ffsnkqptrnvvtglazwy4shv5m6pr80fnrezp0spknhd5
+```
+
+The secret half lives only in the `NOSTR_RELEASE_KEY` repo secret; the job
+skips cleanly when it is unset. Relays default to
+`wss://relay.damus.io wss://nos.lol wss://relay.nostr.band`, overridable
+via the `NOSTR_RELAYS` repo variable.
+
 
 ## One-time credential setup
 
