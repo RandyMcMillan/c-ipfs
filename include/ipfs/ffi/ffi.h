@@ -113,6 +113,35 @@ char* ipfs_ffi_libp2p_host_listening_addrs(uint64_t handle);
 int64_t ipfs_ffi_libp2p_host_connect(uint64_t handle, const char* addr);
 
 /* ---------------------------------------------------------------------------
+ * Pubsub (#49 phases 1-3): wire-routed gossipsub between FFI in-process
+ * nodes. These were exported from ffi.c since the mesh work but missing
+ * from this header — declared now so consumers stop hand-rolling externs.
+ * --------------------------------------------------------------------------- */
+
+/** Publish data on topic from the node. 1 on success, 0 with last_error. */
+int64_t ipfs_ffi_pubsub_publish(uint64_t handle, const char* topic, const uint8_t* data, size_t length);
+
+/** Subscribe the node to topic. Returns a subscription handle (0 = error). */
+uint64_t ipfs_ffi_pubsub_subscribe(uint64_t handle, const char* topic);
+
+/**
+ * Next message on a subscription. 1 = message delivered (*out malloc'd,
+ * caller frees via ipfs_ffi_free_buffer; *from_out malloc'd peer id string
+ * or NULL), 0 = timeout, -1 = error (including after unsubscribe).
+ */
+int64_t ipfs_ffi_pubsub_next(uint64_t sub_handle, int64_t timeout_ms,
+                             uint8_t** out, size_t* out_len, char** from_out);
+
+/** Unsubscribe. Subsequent next() on the handle returns -1. 1 on success. */
+int64_t ipfs_ffi_pubsub_unsubscribe(uint64_t sub_handle);
+
+/** JSON list of peer ids meshed on topic. Caller frees via free_string. */
+char* ipfs_ffi_pubsub_peers(uint64_t handle, const char* topic);
+
+/** JSON list of topics with local subscriptions. Caller frees. */
+char* ipfs_ffi_pubsub_ls(uint64_t handle);
+
+/* ---------------------------------------------------------------------------
  * Serving (#49 phase 5)
  * --------------------------------------------------------------------------- */
 
