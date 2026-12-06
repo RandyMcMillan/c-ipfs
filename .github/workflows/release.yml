@@ -504,7 +504,9 @@ jobs:
   # the project release key (repo secret NOSTR_RELEASE_KEY; identity
   # npub13y0grs8axxd983ffsnkqptrnvvtglazwy4shv5m6pr80fnrezp0spknhd5).
   # Runs only when every build leg succeeded. Skips cleanly when the
-  # secret is not configured; relays default to a public set, overridable
+  # secret is not configured; relays default to a public set (offchain.pub
+  # first: damus/primal/nos.lol shadow-drop fresh pubkeys — OK:true but never
+  # served, verified 2026-12-06 — so an open relay leads the set), overridable
   # via the NOSTR_RELAYS repo variable (space-separated wss:// list).
   announce:
     needs: [verify, build]
@@ -536,7 +538,7 @@ jobs:
       - name: Broadcast release announcement (nostr)
         env:
           NOSTR_RELEASE_KEY: ${{ secrets.NOSTR_RELEASE_KEY }}
-          NOSTR_RELAYS: ${{ vars.NOSTR_RELAYS || 'wss://relay.damus.io wss://nos.lol wss://relay.nostr.band' }}
+          NOSTR_RELAYS: ${{ vars.NOSTR_RELAYS || 'wss://offchain.pub wss://relay.damus.io wss://nos.lol wss://relay.nostr.band' }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
