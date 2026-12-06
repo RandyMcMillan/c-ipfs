@@ -206,7 +206,7 @@ libwebsockets: boringssl
 	@if [ -d libwebsockets/build-c-ipfs ] && { \
 		[ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ] || \
 		! grep -q "LWS_WITH_SSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
-		! grep -q "LWS_WITHOUT_SHARED:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+		! grep -q "LWS_WITH_SHARED:[A-Z]*=OFF" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
 	}; then \
 		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
 		rm -rf libwebsockets/build-c-ipfs; \
@@ -215,7 +215,7 @@ libwebsockets: boringssl
 		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF -DLWS_WITH_BORINGSSL=ON \
 			-DLWS_OPENSSL_INCLUDE_DIRS=$(PWD)/boringssl/include \
 			-DLWS_OPENSSL_LIBRARIES="$(PWD)/boringssl/build-c-ipfs/libssl.a;$(PWD)/boringssl/build-c-ipfs/libcrypto.a" \
-			-DLWS_WITHOUT_SHARED=ON -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
+			-DLWS_WITH_SHARED=OFF -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
 			-DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
 		cmake --build libwebsockets/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
@@ -224,7 +224,7 @@ libwebsockets:
 	@if [ -d libwebsockets/build-c-ipfs ] && { \
 		[ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ] || \
 		! grep -q "LWS_WITH_SSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
-		! grep -q "LWS_WITHOUT_SHARED:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+		! grep -q "LWS_WITH_SHARED:[A-Z]*=OFF" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
 	}; then \
 		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
 		rm -rf libwebsockets/build-c-ipfs; \
@@ -238,7 +238,7 @@ libwebsockets:
 		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF \
 			-DLWS_OPENSSL_INCLUDE_DIRS="$$SSL_INC" \
 			-DLWS_OPENSSL_LIBRARIES="$$SSL_LIBS" \
-			-DLWS_WITHOUT_SHARED=ON -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
+			-DLWS_WITH_SHARED=OFF -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
 			-DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
 		cmake --build libwebsockets/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
