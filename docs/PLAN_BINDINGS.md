@@ -1,11 +1,30 @@
 # Bindings & builds plan — wasm / rust / swift + interop + gh-pages
 
-Status 2026-12-06: `libipfs.a` is a published, cosign-signed release asset
-(v0.2.2+), link+run gated on all three release platforms. The FFI surface
-is a fixed contract: the pool's 54-symbol binding list, machine-parsed by
-`test/scripts/gen_pool_differential.py` and diffed against kubo's Go FFI
-as control. Every binding below wraps THAT one artifact — one C core,
-many skins, one interop pattern.
+Status 2026-12-06 (REVISITED, evening): the ground firmed up under this
+plan today —
+
+- `libipfs.a` ships per release (v0.2.4+), cosign-signed, with `.sha256`
+  sidecars, link+run gated on all three platforms. Since the HAS_LSQUIC
+  merge fix it carries BoringSSL + lsquic, i.e. it is a **C++ archive**:
+  consumers on Darwin add `-lc++`, Linux `-lstdc++` (plus `-lpthread
+  -lresolv -lm -lcurl -lz -lssl -lcrypto`, three frameworks on macOS —
+  the exact line is in docs/EMBEDDING.md).
+- The gnostr-pool consumer VERIFIED the shipped darwin-arm64 asset
+  end-to-end (54 symbols / 0 core missing / full behavior sequence, 0
+  FAILs — recorded in their notes on 92f604101b). The crate's build.rs
+  below encodes exactly what they proved by hand.
+- **The rust crate is now on the v1 critical path**: PLAN_V1 §3 makes
+  "gnostr-pool swap executed" a v1 gate, and the crate is the swap's
+  vehicle. rust/ goes first, definitively.
+- Release binaries are static + wss-capable (per-flavor lws TLS); the
+  release announce publishes checksums to nostr every tag — a second,
+  out-of-band channel a build.rs COULD cross-check (optional, not
+  required; sha256 + cosign suffice).
+
+The FFI surface remains the fixed contract: the pool's 54-symbol list,
+machine-parsed by `test/scripts/gen_pool_differential.py` and diffed
+against kubo's Go FFI as control. Every binding below wraps THAT one
+artifact — one C core, many skins, one interop pattern.
 
 The interop pattern (already proven by the pool differential):
 
@@ -24,6 +43,13 @@ The interop pattern (already proven by the pool differential):
   later for the long tail). `build.rs` locates `libipfs.a`:
   `CIPFS_LIB_DIR` env → local `make libipfs.a` → download the pinned
   release asset + verify against its `.sha256` (cosign verify optional).
+  Link emission (proven by the pool's manual verification of the shipped
+  asset): `rustc-link-search` at the unpack dir, `rustc-link-lib=static=ipfs`,
+  then `pthread resolv m curl z ssl crypto`, plus `stdc++` on Linux /
+  `c++` on macOS (the archive carries BoringSSL C++), plus
+  `SystemConfiguration`/`CoreFoundation`/`Security` frameworks on macOS.
+  A post-build smoke in the crate's CI runs `ipfs_ffi_version()` — the
+  same link+run gate the release uses, one layer up.
 - `cipfs` (safe wrapper): `Node` (start/stop, `Drop`), pubsub
   (`publish`/`subscribe`/`next` — document the post-unsubscribe `-1`
   vs kubo `0` semantic), repo init, api addrs, `run_command_on_node`,
@@ -101,8 +127,9 @@ node); §7 stays the canonical phase text. What changes now:
 
 ## Sequencing
 
-1. **rust/ crate + cargo gate** — the gnostr-pool swap is the payoff and
-   the contract/differential already exist. Next session-sized slot.
+1. **rust/ crate + cargo gate** — the gnostr-pool swap is the payoff, the
+   contract/differential already exist, and PLAN_V1 §3 makes the swap a
+   v1.0.0 gate. This is the next bindings work, full stop.
 2. **wasm Phase A + helia codec gate** — then the pages demo overlay.
 3. **swift Phase 1** — reuses the release-asset automation pattern from
    the Homebrew formula (per-release url+checksum bump).
