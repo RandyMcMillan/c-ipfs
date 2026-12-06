@@ -65,14 +65,25 @@ checksum-verified against the release's `cosign_checksums.txt` before use.
 
 ## Release announcements (nostr)
 
-On a fully green release, the `announce` job posts a kind-1 note with the
-asset checksums and release link (tags `t=c-ipfs`, `t=release`, `t=ipfs`,
-`r=<repo url>`) to a public relay set. It is signed by the project release
-key — follow or verify announcements from:
+On a fully green release, the `announce` job posts to a public relay set,
+all signed by the project release key — follow or verify announcements
+from:
 
 ```
 npub13y0grs8axxd983ffsnkqptrnvvtglazwy4shv5m6pr80fnrezp0spknhd5
 ```
+
+Events per release:
+
+- **kind 1** — the announcement note: version, asset checksums, cosign
+  pointer, release link (tags `t=c-ipfs`, `t=release`, `t=ipfs`,
+  `r=<repo url>`).
+- **kind 30617** (NIP-34 repo announcement, `d=c-ipfs`) — name,
+  description, web/clone URLs, relay list, root revision.
+  Parameterized-replaceable, so each release refreshes the same event.
+- **kind 30618** (NIP-34 repo state, `d=c-ipfs`) — `refs/heads/master`
+  and `refs/tags/<tag>` commit SHAs plus the HEAD ref; how nostr git
+  clients learn the release exists.
 
 The secret half lives only in the `NOSTR_RELEASE_KEY` repo secret; the job
 skips cleanly when it is unset. Relays default to

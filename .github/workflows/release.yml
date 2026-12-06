@@ -504,8 +504,11 @@ jobs:
         run: gh release upload "$TAG" dist/*.pkg dist/*.pkg.sha256 dist/*.pkg.sig dist/*.pkg.pem dist/*.dmg dist/*.dmg.sha256 dist/*.dmg.sig dist/*.dmg.pem --clobber
 
   # Release announcement to nostr: a kind-1 note with the asset checksums
-  # and release link, signed by the project release key (repo secret
-  # NOSTR_RELEASE_KEY; identity npub13y0grs8axxd983ffsnkqptrnvvtglazwy4shv5m6pr80fnrezp0spknhd5).
+  # and release link, plus NIP-34 git events — kind 30617 (repo
+  # announcement, parameterized replaceable so each release refreshes it)
+  # and kind 30618 (repo state: master + the new tag ref). All signed by
+  # the project release key (repo secret NOSTR_RELEASE_KEY; identity
+  # npub13y0grs8axxd983ffsnkqptrnvvtglazwy4shv5m6pr80fnrezp0spknhd5).
   # Runs only when every build leg succeeded. Skips cleanly when the
   # secret is not configured; relays default to a public set, overridable
   # via the NOSTR_RELAYS repo variable (space-separated wss:// list).
@@ -518,6 +521,11 @@ jobs:
     env:
       TAG: ${{ needs.verify.outputs.tag }}
     steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
       # nak pinned by version + our own sha256 of the binary (nak ships no
       # upstream checksums — a hash we baked in beats none).
       - name: Install nak (pinned + sha256-verified)
@@ -560,4 +568,31 @@ jobs:
             -t t=c-ipfs -t t=release -t t=ipfs \
             -t "r=https://github.com/$GITHUB_REPOSITORY" \
             -c @"$RUNNER_TEMP/note.txt" \
+            $NOSTR_RELAYS
+
+          TAG_SHA=$(git rev-parse 'HEAD^{commit}')
+          MASTER_SHA=$(git ls-remote origin refs/heads/master | cut -f1)
+          RELAYS_SEMI=$(echo $NOSTR_RELAYS | tr ' ' ';')
+          REPO_URL="https://github.com/$GITHUB_REPOSITORY"
+
+          # NIP-34 kind 30617: repo announcement — parameterized replaceable
+          # (same d + pubkey replaces), so each release refreshes it.
+          nak event --github --sec "$NOSTR_RELEASE_KEY" -k 30617 \
+            -t d=c-ipfs \
+            -t name=c-ipfs \
+            -t "description=C (GNU99) implementation of the IPFS node stack — Kubo-conformant" \
+            -t "web=$REPO_URL" \
+            -t "clone=$REPO_URL.git" \
+            -t "relays=$RELAYS_SEMI" \
+            -t "r=$MASTER_SHA" \
+            -t t=ipfs -t t=c -t t=p2p \
+            $NOSTR_RELAYS
+
+          # NIP-34 kind 30618: repo state — master HEAD + the new tag ref,
+          # how nostr git clients learn the release exists.
+          nak event --github --sec "$NOSTR_RELEASE_KEY" -k 30618 \
+            -t d=c-ipfs \
+            -t "refs/heads/master=$MASTER_SHA" \
+            -t "refs/tags/$TAG=$TAG_SHA" \
+            -t "HEAD=ref: refs/heads/master" \
             $NOSTR_RELAYS
