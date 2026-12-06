@@ -245,9 +245,12 @@ int ipfs_namesys_resolver_resolve_once(struct IpfsNode* local_node, const char* 
 			return 0;
 	}
 
-	/* kubo's canonical IPNS routing key: "/ipns/b"+base32lower(mh) (observed
-	 * live from kubo 0.43); the b58-string form is kept as a legacy local
-	 * fallback only */
+	/* The DHT routing key is BINARY ("/ipns/" + raw multihash — boxo
+	 * RoutingKey; kubo's validator does IDFromBytes on the suffix). The
+	 * b32 string form stays as a legacy local fallback. */
+	unsigned char bin_key[6 + 96];
+	size_t bin_key_len = sizeof(bin_key);
+	int have_bin = ipfs_namesys_routing_key_binary(path, bin_key, &bin_key_len);
 	char routing_key[192];
 	if (!ipfs_namesys_routing_key(path, routing_key, sizeof(routing_key))) {
 		if (strncmp(path, "/ipns/", 6) == 0)
@@ -256,10 +259,13 @@ int ipfs_namesys_resolver_resolve_once(struct IpfsNode* local_node, const char* 
 			snprintf(routing_key, sizeof(routing_key), "/ipns/%s", path);
 	}
 
-	// look locally: the kubo-compatible string key first, then the legacy
-	// digest key our older publishers used
+	// look locally: binary wire key first, then the b32 string key, then
+	// the legacy digest key our older publishers used
 	struct DatastoreRecord* record = NULL;
-	if (!local_node->repo->config->datastore->datastore_get((const unsigned char*)routing_key, strlen(routing_key), &record, local_node->repo->config->datastore))
+	if (have_bin)
+		local_node->repo->config->datastore->datastore_get(bin_key, bin_key_len, &record, local_node->repo->config->datastore);
+	if (record == NULL &&
+	    !local_node->repo->config->datastore->datastore_get((const unsigned char*)routing_key, strlen(routing_key), &record, local_node->repo->config->datastore))
 		local_node->repo->config->datastore->datastore_get(cid->hash, cid->hash_length, &record, local_node->repo->config->datastore);
 	if (record != NULL) {
 		if (!ipfs_namesys_pb_ipns_entry_decode(record->value, record->value_size, &entry)) {
@@ -310,7 +316,9 @@ int ipfs_namesys_resolver_resolve_once(struct IpfsNode* local_node, const char* 
 	if (local_node->routing && local_node->routing->GetValue) {
 		void* net_record = NULL;
 		size_t net_record_size = 0;
-		if (local_node->routing->GetValue(local_node->routing, (const unsigned char*)routing_key, strlen(routing_key), &net_record, &net_record_size)) {
+		const unsigned char* qkey = have_bin ? bin_key : (const unsigned char*)routing_key;
+		size_t qkey_len = have_bin ? bin_key_len : strlen(routing_key);
+		if (local_node->routing->GetValue(local_node->routing, qkey, qkey_len, &net_record, &net_record_size)) {
 			struct ipns_entry* net_entry = NULL;
 			if (ipfs_namesys_pb_ipns_entry_decode(net_record, net_record_size, &net_entry)) {
 				if (net_entry->signature && net_entry->signature_size > 0 &&

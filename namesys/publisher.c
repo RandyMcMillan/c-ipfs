@@ -287,6 +287,13 @@ int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
 		goto exit;
 	}
 	*entry->sequence = next_sequence;
+	/* kubo's V2 cross-check requires TTL in the signed CBOR data, matching
+	 * the protobuf field — 5 minutes in ns, kubo's publish default (#11). */
+	entry->ttl = malloc(sizeof(uint64_t));
+	if (!entry->ttl) {
+		goto exit;
+	}
+	*entry->ttl = 300ULL * 1000ULL * 1000ULL * 1000ULL;
 	libp2p_logger_debug("name", "publish: sequence=%llu\n", (unsigned long long)next_sequence);
 
 	// Sign the entry — spec ipns_entry.proto (#48.1):
@@ -319,6 +326,8 @@ int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
 			dag_cbor_value_new_int(entry->validityType ? *entry->validityType : 0));
 		dag_cbor_value_map_set(dmap, "Sequence",
 			dag_cbor_value_new_int(entry->sequence ? (int64_t)*entry->sequence : 0));
+		dag_cbor_value_map_set(dmap, "TTL",
+			dag_cbor_value_new_int(entry->ttl ? (int64_t)*entry->ttl : 0));
 		uint8_t* cbor = NULL;
 		size_t cbor_len = 0;
 		int cok = dag_cbor_encode(dmap, &cbor, &cbor_len);
@@ -450,8 +459,15 @@ struct ipns_dht_put_args {
 static void* ipns_dht_put_thread(void* arg) {
 	struct ipns_dht_put_args* a = (struct ipns_dht_put_args*)arg;
 	if (a != NULL) {
-		libp2p_routing_dht_send_message_nearest_x(a->node->dialer, a->node->peerstore,
-		                                          a->node->repo->config->datastore, a->msg, 10);
+		/* #11: the legacy nearest-x sender's join_swarm dialer cannot
+		 * establish sessions against v2 listeners anymore, so the IPNS
+		 * PUT_VALUE silently went nowhere — kubo never received the
+		 * record and its name resolve found nothing (the root cause the
+		 * name-resolve investigation was chasing). Ride the v2 announce
+		 * path, same as ADD_PROVIDER. */
+		extern int ipfs_routing_online_announce_nearest(struct IpfsRouting*, struct KademliaMessage*, int);
+		if (a->node->routing != NULL)
+			ipfs_routing_online_announce_nearest(a->node->routing, a->msg, 10);
 		libp2p_message_free(a->msg);
 		free(a);
 	}
@@ -488,15 +504,26 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 	                                          local_node->identity->peer->id_size, &peer_mh_p, &peer_mh_len))
 		goto exit;
 
-	/* store locally under the string key too, so our DHT serve path
-	 * (filestore node_get by wire key) answers kubo's GET_VALUE */
+	/* store locally under BOTH key forms so our DHT serve path answers
+	 * kubo's GET_VALUE (binary wire key) and legacy local lookups */
 	{
+		unsigned char bin_store_key[6 + 96];
+		size_t bin_store_len = sizeof(bin_store_key);
 		struct DatastoreRecord* srec = libp2p_datastore_record_new();
 		if (srec != NULL) {
 			if (ipfs_namesys_copy_bytes((unsigned char*)routing_key, strlen(routing_key), &srec->key, &srec->key_size) &&
 			    ipfs_namesys_copy_bytes(pb_buffer, pb_buffer_size, &srec->value, &srec->value_size))
 				local_node->repo->config->datastore->datastore_put(srec, local_node->repo->config->datastore);
 			libp2p_datastore_record_free(srec);
+		}
+		if (ipfs_namesys_routing_key_binary(local_node->identity->peer->id, bin_store_key, &bin_store_len)) {
+			struct DatastoreRecord* brec = libp2p_datastore_record_new();
+			if (brec != NULL) {
+				if (ipfs_namesys_copy_bytes(bin_store_key, bin_store_len, &brec->key, &brec->key_size) &&
+				    ipfs_namesys_copy_bytes(pb_buffer, pb_buffer_size, &brec->value, &brec->value_size))
+					local_node->repo->config->datastore->datastore_put(brec, local_node->repo->config->datastore);
+				libp2p_datastore_record_free(brec);
+			}
 		}
 	}
 
@@ -509,6 +536,17 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 	msg->message_type = MESSAGE_TYPE_PUT_VALUE;
 	msg->provider_peer_head = libp2p_utils_linked_list_new();
 	msg->provider_peer_head->item = libp2p_peer_copy(local_node->identity->peer);
+	/* The wire key is BINARY: "/ipns/" + raw multihash (kubo's validator
+	 * does peer.IDFromBytes on the suffix — the b32 string form fails with
+	 * "name is invalid"). And it must live at the MESSAGE level (kad field
+	 * 2), not only inside the record. */
+	unsigned char bin_key[6 + 96];
+	size_t bin_key_len = sizeof(bin_key);
+	if (!ipfs_namesys_routing_key_binary(local_node->identity->peer->id, bin_key, &bin_key_len))
+		goto exit;
+	if (!ipfs_namesys_copy_bytes(bin_key, bin_key_len, (unsigned char**)&msg->key, &msg->key_size)) {
+		goto exit;
+	}
 	// msg->Libp2pRecord
 	msg->record = libp2p_record_new();
 	if (msg->record == NULL) {
@@ -518,8 +556,8 @@ int ipfs_namesys_publisher_publish(struct IpfsNode* local_node, char* path) {
 	if (!ipfs_namesys_copy_bytes(peer_mh, peer_mh_len, (unsigned char**)&msg->record->author, &msg->record->author_size)) {
 		goto exit;
 	}
-	// KademliaMessage->Libp2pRecord->key ("/ipns/<b58>" string bytes)
-	if (!ipfs_namesys_copy_bytes((unsigned char*)routing_key, strlen(routing_key), (unsigned char**)&msg->record->key, &msg->record->key_size)) {
+	// KademliaMessage->Libp2pRecord->key (same binary routing key)
+	if (!ipfs_namesys_copy_bytes(bin_key, bin_key_len, (unsigned char**)&msg->record->key, &msg->record->key_size)) {
 		goto exit;
 	}
 	// KademliaMessage->Libp2pRecord->value (protobuf-encoded IPNS entry)

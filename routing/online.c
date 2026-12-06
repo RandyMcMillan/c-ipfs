@@ -150,12 +150,34 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	if (libp2p_net_multistream_write_protocol(s, "/multistream/1.0.0\n") &&
 	    libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) &&
 	    strcmp(proto, "/multistream/1.0.0\n") == 0 &&
-	    libp2p_net_multistream_write_protocol(s, "/ipfs/kad/1.0.0\n") &&
-	    libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) &&
-	    strcmp(proto, "/ipfs/kad/1.0.0\n") == 0) {
+	    ({
+	        /* kubo's go-kad-dht registers ONLY /ipfs/lan/kad/1.0.0 when the
+	         * node's addresses are all private/loopback (the LAN DHT split);
+	         * WAN nodes serve /ipfs/kad/1.0.0. multistream-select allows a
+	         * second proposal on the same stream after an "na". (#11: the
+	         * loopback IPNS PUT_VALUE died right here.) */
+	        int kad_ok = 0;
+	        if (libp2p_net_multistream_write_protocol(s, "/ipfs/kad/1.0.0\n") &&
+	            libp2p_net_multistream_read_protocol(s, proto, sizeof(proto))) {
+	            if (strcmp(proto, "/ipfs/kad/1.0.0\n") == 0)
+	                kad_ok = 1;
+	            else if (libp2p_net_multistream_write_protocol(s, "/ipfs/lan/kad/1.0.0\n") &&
+	                     libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) &&
+	                     strcmp(proto, "/ipfs/lan/kad/1.0.0\n") == 0)
+	                kad_ok = 1;
+	        }
+	        kad_ok;
+	    })) {
 		unsigned char* buf = NULL;
 		size_t buf_size = 0;
 		if (libp2p_routing_dht_protobuf_message(message, &buf, &buf_size)) {
+			{
+				char hex[256] = {0};
+				size_t hn = 0;
+				for (size_t hi = 0; hi < buf_size && hn < sizeof(hex) - 4; hi++)
+					hn += snprintf(hex + hn, sizeof(hex) - hn, "%02x ", buf[hi]);
+				DBG_SCOPE("online", "dht_v2: encoded kad msg %zu bytes: %s\n", buf_size, hex);
+			}
 			uint8_t prefix[12];
 			size_t prefix_len = 0;
 			varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);

@@ -103,3 +103,101 @@ at the suspected boundary (a temporary fprintf in the codec), and decode
 suspect strings by hand (python base58/base64 one-liners). The #51
 wire-id corruption chain (right-aligned base58 decode + NUL-inclusive
 id_size) was invisible at every API level and obvious in one hex dump.
+
+## Interop / protocol debugging (the #11/#14 playbook, 2026-12-06)
+
+How the IPNS-over-DHT six-bug chain and the observedAddr regression were
+cracked. Use this order — each step exists because guessing instead cost
+hours.
+
+### 1. The peer's source is the spec; your comments are rumors
+
+Our kad codec carried a confident comment ("go kad pb: key = 8") that was
+wrong for YEARS — every field number was off (go: key=2 record=3
+closerPeers=8 providerPeers=9). One read of the actual proto settled it:
+
+```bash
+# dependency source on disk (kubo/boxo/go-libp2p module cache):
+find ~/go/pkg/mod/github.com/libp2p -maxdepth 1 -name "go-libp2p-kad-dht*"
+cat ~/go/pkg/mod/github.com/ipfs/boxo@<ver>/ipns/pb/record.proto
+# or fetch the exact tag:
+curl -s https://raw.githubusercontent.com/libp2p/go-libp2p-kad-dht/v0.42.2/pb/dht.proto
+```
+
+Read the CONSUMER of your bytes, not the producer: kubo's PUT validator
+(`ipns.NameFromRoutingKey` → `peer.IDFromBytes`) defined the routing-key
+contract (BINARY multihash) — boxo's own comment says it verbatim ("we
+append raw multihash bytes (no multibase)"). Grep the dependency tree for
+the error STRING you receive; it lands you on the exact check.
+
+### 2. The peer's debug log names each failing layer — peel the onion
+
+Run kubo with subsystem debug and fix errors ONE AT A TIME; each fix
+reveals the next layer. The #11 chain fell exactly this way:
+
+```bash
+GOLOG_LOG_LEVEL="*=error,dht=debug,ipns=debug" ipfs daemon
+```
+
+- GOTCHA: the `*=` prefix is load-bearing. `GOLOG_LOG_LEVEL="error,dht=debug"`
+  silently no-ops and you conclude "kubo logs nothing" (we did, for two
+  probe rounds).
+- Kubo's messages were the spec: "handlePutValue but no key was provided"
+  (message-level key missing), "validating record: name is invalid"
+  (routing key not binary), "key not found: \"TTL\"" (signed CBOR missing
+  TTL), `parsing time "...Z00:00": extra text: "00:00"` (malformed
+  RFC3339). Each names the next fix verbatim.
+- Our side symmetrically: `DEBUG_online=true DEBUG_dht_serve=true ...`
+  (DBG_SCOPE scopes, see AGENTS.md), plus TEMPORARY hexdumps at the codec
+  boundary when you need wire truth (see "Wire-level truth" above).
+- Logs containing binary keys are binary files: `grep -a`.
+
+### 3. Clean-room probes — and their traps
+
+Two daemons, fixed ports, both logs captured, minimal repro in /tmp.
+Traps that each burned a probe round:
+
+- **`pkill -f "$ROOT"` matches NOTHING** — `IPFS_PATH=/tmp/x ipfs daemon`
+  keeps the env var OUT of the command line. Track PIDs (`PID=$!`) and
+  kill by PID. Leaked daemons held the API port; three rounds of results
+  were against a STALE daemon (the log's "bind: address already in use"
+  was the tell). Verify the peer id in the log matches the run's id.
+- **mDNS poisons everything**: the dev box's own daemon mesh-joins test
+  fleets; provider selection then wanders to LAN peers and failure points
+  MOVE between runs (Test 3 → Test 2 → Test 1). Set
+  `Discovery.MDNS.Enabled=false` in every test config. A failing gate that
+  fails at a DIFFERENT step each run is environmental until proven otherwise.
+- **kubo auto-mode DHT on loopback is a CLIENT and serves NOTHING** — it
+  answers multistream `na` to /ipfs/kad/1.0.0 (private-only nodes register
+  /ipfs/lan/kad/1.0.0). Pin `Routing.Type=dhtserver` for DHT gates.
+- **`kill -9` is not a black hole** — the kernel sends FIN and the reader
+  reaps the session without your timeout logic ever running. `kill -STOP`
+  freezes the peer: kernel ACKs TCP, no protocol replies — the true
+  NAT-drop simulation.
+- A 3-byte `na` reply on a multistream negotiation means "protocol not
+  served here" — retry another protocol id on the SAME stream (that's what
+  multistream-select is for).
+
+### 4. Bisect regressions with stash + stepwise re-apply, never guess-revert
+
+The observedAddr work broke kubo fetches with moving failure points. The
+sequence that isolated it in four runs:
+
+1. `git stash` BOTH repos (c-ipfs + c-libp2p), keep only the test-harness
+   fix, rebuild → baseline GREEN (also proves the gate itself is sound).
+2. Pop, re-apply HALF (send-side only) → gate. Green.
+3. Add the second half (the id/1.0.0 read exchange) → gate. RED — poison
+   isolated to a specific mechanism, then reverted for good.
+
+Corollaries: env kill-switches make bisects free (`IPFS_YAMUX_KEEPALIVE=0`
+exonerated the keepalive in one run); a c↔c-only test suite CANNOT catch
+go-parity bugs (go-yamux treats wrong-parity PINGs as ACKs; our reader
+ACKs anything — the keepalive parity bug was invisible until a kubo gate
+ran with `IPFS_YAMUX_KEEPALIVE_MS=2000`).
+
+### 5. Promote the probe to a gate the same day
+
+The /tmp probe that finally went green became
+`test/scripts/test_kubo_ipns_dht.sh` (assertions + PID cleanup + mDNS off
++ dhtserver) wired into helia-interop.yml in the same commit as the fix.
+A bug class that took six layers to peel will regrow without its gate.

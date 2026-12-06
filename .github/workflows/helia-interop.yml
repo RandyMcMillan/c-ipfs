@@ -167,6 +167,8 @@ jobs:
           ./test/scripts/test_mdns.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_api_routes.sh
           ./test/scripts/test_api_routes.sh ./main/ipfs "$KUBO_BIN"
+          chmod +x test/scripts/test_kubo_ipns_dht.sh
+          ./test/scripts/test_kubo_ipns_dht.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_kubo_ipns_pubsub.sh
           ./test/scripts/test_kubo_ipns_pubsub.sh ./main/ipfs "$KUBO_BIN"
           chmod +x test/scripts/test_ipfsignore.sh

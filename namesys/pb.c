@@ -354,6 +354,31 @@ error:
  * comes from base58-decoding the name (peer-id form); Qm-style names get
  * the sha2-256 multihash header re-attached. Returns 1 on success.
  */
+/* The DHT routing key for IPNS is BINARY: "/ipns/" + the raw peer-id
+ * multihash bytes — boxo's ipns.Name.RoutingKey: "we append raw multihash
+ * bytes (no multibase)". Kubo's PUT validator runs peer.IDFromBytes on the
+ * suffix, so any baseXX STRING form (including our older "/ipns/b<b32>")
+ * fails with "validating record: name is invalid" (#11 root cause). */
+int ipfs_namesys_routing_key_binary(const char* name, unsigned char* out, size_t* out_len) {
+	if (name == NULL || out == NULL || out_len == NULL)
+		return 0;
+	const char* id = name;
+	if (strncmp(id, "/ipns/", 6) == 0)
+		id += 6;
+	unsigned char mh[96];
+	unsigned char* p = mh;
+	size_t mh_len = libp2p_crypto_encoding_base58_decode_size(strlen(id));
+	if (mh_len == 0 || mh_len > sizeof(mh) ||
+	    !libp2p_crypto_encoding_base58_decode((unsigned char*)id, strlen(id), &p, &mh_len))
+		return 0;
+	if (6 + mh_len > *out_len)
+		return 0;
+	memcpy(out, "/ipns/", 6);
+	memcpy(out + 6, mh, mh_len);
+	*out_len = 6 + mh_len;
+	return 1;
+}
+
 int ipfs_namesys_routing_key(const char* name, char* out, size_t cap) {
 	if (name == NULL || out == NULL || cap < 16)
 		return 0;

@@ -66,3 +66,7 @@ int ipfs_namesys_pb_ipns_entry_decode(const unsigned char* buffer, size_t buffer
 
 /* kubo's canonical IPNS routing key: "/ipns/b" + base32lower-nopad(mh) */
 int ipfs_namesys_routing_key(const char* name, char* out, size_t cap);
+
+/* BINARY routing key: "/ipns/" + raw multihash bytes (the form kubo
+ * validates and stores under). out must hold at least 6+96 bytes. */
+int ipfs_namesys_routing_key_binary(const char* name, unsigned char* out, size_t* out_len);
