@@ -205,8 +205,8 @@ ifeq ($(HAS_LSQUIC),true)
 libwebsockets: boringssl
 	@if [ -d libwebsockets/build-c-ipfs ] && { \
 		[ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ] || \
-		! grep -q "LWS_WITH_SSL:BOOL=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
-		! grep -q "LWS_WITHOUT_SHARED:BOOL=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+		! grep -q "LWS_WITH_SSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
+		! grep -q "LWS_WITHOUT_SHARED:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
 	}; then \
 		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
 		rm -rf libwebsockets/build-c-ipfs; \
@@ -223,8 +223,8 @@ else
 libwebsockets:
 	@if [ -d libwebsockets/build-c-ipfs ] && { \
 		[ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ] || \
-		! grep -q "LWS_WITH_SSL:BOOL=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
-		! grep -q "LWS_WITHOUT_SHARED:BOOL=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+		! grep -q "LWS_WITH_SSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
+		! grep -q "LWS_WITHOUT_SHARED:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
 	}; then \
 		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
 		rm -rf libwebsockets/build-c-ipfs; \
