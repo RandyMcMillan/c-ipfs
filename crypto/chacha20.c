@@ -3,6 +3,22 @@
 #include <limits.h>
 #include <string.h>
 
+#ifdef HAS_LSQUIC
+/* BoringSSL flavor (the release build): evp.h does NOT declare
+ * EVP_chacha20 — use the native primitive, which is exactly the
+ * counter+nonce shape we want. (v0.2.6 died on this: the wrapper only
+ * ever compiled against OpenSSL headers locally.) */
+#include <openssl/chacha.h>
+
+int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
+                         unsigned long long inlen, const unsigned char *nonce,
+                         unsigned int counter, const unsigned char *key)
+{
+	CRYPTO_chacha_20(out, in, (size_t)inlen, key, nonce, (size_t)counter);
+	return 1;
+}
+#else
+/* OpenSSL flavor: EVP_chacha20, 16-byte iv = LE32 counter || 96-bit nonce. */
 #include <openssl/evp.h>
 
 int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
@@ -11,8 +27,6 @@ int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
 {
 	if (inlen > INT_MAX)
 		return 0;
-	/* EVP_chacha20 (OpenSSL and BoringSSL alike): the 16-byte iv is the
-	 * 32-bit little-endian block counter followed by the 96-bit nonce. */
 	unsigned char iv[16];
 	iv[0] = (unsigned char)(counter & 0xff);
 	iv[1] = (unsigned char)((counter >> 8) & 0xff);
@@ -30,3 +44,4 @@ int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
 	EVP_CIPHER_CTX_free(ctx);
 	return ok && (unsigned long long)outl == inlen;
 }
+#endif
