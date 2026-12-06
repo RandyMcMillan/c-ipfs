@@ -21,7 +21,7 @@ endif
 LFLAGS += -lssl -lcrypto
 endif
 DEPS = 
-OBJS = verify.o verify_impl.o
+OBJS = verify.o verify_impl.o sha256.o aes.o base64.o hkdf_sha256.o hmac_sha256.o chacha20.o
 
 %.o: %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CFLAGS)

@@ -37,6 +37,7 @@
 #include "pubsub/test_ipns_pubsub.h"
 #include "crypto/test_crypto_verify.h"
 #include "crypto/test_sha256_cross.h"
+#include "crypto/test_chacha20_nip44.h"
 #include "crypto/test_secp256k1_nostril.h"
 #include "util/test_weeble.h"
 #include "bitcoin/test_btc_relay.h"
@@ -207,6 +208,8 @@ int build_test_collection() {
 	add_test("test_import_small_file", test_import_small_file, 3);
 	add_test("test_import_large_file", test_import_large_file, 1); // kubo-exact CID since #31
 	add_test("test_sha256_cross_impls", test_sha256_cross_impls, 1);
+	add_test("test_chacha20_rfc8439_vector", test_chacha20_rfc8439_vector, 1);
+	add_test("test_nip44_roundtrip", test_nip44_roundtrip, 1);
 	add_test("test_weeble_zero_height_sentinel", test_weeble_zero_height_sentinel, 1);
 	add_test("test_weeble_is_floored_seconds_per_block", test_weeble_is_floored_seconds_per_block, 1);
 	add_test("test_wobble_cycles_and_wraps_with_height", test_wobble_cycles_and_wraps_with_height, 1);
