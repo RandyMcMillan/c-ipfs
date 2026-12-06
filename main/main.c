@@ -479,6 +479,11 @@ int main(int argc, char** argv) {
 			case (VERSION):
 				printf("c-ipfs version %s\n", C_IPFS_VERSION);
 				printf("Repo version 18 (Kubo-compatible)\n");
+				/* Verified-compat report: only claim what the interop gates
+				 * continuously prove (helia-interop.yml runs the kubo binary-
+				 * swap suite on every push). */
+				printf("Interop: kubo v0.43.0 profile %s (gate-verified: dag/unixfs bitswap, pubsub, IPNS, relay v2, CAR, identify, API)\n",
+				       "c-ipfs-kubo-v0.43");
 				retVal = 1;
 				break;
 			default:
