@@ -21,8 +21,8 @@ LFLAGS += -lstdc++
 endif
 else
 ifeq ($(shell uname -s),Darwin)
-CFLAGS += -I/opt/homebrew/opt/openssl/include
-LFLAGS += -L/opt/homebrew/opt/openssl/lib
+CFLAGS += -I/opt/homebrew/opt/openssl@3/include
+LFLAGS += -L/opt/homebrew/opt/openssl@3/lib
 endif
 LFLAGS += -lcurl -lz -lssl -lcrypto ../secp256k1/.libs/libsecp256k1.a
 endif
@@ -128,24 +128,24 @@ test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LI
 NOSTR_LIB = ../c-libnostr/build/libnostr.a
 
 test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB)
-	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
+	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
 
 # NIP-01 sign/verify probe for the JS (nostr-tools) interop round-trip;
 # driven by test/scripts/test_nostr_interop.sh
 test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB)
-	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
+	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
 
 # signed kind-1 event generator (legacy event API) for the relay gate;
 # driven by test/scripts/test_nostr_relay.sh
 test_nostr_event_gen: nostr/test_nostr_event_gen.c
-	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o ../secp256k1/.libs/libsecp256k1.a -L/opt/homebrew/opt/openssl/lib -lssl -lcrypto -lpthread
+	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o ../secp256k1/.libs/libsecp256k1.a -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -lpthread
 
 all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen test_nostr_stream_client
 
 # secp256k1 cross-verification: libsecp256k1 vs linked SSL library
 OPENSSL_LDFLAGS =
 ifeq ($(shell uname -s),Darwin)
-OPENSSL_LDFLAGS += -L/opt/homebrew/opt/openssl/lib
+OPENSSL_LDFLAGS += -L/opt/homebrew/opt/openssl@3/lib
 endif
 SECP256K1_LDFLAGS = -L../secp256k1/.libs -lsecp256k1
 

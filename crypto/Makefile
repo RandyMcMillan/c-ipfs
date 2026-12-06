@@ -15,8 +15,8 @@ LFLAGS += -lstdc++
 endif
 else
 ifeq ($(shell uname -s),Darwin)
-CFLAGS += -I/opt/homebrew/opt/openssl/include
-LFLAGS += -L/opt/homebrew/opt/openssl/lib
+CFLAGS += -I/opt/homebrew/opt/openssl@3/include
+LFLAGS += -L/opt/homebrew/opt/openssl@3/lib
 endif
 LFLAGS += -lssl -lcrypto
 endif

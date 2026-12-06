@@ -195,11 +195,37 @@ secp256k1:
 	@# precomputed_ecmult_gen.o exists — bitten on M1 twice).
 	cd secp256k1 && $(MAKE) -j1
 
-libwebsockets:
+# lws WITH TLS (wss dial + nostr relay publish need it). Per-flavor TLS:
+# HAS_LSQUIC builds compile lws against vendored BoringSSL (-DLWS_WITH_BORINGSSL
+# selects lws's boringssl code paths; one TLS stack in the binary, fully
+# static, no openssl runtime dep). OpenSSL-flavor builds use Homebrew
+# openssl@3 — the SAME major the link line uses; the unversioned
+# /opt/homebrew/opt/openssl now points at @4 and mixing 3/4 is a franken.
+ifeq ($(HAS_LSQUIC),true)
+libwebsockets: boringssl
 	@if [ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ]; then \
-		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=OFF -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON -DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
+		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF -DLWS_WITH_BORINGSSL=ON \
+			-DLWS_OPENSSL_INCLUDE_DIRS=$(PWD)/boringssl/include \
+			-DLWS_OPENSSL_LIBRARIES="$(PWD)/boringssl/build-c-ipfs/libssl.a;$(PWD)/boringssl/build-c-ipfs/libcrypto.a" \
+			-DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
+			-DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
 		cmake --build libwebsockets/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
+else
+libwebsockets:
+	@if [ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ]; then \
+		case "$$(uname -s)" in \
+		Darwin) SSL_PREFIX=$$(brew --prefix openssl@3) ;; \
+		*) SSL_PREFIX=/usr ;; \
+		esac; \
+		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF \
+			-DLWS_OPENSSL_INCLUDE_DIRS="$$SSL_PREFIX/include" \
+			-DLWS_OPENSSL_LIBRARIES="$$SSL_PREFIX/lib/libssl.$(shell [ "$$(uname -s)" = Darwin ] && echo dylib || echo so);$$SSL_PREFIX/lib/libcrypto.$(shell [ "$$(uname -s)" = Darwin ] && echo dylib || echo so)" \
+			-DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
+			-DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
+		cmake --build libwebsockets/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
+	fi
+endif
 
 # -Wno-stringop-overflow is GCC-only; clang++ rejects it under BoringSSL's
 # -Werror, so only pass it when the C++ compiler cmake will use accepts it.
