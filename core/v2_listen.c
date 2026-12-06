@@ -11,6 +11,7 @@
 #include "libp2p/crypto/encoding/base58.h"
 #include "libp2p/conn/noise.h"
 #include "libp2p/conn/yamux.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "libp2p/identify/identify.h"
 #include "libp2p/identify/identify_v2.h"
 #include "libp2p/identify/identify_v2_ipfs.h"
@@ -110,11 +111,23 @@ int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int
 {
     int n = 0;
     pthread_mutex_lock(&g_v2_sessions_lock);
-    for (struct v2_listen_session_entry *e = g_v2_sessions; e && n < max; e = e->next) {
-        if (node != NULL && e->node != node)
+    struct v2_listen_session_entry **pp = &g_v2_sessions;
+    while (*pp && n < max) {
+        struct v2_listen_session_entry *e = *pp;
+        /* evict corpses lazily (#6) — see the dial-side snapshot */
+        if (libp2p_yamux_session_is_closed(e->session)) {
+            *pp = e->next;
+            free(e->peer_id);
+            free(e);
             continue;
+        }
+        if (node != NULL && e->node != node) {
+            pp = &e->next;
+            continue;
+        }
         snprintf(ids[n], 128, "%s", e->peer_id);
         n++;
+        pp = &e->next;
     }
     pthread_mutex_unlock(&g_v2_sessions_lock);
     return n;
@@ -140,6 +153,18 @@ struct YamuxSession *ipfs_v2_listen_session_take(const char *peer_id)
     }
     pthread_mutex_unlock(&g_v2_sessions_lock);
     return s;
+}
+
+void ipfs_v2_listen_goaway_all(void)
+{
+    /* #6 graceful shutdown: GO_AWAY every live inbound session so peers see
+     * a clean close. The registry borrows the sessions — owners tear down
+     * through their normal paths (goaway is the single-closer CAS; a racing
+     * unregister just waits on the lock). */
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    for (struct v2_listen_session_entry *e = g_v2_sessions; e; e = e->next)
+        libp2p_yamux_session_goaway(e->session, 0);
+    pthread_mutex_unlock(&g_v2_sessions_lock);
 }
 
 int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
@@ -881,6 +906,7 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct Ipf
         noise_stream->close(noise_stream);
         return 0;
     }
+    ipfs_v2_yamux_keepalive_default(yamux_sess);
 
     /* 4. Hand the session off to a background thread so the caller can accept
      *    more connections. The thread keeps the Yamux session alive and

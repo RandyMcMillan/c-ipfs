@@ -17,6 +17,8 @@
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/bootstrap.h"
 #include "ipfs/core/api_kubo_rpc.h"
+#include "ipfs/core/v2_listen.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
 #include "ipfs/repo/init.h"
 #include "libp2p/utils/logger.h"
@@ -143,6 +145,10 @@ int ipfs_daemon_start(char* repo_path) {
     retVal = 1;
     exit:
 	libp2p_logger_debug("daemon", "Cleaning up daemon processes for %s\n", repo_path);
+	/* #6: GO_AWAY every live session (both registries) so peers see a clean
+	 * close instead of a TCP reset on daemon shutdown. */
+	ipfs_v2_listen_goaway_all();
+	ipfs_v2_dial_goaway_all();
     // clean up
     if (ma != NULL)
     	multiaddress_free(ma);

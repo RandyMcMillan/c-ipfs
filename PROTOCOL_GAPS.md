@@ -76,19 +76,12 @@
 ## P1 — Production-Grade Node Requirements
 
 ### 6. Yamux Window Updates & Ping/GoAway
+- **Status update (2026-12-06):** `DONE` — the remaining polish landed. (a) **Keepalive**: `libp2p_yamux_session_start_keepalive` (c-libp2p) — per-session thread pinging on an interval (default 30s = go-yamux's KeepAliveInterval, which kubo runs by default; `IPFS_YAMUX_KEEPALIVE=0` disables, `IPFS_YAMUX_KEEPALIVE_MS` overrides — gates use 200ms). A failed ping goaways the session so the self-healing re-dial engages instead of trusting a zombie. Wired on all long-lived session creation sites (dial bridge ×2, pubsub mesh, v2 listener-accepted); one-shot CLI ping sessions stay bare. Ping calls are now serialized (`ping_call_mutex`) — the single ack slot could otherwise steal a concurrent pinger's ack. The thread holds its own session refcount; `session_free` signals stop and the final release joins (self-join guarded). (b) **GO_AWAY on shutdown**: `ipfs_v2_listen_goaway_all` + `ipfs_v2_dial_goaway_all` run in the daemon exit path — peers see a clean close, not a TCP reset. (c) **Corpse eviction**: closed sessions are now evicted lazily from both session registries (snapshots + the `dial_cached` hit path — which previously would hand out a keepalive-reaped corpse). (d) **Latent bug found by the gate: `/api/v0/shutdown` was a STUB** — it answered "Shutdown initiated" and did nothing; `ipfs shutdown` never actually stopped the daemon. The handler now spawns a 200ms-delayed worker → `ipfs_daemon_stop()` → RPC listener + null loop exit → the join runs the exit path. Gate: `test/scripts/test_yamux_keepalive.sh` — idle session survives 15 keepalive cycles; a STOP-frozen peer (true black hole: kernel ACKs TCP but no yamux PING-ACK — kill -9 would send FIN and prove nothing) is reaped via ping timeout; graceful shutdown drops the session on the peer.
 - **Status update (2026-11-30):** `done (v2)` — the v2 yamux (`c-libp2p/v2/src/conn/yamux.c`) is the live implementation and kubo+Helia-verified: WINDOW_UPDATE flow control, SYN-ACK (with the 1s deadline shim for JS-yamux), FIN on DATA and on WINDOW_UPDATE frames (js-yamux), RST handling, PING answered (`yamux_handle_control_frame`), GO_AWAY terminates the session cleanly. Remaining polish: we never INITIATE keepalive pings (idle-session liveness relies on the peer) and never send GO_AWAY on shutdown. The legacy v1 yamux (`c-libp2p/yamux/`) is only used by the legacy dialer.
 
 ### 7. DNSADDR Bootstrap Resolution
 - **Status update (2026-09-04):** c-ipfs now recursively resolves dnsaddr TXT records and materializes /dns4 records into IP4 peers with peer IDs (`transport/dnsaddr_resolver.c`, `repo/config/bootstrap_peers.c`). Remaining: wire the resolver robustly into bootstrap peer construction and tests.
 - **Status:** `partial` — recursive DNSADDR resolver runs from bootstrap peer construction and now materializes `/dns4` records into `/ip4` peers with peer IDs (`repo/config/bootstrap_peers.c`, `transport/dnsaddr_resolver.c`). Remaining: end-to-end targeted tests.
-- **Root cause:** c-multiaddr does not have a `dnsaddr` protocol code.
-- **What Kubo does:** Resolves `/dnsaddr/bootstrap.libp2p.io` via DNS TXT records to discover actual peer multiaddrs at runtime.
-- **What we need:**
-  1. Add `dnsaddr` (code 56) to `c-libp2p/c-multiaddr/protocols.c` and `protoutils.c`.
-  2. Implement DNS TXT resolution in `core/bootstrap_dns.c` (user provided a resolver scaffold).
-  3. Wire resolved IP4 multiaddrs into the bootstrap loop.
-- **Files:** `c-libp2p/c-multiaddr/protocols.c`, `c-libp2p/c-multiaddr/protoutils.c`, `core/bootstrap_impl.c`, `repo/config/bootstrap_peers.c`
-- **Complexity:** Low-Medium
 
 ### 8. Kademlia DHT Standard Compliance
 - **Status (2026-12-01, late):** `iterative lookup + stranger fetch WORKING — test_dht_chain.sh green` — the 3-node acceptance chain (A↔B↔C, A and C never connected) passes: A's FindProviders iterates through B, dials stranger C on demand, and fetches the block byte-exact. Landed to get there:

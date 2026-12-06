@@ -1452,6 +1452,7 @@ static struct Libp2pV2Stream *pubsub_connect(struct IpfsNode *node, const char *
         noise->close(noise);
         return NULL;
     }
+    ipfs_v2_yamux_keepalive_default(session);
     struct Libp2pV2Stream *s = libp2p_yamux_stream_open(session);
     if (s == NULL) {
         libp2p_yamux_session_free(session);

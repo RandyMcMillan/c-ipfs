@@ -2,6 +2,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <pthread.h>
 #include <curl/curl.h>
 #include "libp2p/utils/debug.h"
 #include "libp2p/crypto/encoding/base64.h"
@@ -13,6 +14,7 @@
 #include "ipfs/bitcoin/btc_relay.h"
 #include "libp2p/net/ws.h"
 #include "ipfs/core/v2_listen.h"
+#include "ipfs/core/daemon.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/blocks/blockstore.h"
 #include "ipfs/cid/cid.h"
@@ -1841,6 +1843,20 @@ static int ipfs_core_http_process_dns(struct IpfsNode* local_node, struct HttpRe
 	return 1;
 }
 
+/* The handler only builds the response; the actual stop runs on a detached
+ * worker after a short delay so the HTTP response flushes before the
+ * listener sockets go down (kubo does the same async dance). Before this,
+ * /api/v0/shutdown answered "Shutdown initiated" and did NOTHING — the
+ * daemon survived its own shutdown command. */
+static void* http_shutdown_worker(void* arg) {
+	(void)arg;
+	usleep(200 * 1000);
+	ipfs_daemon_stop(); /* signals the RPC listener + the null loop; the
+	                     * daemon's join then runs the exit path (#6
+	                     * goaway-all, api_stop, node free) */
+	return NULL;
+}
+
 static int ipfs_core_http_process_shutdown(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)local_node;
 	(void)request;
@@ -1857,6 +1873,9 @@ static int ipfs_core_http_process_shutdown(struct IpfsNode* local_node, struct H
 	}
 	strcpy((char*)res->bytes, msg);
 	res->bytes_size = strlen(msg);
+	pthread_t tid;
+	if (pthread_create(&tid, NULL, http_shutdown_worker, NULL) == 0)
+		pthread_detach(tid);
 	return 1;
 }
 

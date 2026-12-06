@@ -379,6 +379,7 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
         noise_stream->close(noise_stream);
         return -ENOMEM;
     }
+    ipfs_v2_yamux_keepalive_default(session);
 
     /* Identify exchange: libp2p Identify opens one stream in each direction.
      *  - outbound stream: we open it, negotiate /ipfs/id/1.0.0, and send our Identify.
@@ -712,11 +713,23 @@ int ipfs_v2_dial_sessions_snapshot(struct IpfsNode *node, char ids[][128], int m
 {
     int n = 0;
     pthread_mutex_lock(&g_v2_sessions_lock);
-    for (struct v2_session_entry* e = g_v2_sessions; e != NULL && n < max; e = e->next) {
-        if (node != NULL && e->node != node)
+    struct v2_session_entry** pp = &g_v2_sessions;
+    while (*pp != NULL && n < max) {
+        struct v2_session_entry* e = *pp;
+        /* evict corpses lazily (#6): a keepalive/goaway'd session must not
+         * keep its peer in swarm/peers or be handed to the next dial */
+        if (libp2p_yamux_session_is_closed(e->session)) {
+            *pp = e->next;
+            free(e);
+            continue;
+        }
+        if (node != NULL && e->node != node) {
+            pp = &e->next;
             continue; /* sessions are per-node (#49: N in-process nodes) */
+        }
         snprintf(ids[n], 128, "%s", e->peer_id);
         n++;
+        pp = &e->next;
     }
     pthread_mutex_unlock(&g_v2_sessions_lock);
     return n;
@@ -836,6 +849,36 @@ static struct YamuxSession* v2_cache_take(const char* peer_id) {
     return s;
 }
 
+void ipfs_v2_yamux_keepalive_default(struct YamuxSession* session) {
+    if (session == NULL)
+        return;
+    const char* off = getenv("IPFS_YAMUX_KEEPALIVE");
+    if (off != NULL && strcmp(off, "0") == 0)
+        return;
+    uint32_t interval = 30000; /* go-yamux KeepAliveInterval default */
+    const char* ms = getenv("IPFS_YAMUX_KEEPALIVE_MS");
+    if (ms != NULL && ms[0] != 0) {
+        long v = strtol(ms, NULL, 10);
+        if (v >= 100)
+            interval = (uint32_t)v;
+    }
+    libp2p_yamux_session_start_keepalive(session, interval);
+}
+
+void ipfs_v2_dial_goaway_all(void) {
+    /* Goaway under the lock: goaway never takes g_v2_sessions_lock itself
+     * (a racing unregister from a dying reader just waits for us), and the
+     * registry only borrows the sessions — owners free through their
+     * normal teardown paths. */
+    pthread_mutex_lock(&g_v2_sessions_lock);
+    struct v2_session_entry* e = g_v2_sessions;
+    while (e != NULL) {
+        libp2p_yamux_session_goaway(e->session, 0);
+        e = e->next;
+    }
+    pthread_mutex_unlock(&g_v2_sessions_lock);
+}
+
 /* Dial bypassing the session cache (DCUtR hole-punch dial). On success the
  * new direct session is the cached one and any superseded session is shut
  * down (goaway; its accept loop performs the final release). On failure the
@@ -875,14 +918,24 @@ int ipfs_v2_dial_cached(const char* multiaddr_str, const char* peer_id, void* pr
 
     if (peer_id != NULL && peer_id[0] != 0) {
         pthread_mutex_lock(&g_v2_sessions_lock);
-        for (struct v2_session_entry* e = g_v2_sessions; e != NULL; e = e->next) {
+        struct v2_session_entry** pp = &g_v2_sessions;
+        while (*pp != NULL) {
+            struct v2_session_entry* e = *pp;
             if (strcmp(e->peer_id, peer_id) == 0) {
+                if (libp2p_yamux_session_is_closed(e->session)) {
+                    /* keepalive/goaway reaped it (#6) — evict the corpse and
+                     * fall through to a fresh dial instead of handing it out */
+                    *pp = e->next;
+                    free(e);
+                    break;
+                }
                 pthread_mutex_unlock(&g_v2_sessions_lock);
                 libp2p_v2_logger_info("v2-bridge", "reusing cached v2 session for %s\n", peer_id);
                 if (out_session != NULL)
                     *out_session = e->session;
                 return 0;
             }
+            pp = &e->next;
         }
         pthread_mutex_unlock(&g_v2_sessions_lock);
     }
@@ -958,6 +1011,7 @@ int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const c
         noise_stream->close(noise_stream);
         return -ENOMEM;
     }
+    ipfs_v2_yamux_keepalive_default(session);
 
     /* Start the client accept loop BEFORE pushing our Identify. The accept loop
      * echoes the peer's inbound streams; if the peer (e.g. another c-ipfs

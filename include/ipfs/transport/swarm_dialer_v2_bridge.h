@@ -68,6 +68,16 @@ int ipfs_v2_dial_sessions_snapshot(struct IpfsNode *node, char ids[][128], int m
  * reference — the cache owns it. */
 struct YamuxSession* ipfs_v2_dial_session_find(struct IpfsNode *node, const char* peer_id);
 
+/* #6: go-yamux-style keepalive for long-lived sessions (kubo enables it by
+ * default). IPFS_YAMUX_KEEPALIVE=0 disables; IPFS_YAMUX_KEEPALIVE_MS
+ * overrides the 30000ms default (gates use short intervals). Idempotent. */
+void ipfs_v2_yamux_keepalive_default(struct YamuxSession *session);
+
+/* #6: graceful-shutdown pass — GO_AWAY every cached dial session so peers
+ * see a clean close instead of a TCP reset. Sessions are owned elsewhere;
+ * this only signals (goaway is the single-closer CAS). */
+void ipfs_v2_dial_goaway_all(void);
+
 /* Dial bypassing the session cache (DCUtR punch): on success the new direct
  * session replaces any cached one and the superseded session is shut down;
  * on failure the old session is restored so the relayed path survives. */

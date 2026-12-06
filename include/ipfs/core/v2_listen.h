@@ -90,6 +90,10 @@ struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const ch
  * the count. Lets swarm/peers reflect v2 listener state. */
 int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max);
 
+/* #6 graceful shutdown: GO_AWAY every live inbound session (borrows — the
+ * owners' normal teardown frees). */
+void ipfs_v2_listen_goaway_all(void);
+
 /* Remove + return the inbound session for peer_id (NULL if none). The
  * caller shuts it down — DCUtR upgrade closes the superseded relayed
  * connection (#24 remnant). Do NOT free it: the listener session thread
