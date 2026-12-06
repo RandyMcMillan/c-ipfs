@@ -6,6 +6,60 @@
 //!                    instructions if libipfs.a has not been built.
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
+
+/// The release whose libipfs.a this crate version links by default.
+/// Bumped alongside crate releases.
+const LIBIPFS_RELEASE: &str = "0.3.1";
+
+fn download_pinned_archive() -> PathBuf {
+    let asset = match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin_arm64",
+        ("macos", "x86_64") => "darwin_amd64",
+        ("linux", "x86_64") => "linux_amd64",
+        (os, arch) => panic!(
+            "no prebuilt libipfs.a for {os}/{arch} — set CIPFS_LIB_DIR to a \
+             dir containing a locally built libipfs.a (make libipfs.a)"
+        ),
+    };
+    let name = format!("libipfs_{LIBIPFS_RELEASE}_{asset}");
+    let dl = PathBuf::from(env::var("OUT_DIR").unwrap()).join("libipfs-dl");
+    // the tarball contains its own top-level dir of the same name
+    let unpacked = dl.join(&name);
+    let archive = unpacked.join("lib/libipfs.a");
+    if archive.exists() {
+        return unpacked; // cached from a previous build
+    }
+    let base = format!(
+        "https://github.com/RandyMcMillan/c-ipfs/releases/download/v{LIBIPFS_RELEASE}"
+    );
+    std::fs::create_dir_all(&dl).unwrap();
+    for f in [format!("{name}.tar.gz"), format!("{name}.tar.gz.sha256")] {
+        let st = Command::new("curl")
+            .args(["-sSfL", "-o"])
+            .arg(dl.join(&f))
+            .arg(format!("{base}/{f}"))
+            .status()
+            .expect("curl (required for the libipfs.a download fallback)");
+        assert!(st.success(), "download failed: {f}");
+    }
+    let st = Command::new("shasum")
+        .args(["-a", "256", "-c"])
+        .arg(format!("{name}.tar.gz.sha256"))
+        .current_dir(&dl)
+        .status()
+        .expect("shasum");
+    assert!(st.success(), "sha256 verification failed for {name}.tar.gz");
+    let st = Command::new("tar")
+        .arg("-xzf")
+        .arg(dl.join(format!("{name}.tar.gz")))
+        .current_dir(&dl)
+        .status()
+        .expect("tar");
+    assert!(st.success(), "unpack failed");
+    assert!(archive.exists(), "archive missing after unpack");
+    unpacked
+}
 
 fn main() {
     println!("cargo:rerun-if-env-changed=CIPFS_LIB_DIR");
@@ -16,20 +70,21 @@ fn main() {
             vec![p.clone(), p.join("lib")]
         }
         Err(_) => {
+            // In-repo build: use the repo root's libipfs.a when present.
             let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
                 .join("../..")
                 .canonicalize()
                 .expect("repo root");
-            if !root.join("libipfs.a").exists() {
-                panic!(
-                    "libipfs.a not found at {} — run `make libipfs.a` at the \
-                     c-ipfs repo root, or set CIPFS_LIB_DIR to a dir \
-                     containing it (e.g. an unpacked libipfs_<ver>_<os>_<arch> \
-                     release asset)",
-                    root.display()
-                );
+            if root.join("libipfs.a").exists() {
+                vec![root]
+            } else {
+                // crates.io consumer path: download the pinned release
+                // archive for this platform and verify it against the
+                // release's sha256 sidecar (same trust shape as the
+                // Homebrew formula).
+                let unpacked = download_pinned_archive();
+                vec![unpacked.clone(), unpacked.join("lib")]
             }
-            vec![root]
         }
     };
     for d in &search {

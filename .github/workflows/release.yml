@@ -545,6 +545,54 @@ jobs:
         shell: bash
         run: gh release upload "$TAG" dist/*.pkg dist/*.pkg.sha256 dist/*.pkg.sig dist/*.pkg.pem dist/*.dmg dist/*.dmg.sha256 dist/*.dmg.sig dist/*.dmg.pem --clobber
 
+  # crates.io publish: cipfs-sys then cipfs (the crates.io consumer path
+  # downloads the pinned release archive in build.rs — dry-run verified).
+  # Skips cleanly when CARGO_REGISTRY_TOKEN is not configured; tolerates
+  # "already uploaded" so re-runs of the same tag stay green. crates.io
+  # versions are forever — this only runs on tags, after every build leg
+  # (and its wss smoke) is green.
+  publish-crates:
+    needs: [verify, build]
+    if: startsWith(github.ref, 'refs/tags/')
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+
+      - name: cargo publish (cipfs-sys, then cipfs)
+        working-directory: rust
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          set -e
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "CARGO_REGISTRY_TOKEN not configured; skipping crates.io publish"
+            exit 0
+          fi
+          publish() {
+            local pkg="$1"
+            for attempt in 1 2 3 4 5; do
+              out=$(cargo publish --locked -p "$pkg" 2>&1) && { echo "$out" | tail -2; return 0; }
+              if echo "$out" | grep -q "already.*uploaded\|already exists"; then
+                echo "$pkg: already published; continuing"
+                return 0
+              fi
+              echo "$out" | tail -3
+              echo "retry $attempt for $pkg (index propagation?)"
+              sleep 25
+            done
+            echo "error: cargo publish $pkg failed after retries"
+            return 1
+          }
+          publish cipfs-sys
+          sleep 30   # let the index propagate before the dependent crate
+          publish cipfs
+
   # Release announcement to nostr: a kind-1 note with the asset checksums
   # and release link, plus NIP-34 git events — kind 30617 (repo
   # announcement, parameterized replaceable so each release refreshes it)

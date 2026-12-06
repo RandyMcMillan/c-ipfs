@@ -7,4 +7,4 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-cipfs-sys = { path = "../cipfs-sys" }
+cipfs-sys = { path = "../cipfs-sys", version = "0.3.3" }

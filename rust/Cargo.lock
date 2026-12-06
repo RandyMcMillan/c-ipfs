@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "cipfs"
-version = "0.3.1"
+version = "0.3.3"
 dependencies = [
  "cipfs-sys",
 ]
 
 [[package]]
 name = "cipfs-sys"
-version = "0.3.1"
+version = "0.3.3"
