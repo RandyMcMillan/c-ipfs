@@ -1,0 +1,61 @@
+name: Rust crate
+
+# The gnostr-pool migration rides this crate — keep it green against the
+# RELEASED libipfs.a asset (the exact bytes consumers link), not a local
+# build. Bump CIPFS_PINNED when a new release should become the tested
+# artifact.
+on:
+  push:
+    branches: [master, main]
+    paths: ['rust/**', 'include/ipfs/ffi/ffi.h', 'scripts/check_rust_bindings.sh', '.github/workflows/rust.yml']
+  pull_request:
+    paths: ['rust/**', 'include/ipfs/ffi/ffi.h']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CIPFS_PINNED: '0.3.1'
+
+jobs:
+  test:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: linux_amd64
+          - os: macos-latest
+            asset: darwin_arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: Install build deps (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev
+
+      - name: Download + verify the pinned libipfs release asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          gh release download "v${CIPFS_PINNED}" -R "$GITHUB_REPOSITORY" \
+            -p "libipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz*" -D "$RUNNER_TEMP/dist" --clobber
+          (cd "$RUNNER_TEMP/dist" && shasum -a 256 -c "libipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz.sha256")
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/dist/libipfs_${CIPFS_PINNED}_${{ matrix.asset }}.tar.gz"
+          echo "CIPFS_LIB_DIR=$RUNNER_TEMP/libipfs_${CIPFS_PINNED}_${{ matrix.asset }}" >> "$GITHUB_ENV"
+
+      - name: Bindings freshness (header <-> bindings)
+        shell: bash
+        run: bash scripts/check_rust_bindings.sh
+
+      - name: cargo test (against the released archive)
+        shell: bash
+        working-directory: rust
+        run: |
+          cargo test --locked 2>&1
