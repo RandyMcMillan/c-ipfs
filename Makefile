@@ -195,6 +195,17 @@ secp256k1:
 	@# precomputed_ecmult_gen.o exists — bitten on M1 twice).
 	cd secp256k1 && $(MAKE) -j1
 
+define lws_stale
+	@if [ -d libwebsockets/build-c-ipfs ] && { \
+		[ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ] || \
+		! grep -q "LWS_WITH_SSL:BOOL=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
+		! grep -q "LWS_WITHOUT_SHARED:BOOL=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+	}; then \
+		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
+		rm -rf libwebsockets/build-c-ipfs; \
+	fi
+endef
+
 # lws WITH TLS (wss dial + nostr relay publish need it). Per-flavor TLS:
 # HAS_LSQUIC builds compile lws against vendored BoringSSL (-DLWS_WITH_BORINGSSL
 # selects lws's boringssl code paths; one TLS stack in the binary, fully
@@ -203,6 +214,7 @@ secp256k1:
 # /opt/homebrew/opt/openssl now points at @4 and mixing 3/4 is a franken.
 ifeq ($(HAS_LSQUIC),true)
 libwebsockets: boringssl
+	$(lws_stale)
 	@if [ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ]; then \
 		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF -DLWS_WITH_BORINGSSL=ON \
 			-DLWS_OPENSSL_INCLUDE_DIRS=$(PWD)/boringssl/include \
@@ -213,6 +225,7 @@ libwebsockets: boringssl
 	fi
 else
 libwebsockets:
+	$(lws_stale)
 	@if [ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ]; then \
 		case "$$(uname -s)" in \
 		Darwin) SSL_INC=$$(brew --prefix openssl@3)/include; \
