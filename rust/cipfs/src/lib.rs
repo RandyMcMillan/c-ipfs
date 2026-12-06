@@ -116,6 +116,36 @@ pub fn init_repo_with_config(path: &Path, config_json: Option<&str>) -> Result<(
     }
 }
 
+/// Generate a nostr keypair; returns the secret key hex.
+pub fn nostr_generate_key() -> Result<String> {
+    unsafe { take_string(sys::ipfs_ffi_nostr_generate_key()) }
+}
+
+/// Derive the x-only public key hex for a secret key hex.
+pub fn nostr_get_public_key(sk: &str) -> Result<String> {
+    let k = cstr(sk)?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_get_public_key(k.as_ptr())) }
+}
+
+/// Sign a nostr event; returns the signed event JSON. created_at is
+/// stamped by the library (the FFI exposes no override — byte-identical
+/// ids against the C c-gnostr are only expected within the same second).
+pub fn nostr_event_sign(sk: &str, content: &str, kind: i32) -> Result<String> {
+    let k = cstr(sk)?;
+    let c = cstr(content)?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_event_sign(k.as_ptr(), c.as_ptr(), kind)) }
+}
+
+/// Verify a signed event JSON: Ok(true) valid, Ok(false) invalid.
+pub fn nostr_event_verify(json: &str) -> Result<bool> {
+    let j = cstr(json)?;
+    match unsafe { sys::ipfs_ffi_nostr_event_verify(j.as_ptr()) } {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(last_error()),
+    }
+}
+
 /// Drain the process-global log ring (malloc'd C side, copied here).
 pub fn get_logs() -> String {
     unsafe { take_string(sys::ipfs_ffi_get_logs()).unwrap_or_default() }

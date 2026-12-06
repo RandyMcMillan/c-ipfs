@@ -1031,37 +1031,50 @@ char* ipfs_ffi_nostr_event_sign(const char* sk, const char* content, int kind) {
         set_error("failed to parse secret key");
         return NULL;
     }
-    struct NostrEvent ev;
-    ipfs_nostr_event_init(&ev);
-    ev.kind = kind;
-    memcpy(ev.pubkey, key.pubkey, 32);
+    /* NostrEvent is ~2MB (embedded tags) — too big for embedder thread
+     * stacks (Rust/tokio default 2MB); heap it. Caught by the rust
+     * alignment tests overflowing a 2MB test thread. */
+    struct NostrEvent *ev = calloc(1, sizeof(*ev));
+    if (!ev) {
+        ipfs_nostr_context_free(ctx);
+        set_error("out of memory");
+        return NULL;
+    }
+    ipfs_nostr_event_init(ev);
+    ev->kind = kind;
+    memcpy(ev->pubkey, key.pubkey, 32);
     if (content) {
-        strncpy(ev.content, content, sizeof(ev.content) - 1);
-        ev.content[sizeof(ev.content) - 1] = '\0';
+        strncpy(ev->content, content, sizeof(ev->content) - 1);
+        ev->content[sizeof(ev->content) - 1] = '\0';
     }
     unsigned char commit_buf[32768];
-    if (!ipfs_nostr_event_commit(&ev, commit_buf, sizeof(commit_buf))) {
+    if (!ipfs_nostr_event_commit(ev, commit_buf, sizeof(commit_buf))) {
+        free(ev);
         ipfs_nostr_context_free(ctx);
         set_error("event commit failed");
         return NULL;
     }
-    if (!ipfs_nostr_event_sign(ctx, &key, &ev)) {
+    if (!ipfs_nostr_event_sign(ctx, &key, ev)) {
+        free(ev);
         ipfs_nostr_context_free(ctx);
         set_error("event sign failed");
         return NULL;
     }
     char* json = malloc(65536);
     if (!json) {
+        free(ev);
         ipfs_nostr_context_free(ctx);
         set_error("out of memory");
         return NULL;
     }
-    if (!ipfs_nostr_event_to_json(&ev, json, 65536)) {
+    if (!ipfs_nostr_event_to_json(ev, json, 65536)) {
         free(json);
+        free(ev);
         ipfs_nostr_context_free(ctx);
         set_error("event json serialization failed");
         return NULL;
     }
+    free(ev);
     ipfs_nostr_context_free(ctx);
     clear_error();
     return json;
@@ -1077,13 +1090,20 @@ int64_t ipfs_ffi_nostr_event_verify(const char* json_str) {
         set_error("failed to create nostr context");
         return -1;
     }
-    struct NostrEvent ev;
-    if (!nostr_event_from_json(json_str, &ev)) {
+    struct NostrEvent *ev = calloc(1, sizeof(*ev));
+    if (!ev) {
+        ipfs_nostr_context_free(ctx);
+        set_error("out of memory");
+        return -1;
+    }
+    if (!nostr_event_from_json(json_str, ev)) {
+        free(ev);
         ipfs_nostr_context_free(ctx);
         set_error("failed to parse event json");
         return -1;
     }
-    int ret = ipfs_nostr_event_verify(ctx, &ev);
+    int ret = ipfs_nostr_event_verify(ctx, ev);
+    free(ev);
     ipfs_nostr_context_free(ctx);
     clear_error();
     return ret ? 1 : 0;

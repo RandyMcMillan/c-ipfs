@@ -34,6 +34,12 @@ fn main() {
     };
     for d in &search {
         println!("cargo:rustc-link-search=native={}", d.display());
+        // relink when the archive itself changes (a rebuilt libipfs.a must
+        // not be masked by a stale cargo cache)
+        let a = d.join("libipfs.a");
+        if a.exists() {
+            println!("cargo:rerun-if-changed={}", a.display());
+        }
     }
 
     println!("cargo:rustc-link-lib=static=ipfs");
