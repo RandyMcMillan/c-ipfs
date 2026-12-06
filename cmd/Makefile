@@ -17,9 +17,11 @@ ipfs: $(OBJS)
 	$(CC) -o $@ $^ $(LFLAGS)
 	
 all: $(OBJS)
+	$(MAKE) -C c-gnostr
 	cd ipfs; make all;
 
 clean:
+	-$(MAKE) -C c-gnostr clean
 	rm -f *.o
 	cd ipfs; make clean;
 

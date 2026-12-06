@@ -168,6 +168,12 @@ jobs:
         shell: bash
         run: bash test/scripts/test_nostr_cli.sh
 
+      - name: Gate — c-gnostr <-> upstream nostril parity
+        shell: bash
+        run: |
+          make -C cmd/c-gnostr
+          bash test/scripts/test_cgnostr_parity.sh
+
       - name: Publish real c-ipfs test report to Nostr
         if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         shell: bash
