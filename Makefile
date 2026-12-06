@@ -130,22 +130,30 @@ LIBIPFS_ARS = c-libp2p/libp2p.a c-libp2p/c-multihash/libmultihash.a \
 	c-libnostr/build/libnostr.a lmdb/libraries/liblmdb/liblmdb.a \
 	nostril/libsecp256k1.a
 
-# HAS_LSQUIC builds compile tls.c/noise.c against vendored BoringSSL, whose
-# symbols (CBB_*, CBS_*, EVP_AEAD_*, OPENSSL_free-as-function) system OpenSSL
-# does NOT export — the BoringSSL archives must ride inside libipfs.a or
-# embed consumers cannot link (v0.2.1 Linux embed-verify failure). The merge
-# makes the archive C++, so consumers also need -lstdc++ / -lc++. OpenSSL-
-# flavor builds (HAS_LSQUIC unset) have no such refs and must NOT merge
-# BoringSSL — keying on the build flag, not the build dir, keeps a local
-# OpenSSL build on a machine with a stale boringssl dir from going franken.
+# HAS_LSQUIC builds compile tls.c/noise.c against vendored BoringSSL and
+# quic_dial.c against lsquic, whose symbols (CBB_*, EVP_AEAD_*, lsquic_*)
+# system OpenSSL does NOT export and no other listed archive provides —
+# both archives must ride inside libipfs.a or embed consumers cannot link
+# (v0.2.1: boringssl missing; v0.2.2: lsquic missing). liblsquic's own
+# external refs are boringssl + zlib (-lz, already in the consumer line) +
+# libm/libc, so this closes the set. The merge makes the archive C++, so
+# consumers also need -lstdc++ / -lc++. OpenSSL-flavor builds (HAS_LSQUIC
+# unset) have no such refs and must NOT merge these — keying on the build
+# flag, not the build dir, keeps a local OpenSSL build on a machine with
+# stale boringssl/lsquic dirs from going franken.
 ifeq ($(HAS_LSQUIC),true)
-LIBIPFS_ARS += boringssl/build-c-ipfs/libssl.a boringssl/build-c-ipfs/libcrypto.a
+LIBIPFS_ARS += boringssl/build-c-ipfs/libssl.a boringssl/build-c-ipfs/libcrypto.a \
+	lsquic/build-c-ipfs/src/liblsquic/liblsquic.a
 endif
 
 libipfs.a: all
 	rm -f libipfs.a
 ifeq ($(shell uname -s),Darwin)
-	libtool -static -o libipfs.a $(LIBIPFS_OBJS) $(LIBIPFS_ARS)
+	# /usr/bin/libtool ABSOLUTE: CI puts GNU libtool's gnubin on PATH (the
+	# secp256k1 autoconf build needs it), and GNU libtool has no -static —
+	# it ate this recipe on the v0.2.2 macOS legs ("unrecognised option:
+	# '-static'"). Apple's libtool is the one that merges archives.
+	/usr/bin/libtool -static -o libipfs.a $(LIBIPFS_OBJS) $(LIBIPFS_ARS)
 else
 	@rm -f /tmp/libipfs-mri.$$$$; \
 	echo "create libipfs.a" > /tmp/libipfs-mri.$$$$; \
