@@ -24,17 +24,25 @@ linked into. See `docs/SIGNING.md` §"What is NOT signed: libipfs.a".
 ## Link line
 
 ```
-cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -o app
+cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -lstdc++ -o app
 ```
 
-On macOS add the frameworks:
+On macOS:
 
 ```
-cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -framework SystemConfiguration -framework CoreFoundation -o app
+cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -lc++ -framework SystemConfiguration -framework CoreFoundation -o app
 ```
 
-On Linux with OpenSSL 3 from a package manager, `-lssl -lcrypto` resolve as
-usual; on macOS point at Homebrew's (`-L/opt/homebrew/opt/openssl/lib`).
+Two build flavors exist, and the line above covers both:
+
+- **BoringSSL flavor** (`HAS_LSQUIC=true` — the CI/release default): the
+  BoringSSL archives are merged INTO `libipfs.a`, because tls.c/noise.c use
+  BoringSSL-only symbols (`CBB_*`, `EVP_AEAD_*`) that system OpenSSL does
+  not export. `-lstdc++`/`-lc++` is required (BoringSSL is C++);
+  `-lssl -lcrypto` resolve nothing and are harmless.
+- **OpenSSL flavor** (no boringssl build dir): tls.c compiles against
+  system OpenSSL and `-lssl -lcrypto` are load-bearing. On macOS point at
+  Homebrew's (`-L$(brew --prefix openssl@3)/lib`).
 
 ## Symbol naming
 

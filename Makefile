@@ -130,6 +130,18 @@ LIBIPFS_ARS = c-libp2p/libp2p.a c-libp2p/c-multihash/libmultihash.a \
 	c-libnostr/build/libnostr.a lmdb/libraries/liblmdb/liblmdb.a \
 	nostril/libsecp256k1.a
 
+# HAS_LSQUIC builds compile tls.c/noise.c against vendored BoringSSL, whose
+# symbols (CBB_*, CBS_*, EVP_AEAD_*, OPENSSL_free-as-function) system OpenSSL
+# does NOT export — the BoringSSL archives must ride inside libipfs.a or
+# embed consumers cannot link (v0.2.1 Linux embed-verify failure). The merge
+# makes the archive C++, so consumers also need -lstdc++ / -lc++. OpenSSL-
+# flavor builds (HAS_LSQUIC unset) have no such refs and must NOT merge
+# BoringSSL — keying on the build flag, not the build dir, keeps a local
+# OpenSSL build on a machine with a stale boringssl dir from going franken.
+ifeq ($(HAS_LSQUIC),true)
+LIBIPFS_ARS += boringssl/build-c-ipfs/libssl.a boringssl/build-c-ipfs/libcrypto.a
+endif
+
 libipfs.a: all
 	rm -f libipfs.a
 ifeq ($(shell uname -s),Darwin)

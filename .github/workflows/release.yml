@@ -325,17 +325,21 @@ jobs:
               return 0;
           }
           EOF
+          # -lc++/-lstdc++: HAS_LSQUIC builds merge BoringSSL (C++) into the
+          # archive. -lssl/-lcrypto cover OpenSSL-flavor (non-boringssl)
+          # builds; against a boringssl-flavor archive they resolve nothing
+          # and are harmless.
           case "$(uname -s)" in
             Darwin)
               SSL_PREFIX=$(brew --prefix openssl@3 2>/dev/null || echo /opt/homebrew/opt/openssl)
               cc -I"$pkgroot/include" "$t/consumer.c" "$pkgroot/lib/libipfs.a" \
-                -L"$SSL_PREFIX/lib" -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto \
+                -L"$SSL_PREFIX/lib" -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -lc++ \
                 -framework SystemConfiguration -framework CoreFoundation -framework Security \
                 -o "$t/consumer"
               ;;
             Linux)
               cc -I"$pkgroot/include" "$t/consumer.c" "$pkgroot/lib/libipfs.a" \
-                -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -o "$t/consumer"
+                -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto -lstdc++ -o "$t/consumer"
               ;;
           esac
           "$t/consumer"
