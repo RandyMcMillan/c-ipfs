@@ -111,7 +111,8 @@ uninstall:
 #   cc app.o libipfs.a -lpthread -lresolv -lm -lcurl -lz -lssl -lcrypto
 #   (macOS: -framework SystemConfiguration -framework CoreFoundation)
 # ---------------------------------------------------------------------------
-LIBIPFS_OBJS = ffi/*.o blocks/*.o car/*.o cid/*.o cmd/*.o cmd/ipfs/*.o \
+LIBIPFS_OBJS = ffi/*.o blocks/*.o car/*.o cid/*.o cmd/*.o \
+	$(filter-out cmd/ipfs/main.o,$(wildcard cmd/ipfs/*.o)) \
 	commands/*.o commands/cli/*.o core/*.o crypto/*.o datastore/*.o \
 	dnslink/*.o exchange/bitswap/*.o flatfs/*.o importer/*.o ipld/*.o \
 	journal/*.o merkledag/*.o multibase/*.o namesys/*.o nostr/*.o path/*.o \

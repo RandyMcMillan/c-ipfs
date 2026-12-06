@@ -48,3 +48,5 @@ test1.txt
 
 # VCS metadata (top-level .git dir and submodule .git files)
 .git
+
+libipfs.a

@@ -116,3 +116,5 @@ test/test_nostr_event_gen
 test/test_nostr_event_gen.dSYM/
 test/test_nostr_stream_client
 test/test_nostr_stream_client.dSYM/
+
+libipfs.a
