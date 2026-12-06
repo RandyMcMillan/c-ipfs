@@ -10,6 +10,14 @@ on:
 permissions:
   contents: read
 
+# Build the flavor we SHIP (release legs are HAS_LSQUIC/boringssl): the
+# vendored lws's OpenSSL-3 detection is broken on Linux (its check results
+# never gate the 1.0-era code paths), so an openssl-flavor Linux build
+# needs lws surgery that is tracked in PLAN_V1's "both flavors in CI" gate
+# rather than blocking CI on the flavor nobody ships.
+env:
+  HAS_LSQUIC: true
+
 jobs:
   build:
     runs-on: ubuntu-latest

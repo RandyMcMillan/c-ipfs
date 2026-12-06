@@ -60,8 +60,13 @@ its evidence.
   docs/DEBUGGING.md; the SIGBUS-on-shared-LMDB class documented).
 - [ ] Fuzzers (fuzz/) run in CI on a schedule with a seed corpus.
 - [ ] The flavor matrix is CI-covered: HAS_LSQUIC and OpenSSL builds
-  both compile+test (the chacha20/EVP miss and the BoringSSL-archive
-  miss both came from single-flavor local testing).
+  both compile+test (the chacha20/EVP miss, the BoringSSL-archive miss,
+  the event_gen link libs, and the lws genhash/genrsa opaque-struct
+  failures ALL came from single-flavor blindness). Known blocker for
+  the OpenSSL-flavor-Linux leg: the vendored lws's OpenSSL-3 feature
+  detection never gates its 1.0-era code paths (HMAC_CTX/RSA by-value,
+  EVP_MD_CTX_destroy) — needs either upstream lws or real check wiring;
+  Act CI builds the shipped HAS_LSQUIC flavor until then.
 
 ## 5. Distribution & ops (done — keep green)
 
