@@ -1,6 +1,10 @@
 name: Kubo Interoperability
 
 on:
+  # Weekly freshness run: this workflow was dispatch-only and silently went
+  # stale across the v0.1.57-v0.2.6 releases (last run predated them all).
+  schedule:
+    - cron: '41 4 * * 6'
   workflow_dispatch:
     inputs:
       interop_mode:
