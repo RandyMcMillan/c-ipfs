@@ -1,0 +1,39 @@
+# docker/Dockerfile.cross — cross-arch / cross-libc build validation.
+#
+# Driven by .github/workflows/docker-cross.yml (buildx + QEMU). The image
+# build IS the test: make and the smoke run in RUN steps, so a green
+# buildx build means the checked-out tree builds AND runs on that
+# platform/libc combo. Not a shipping artifact.
+#
+# Local reproduction (pick your native arch to avoid QEMU):
+#   docker buildx build --platform linux/arm64 \
+#     --build-arg BASE=alpine:3.21 -f docker/Dockerfile.cross .
+ARG BASE=alpine:3.21
+FROM ${BASE}
+
+# Deps branch on the distro family. bsd-compat-headers is Alpine-only:
+# musl does not ship sys/queue.h, which lsquic needs (glibc ships it).
+RUN set -e; \
+    if [ -f /etc/alpine-release ]; then \
+      apk add --no-cache git bash build-base cmake curl-dev openssl-dev \
+        zlib-dev autoconf automake libtool perl linux-headers \
+        ca-certificates bsd-compat-headers python3 curl; \
+    else \
+      apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake libcurl4-openssl-dev libssl-dev zlib1g-dev \
+        autoconf automake libtool perl ca-certificates python3 curl git \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+WORKDIR /src
+# The context is trimmed by the root .dockerignore: no .git, no host build
+# artifacts. Without .git the version stamp degrades to "unknown" by design
+# (GIT_COMMIT fallback in main/Makefile).
+COPY . .
+
+# Release flavor (BoringSSL + lsquic), the embed archive, then proof the
+# binaries actually execute on this arch/libc.
+RUN make HAS_LSQUIC=true all
+RUN make HAS_LSQUIC=true libipfs.a
+RUN IPFS_PATH=/tmp/smoke ./main/ipfs init >/dev/null \
+ && IPFS_PATH=/tmp/smoke ./main/ipfs version

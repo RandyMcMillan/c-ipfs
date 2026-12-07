@@ -1,25 +1,51 @@
-*.o
-*.a
-*.so
-*.so.*
-*.dylib
-*.la
-*.lo
+# Docker build context trim (docker/Dockerfile.cross + local docker builds).
+# Keep source + submodule source; drop VCS metadata and host build artifacts
+# so a macOS working tree can feed a Linux container build.
 
+# VCS
+**/.git
+
+# objects / archives / shared libs (any level)
+**/*.o
+**/*.d
+**/*.a
+**/*.lo
+**/*.la
+**/.libs
+**/*.so
+**/*.so.*
+**/*.dylib
+
+# build output dirs
+**/build-c-ipfs
+c-libnostr/build
+rust/target
+
+# autotools configure state (host triplet poisons container builds)
+**/config.log
+**/config.status
+secp256k1/Makefile
+
+# built binaries
 main/ipfs
+main/ipfswatch
 test/test_ipfs
 test/scripts/generate_file
+cmd/c-gnostr/c-gnostr
 
+# nostril generated files (submodule no longer built)
 nostril/libsecp256k1.a
 nostril/configurator
 nostril/configurator.out*
 nostril/config.h
 nostril/nostril
 
-c-libp2p/libp2p.a
-c-libp2p/libp2p.so
-c-libp2p/libp2p.dylib
-
-lmdb/libraries/liblmdb/*.o
-lmdb/libraries/liblmdb/*.so
-lmdb/libraries/liblmdb/*.so.*
+# misc
+helia/node_modules
+node_modules
+dist
+stage
+tmp
+ci-fail-logs
+*.log
+.DS_Store

@@ -1,0 +1,54 @@
+name: Docker Cross
+
+# Cross-arch / cross-libc build validation via buildx + QEMU:
+# { musl (alpine), glibc (debian) } x { amd64, arm64 }. docker/Dockerfile.cross
+# RUN steps are the test (make + smoke) — a green build means the tree builds
+# and runs on that platform. This is the only linux/arm64 coverage and the
+# only pre-tag musl-amd64 coverage. Weekly + dispatch; never gates releases.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 3 * * 2' # weekly, Tuesday 03:41 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cross:
+    timeout-minutes: 240 # QEMU emulates the boringssl C++ compile on the foreign arch
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: alpine:3.21,          platform: linux/amd64, flavor: musl }
+          - { base: alpine:3.21,          platform: linux/arm64, flavor: musl }
+          - { base: debian:bookworm-slim, platform: linux/amd64, flavor: glibc }
+          - { base: debian:bookworm-slim, platform: linux/arm64, flavor: glibc }
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # push: false with no --load — the build itself (make + smoke in RUN
+      # steps) is the verdict; nothing is shipped from this workflow.
+      - name: Build + smoke (${{ matrix.platform }} on ${{ matrix.base }})
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: docker/Dockerfile.cross
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            BASE=${{ matrix.base }}
+          push: false
+          cache-from: type=gha,scope=cross-${{ matrix.flavor }}-${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=cross-${{ matrix.flavor }}-${{ matrix.platform }}
