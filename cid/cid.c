@@ -60,6 +60,26 @@ int ipfs_cid_from_bytes(const unsigned char* incoming, size_t incoming_size, str
 		return *cid != NULL;
 	}
 
+	/* libp2p peer id: an IDENTITY multihash (0x00, <digest-length varint>,
+	 * <digest>) whose digest is the protobuf-marshaled PublicKey — ed25519
+	 * marshals to 36 bytes (12D3KooW…), secp256k1 to 37 (16Uiu2H…). Keys
+	 * small enough use this form per the peer-id spec; larger keys hash
+	 * (sha256) and arrive as CIDv0 above. RSA peer ids only ever took the
+	 * CIDv0 path, which is why this was invisible until ed25519. Not a CID
+	 * at all — represented as version 0 with the FULL multihash bytes in
+	 * cid->hash, which is how kubo keys IPNS records (record author = the
+	 * multihash). Validate the multihash framing: length varint must
+	 * consume exactly the rest of the buffer. */
+	if (incoming[0] == 0x00 && incoming_size > 2) {
+		size_t nb = 0;
+		unsigned long long digest_len = varint_decode(&incoming[1], incoming_size - 1, &nb);
+		if (nb > 0 && 1 + nb + digest_len == incoming_size) {
+			*cid = ipfs_cid_new(0, incoming, incoming_size, CID_DAG_PROTOBUF);
+			return *cid != NULL;
+		}
+		return 0;
+	}
+
 	size_t pos = 0;
 	size_t num_bytes = 0;
 	unsigned long long version = varint_decode(&incoming[pos], incoming_size - pos, &num_bytes);
@@ -319,6 +339,21 @@ int ipfs_cid_decode_hash_from_base58(const unsigned char* incoming, size_t incom
 		// now we have the hash, build the object
 		*cid = ipfs_cid_new(0, &hash[2], hash_length - 2, CID_DAG_PROTOBUF);
 		return *cid != NULL;
+	}
+
+	/* Raw base58 in the libp2p STRING form (no multibase prefix): CIDv0
+	 * content hashes AND peer ids. Peer ids are IDENTITY multihashes —
+	 * ed25519 ids are 12D3KooW… (0x00 0xed …), not CIDv0's Qm… — so the
+	 * decode must hand the bytes to ipfs_cid_from_bytes, which recognizes
+	 * both shapes. Widened from the Qm-only fast path above (kept for
+	 * clarity); a bogus string just yields a CID no lookup will match. */
+	size_t raw_cap = libp2p_crypto_encoding_base58_decode_size(incoming_length);
+	if (raw_cap > 0 && raw_cap <= 128) {
+		unsigned char raw[raw_cap];
+		unsigned char* raw_ptr = raw;
+		size_t raw_len = raw_cap;
+		if (libp2p_crypto_encoding_base58_decode(incoming, incoming_length, &raw_ptr, &raw_len) && raw_len > 0)
+			return ipfs_cid_from_bytes(raw, raw_len, cid);
 	}
 
 	return 0;
