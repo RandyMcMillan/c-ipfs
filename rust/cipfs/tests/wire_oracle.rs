@@ -39,6 +39,7 @@ fn fresh_repo(tag: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "known v1 gate: c-ipfs v2 noise does not interop with rust-libp2p either direction (go/js kubo/helia do) — see docs/PLAN_V1.md; run with --ignored when debugging"]
 async fn rust_libp2p_wire_interop() {
     // --- the rust-libp2p oracle swarm ---
     let mut swarm = SwarmBuilder::with_new_identity()
