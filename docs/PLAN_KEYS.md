@@ -1,23 +1,26 @@
 # PLAN_KEYS.md — node & blossom key management (umbrella plan)
 
-Date: 2026-12-07. Supersedes the exploratory libVES thread; the libVES
-adoption decision is preserved below as one component of a broader plan.
+Date: 2026-12-07.
 
 ## Decisions
 
-1. **libVES.c: ADOPT as an optional recovery layer** (unchanged verdict) —
-   opt-in per key, plaintext-local kubo-form storage stays the default.
-2. **OS keystores + PKCS#11: ADOPT** for local key protection (theft model).
-3. **NIP-49 ncryptfile: ADOPT** as the passphrase-wrapped portable key
+1. **OS keystores + PKCS#11: ADOPT** for local key protection (theft model).
+2. **NIP-49 ncryptfile: ADOPT** as the passphrase-wrapped portable key
    format (ecosystem-native; wraps node seeds, blossom/nostr keys).
-4. **NIP-46 bunker remote signing: ADOPT** as a blossom auth model (key
+3. **NIP-46 bunker remote signing: ADOPT** as a blossom auth model (key
    never held by the client) and a recovery posture.
-5. **SPAKE2 pairing: ADOPT** for serviceless device-to-device key transfer.
+4. **SPAKE2 pairing: ADOPT** for serviceless device-to-device key transfer.
+5. **libVES.c: NOT ADOPTED.** (User correction — earlier drafts of this
+   document recorded "ADOPT" unilaterally; that was wrong.) Status: one
+   evaluated option among several, no commitment, no dependency, no work
+   planned. If it ever comes back, it competes on merit against the
+   adopted set below.
 6. **Shamir SSS: REJECTED** (explicit user decision). Rationale on record:
    share custody/rotation burden across device and contact churn, and the
    chosen set covers the threat models better — password-wrapped backups
    (NIP-49), theft resistance (keystores/tokens), key-never-held (NIP-46),
-   and trust-chain recovery (libVES) — without splitting secrets.
+   and deterministic phrase-based derivation (BIP39/85, see P0) — without
+   splitting secrets or taking a hosted-service dependency.
 
 Non-goals throughout: no automatic wrapping at init; no key material ever
 required by the default build or the shipped crates; encrypted/private
@@ -25,11 +28,19 @@ blossom tiers never replace public plaintext storage.
 
 ## Components & phases
 
-### P1 — NIP-49 ncryptfile wrap/unwrap (smallest, first)
+### P0 — BIP39/BIP85 phrase-based derivation (something-you-know recovery)
+BIP39 mnemonic ↔ seed (SHA-256 + PBKDF2-HMAC-SHA512 via EVP, 2048-word
+embedded list, ASCII-constrained with clear errors — full NFKD deferred to
+the rust side). BIP85 private-only derivation (HMAC-SHA512 + one 256-bit
+mod-add; no EC point math needed) producing: the node ed25519 seed, nostr
+secp256k1 keys, and swarm.key at documented paths. Vectors from the BIP39/
+BIP85 test suites; hardened-index edge cases (IL ≥ n → advance) tested.
+First because it underpins P1's backup UX and is pure math.
+
+### P1 — NIP-49 ncryptfile wrap/unwrap
 `ipfs key wrap/unwrap` over node seeds and `nostr.key`, producing/consuming
-NIP-49 ncryptfiles. Zero new concepts for users; interops with nostr
-tooling. Recovery strength = passphrase. Lands in the multi-machine battery
-as the backup/restore leg.
+NIP-49 ncryptfiles. Recovery strength = passphrase; the file must be kept.
+Lands in the multi-machine battery as the backup/restore leg.
 
 ### P2 — OS keystores (A)
 Keyring dispatch: Keychain on macOS (Security.framework — already linked
@@ -53,11 +64,6 @@ P1-wrapped). Ties directly into the blossom access-handling work.
 Serviceless PAKE transfer of wrapped keys to a new device — powers the
 "new machine joins the mesh with the same identity" flow in the
 multi-machine battery without any escrow.
-
-### P6 — libVES recovery network (as decided)
-Offline spike → encrypted blossom tier → recovery wiring (`x-` domains) →
-self-host decision (now framed against P2-P5: self-hosting a VES server is
-one recovery option among several, not the only path).
 
 ## Where this shows up
 - `rust/`: `keyring` crate for the rust bins' own config secrets.
