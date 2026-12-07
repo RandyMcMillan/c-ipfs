@@ -3,6 +3,7 @@
 
     #define DefaultDepthLimit 32
 
+    #include <time.h> /* time_t — musl does not leak it transitively */
     #include "ipfs/util/errs.h"
 
     typedef struct s_resolvers {
