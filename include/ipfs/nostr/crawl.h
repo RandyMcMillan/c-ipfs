@@ -48,8 +48,13 @@ int ipfs_nostr_crawl_report(const char* repo_path);
  * URLs, and probe new candidates with the phase-1 NIP-11 fetch (the fetch
  * is the liveness check). New relays are stored in the catalog with a
  * discovered_from field naming the relay that yielded them.
+ * Harvested events are ALSO ingested into the local event store
+ * (<repo>/nostr/events.jsonl via ipfs_nostr_store_put — the store verifies
+ * and dedups by event id internally), with first-seen per-relay provenance
+ * recorded under the crawl/provenance/<event-id> LMDB keyspace.
  * Relay set / shitlist / workers / timeout_ms: same as ipfs_nostr_crawl_run.
  * @param limit per-relay event limit (default 200, clamped 1..1000)
+ * @param ingest nonzero to ingest harvested events (0 = --no-ingest)
  * @param out_new/out_candidates optional counts (relays stored / harvested)
  * @returns 1 when ≥1 new relay was probed+stored, or the harvest completed
  *          with nothing new to probe; 0 on operational failure or when
@@ -61,5 +66,6 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
                               int workers,
                               long timeout_ms,
                               int limit,
+                              int ingest,
                               int* out_new,
                               int* out_candidates);

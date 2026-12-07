@@ -55,12 +55,16 @@ thing the Rust crawler cannot do: anchor crawl output in IPFS.
    provenance. Rate-limit + shitlist. Gate: two relays, N events
    ingested, dedup across relays verified by event id, ≥1 NEW relay
    discovered from r-tags and probed.
-   **STATUS 2026-12-07 (partial land):** `ipfs nostr crawl --discover
-   [--limit N]` does the r-tag harvest (kinds 10002/3/1/6/30166/10166 via
-   `ipfs_nostr_relay_query`, thread pool) + candidate NIP-11 probe +
-   catalog store with `discovered_from` provenance and a
-   DISCOVERED-FROM report column. Event ingest into `nostr/store.c` is
-   NOT wired yet (events are scanned for r-tags and dropped).
+   **STATUS 2026-12-07 (discovery + ingest landed):** `ipfs nostr crawl
+   --discover [--limit N] [--no-ingest]` does the r-tag harvest (kinds
+   10002/3/1/6/30166/10166 via `ipfs_nostr_relay_query`, thread pool),
+   candidate NIP-11 probe, catalog store with `discovered_from` provenance
+   and a DISCOVERED-FROM report column. Harvested events are ingested into
+   `nostr/store.c` (`ipfs_nostr_store_put` — verifies + dedups by event id
+   internally, the relay gate's own store), with first-seen per-relay
+   provenance under the LMDB `crawl/provenance/<event-id>` keyspace.
+   Still open for this phase: rate-limit beyond `--limit`, cross-relay
+   dedup is store-internal (no crawl-side seen-set needed so far).
 3. **Scoring + relay directory**: latency (dial+EOSE time), uptime
    (probe history), event counts; render a relays table
    (`ipfs nostr crawl --report`), and — the hybrid edge — export the

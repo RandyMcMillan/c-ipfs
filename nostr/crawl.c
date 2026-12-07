@@ -27,6 +27,7 @@
 
 #include "ipfs/nostr/crawl.h"
 #include "ipfs/nostr/nostr_client.h"
+#include "ipfs/nostr/store.h"
 #include "ipfs/repo/fsrepo/jsmn.h"
 #include "ipfs/util/thread_pool.h"
 #include "libp2p/utils/debug.h"
@@ -556,13 +557,12 @@ static void crawl_db_close(struct crawl_db* db)
 	db->env = NULL;
 }
 
-/* plain put: same key overwrites in place — re-crawls are idempotent */
-static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len)
+/* raw put: plain put overwrites in place — re-crawls are idempotent */
+static int crawl_db_put_key(struct crawl_db* db, const char* key, size_t key_len,
+                            const char* val, size_t val_len)
 {
-	char key[CRAWL_MAX_URL + 16];
-	size_t key_len = (size_t)snprintf(key, sizeof(key), "%s%s", CRAWL_KEY_PREFIX, url);
-	MDB_val k = { key_len, key };
-	MDB_val v = { rec_len, (void*)rec };
+	MDB_val k = { key_len, (void*)key };
+	MDB_val v = { val_len, (void*)val };
 	MDB_txn* txn = NULL;
 	if (mdb_txn_begin(db->env, NULL, 0, &txn) != MDB_SUCCESS)
 		return 0;
@@ -572,8 +572,16 @@ static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, s
 			mdb_txn_abort(txn);
 		return 0;
 	}
-	DBG_SCOPE("crawl", "stored %s (%zu bytes)\n", key, rec_len);
+	DBG_SCOPE("crawl", "stored %.*s (%zu bytes)\n", (int)key_len, key, val_len);
 	return 1;
+}
+
+/* catalog record put under the crawl/relay/ keyspace */
+static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len)
+{
+	char key[CRAWL_MAX_URL + 16];
+	size_t key_len = (size_t)snprintf(key, sizeof(key), "%s%s", CRAWL_KEY_PREFIX, url);
+	return crawl_db_put_key(db, key, key_len, rec, rec_len);
 }
 
 /* collect the catalog's relay URLs (prefix stripped) into a list — used by
@@ -921,17 +929,76 @@ static int crawl_candidates_add(struct crawl_candidates* c, const char* url, con
 	return 1;
 }
 
+/* first-seen provenance for ingested events: event id → harvest relay.
+ * Written to LMDB (crawl/provenance/<id>) after the pool drains — LMDB
+ * takes a single write txn at a time, so batching beats pool contention. */
+struct crawl_provenance {
+	char** id;
+	char** relay;
+	size_t count;
+	size_t cap;
+};
+
+static void crawl_provenance_free(struct crawl_provenance* p)
+{
+	for (size_t i = 0; i < p->count; i++) {
+		free(p->id[i]);
+		free(p->relay[i]);
+	}
+	free(p->id);
+	free(p->relay);
+	memset(p, 0, sizeof(*p));
+}
+
+static int crawl_provenance_add(struct crawl_provenance* p, const char* id, const char* relay)
+{
+	if (p->count == p->cap) {
+		size_t ncap = p->cap ? p->cap * 2 : 64;
+		char** nid = realloc(p->id, ncap * sizeof(char*));
+		if (!nid) return 0;
+		p->id = nid;
+		char** nrelay = realloc(p->relay, ncap * sizeof(char*));
+		if (!nrelay) return 0;
+		p->relay = nrelay;
+		p->cap = ncap;
+	}
+	p->id[p->count] = strdup(id);
+	p->relay[p->count] = strdup(relay);
+	if (!p->id[p->count] || !p->relay[p->count])
+		return 0;
+	p->count++;
+	return 1;
+}
+
+/* flush collected provenance into the catalog; duplicates from earlier
+ * runs overwrite with the same first-seen value (idempotent) */
+static void crawl_provenance_flush(struct crawl_provenance* p, struct crawl_db* db)
+{
+	char key[96];
+	for (size_t i = 0; i < p->count; i++) {
+		size_t key_len = (size_t)snprintf(key, sizeof(key),
+		                                  "crawl/provenance/%s", p->id[i]);
+		crawl_db_put_key(db, key, key_len, p->relay[i], strlen(p->relay[i]));
+	}
+}
+
 struct crawl_harvest {
 	struct crawl_candidates* candidates;
 	const struct crawl_urls* current; /* normalized query set — excluded */
 	const struct crawl_urls* catalog; /* normalized catalog URLs — excluded */
 	const struct crawl_urls* shitlist;
+	struct NostrStore* store;         /* NULL = ingest disabled (--no-ingest) */
+	struct crawl_provenance provenance;
 	pthread_mutex_t lock; /* callback fires from pool threads */
 	unsigned long events;
 	unsigned long rtags;
 	unsigned long rejected_dup;
 	unsigned long rejected_shit;
 	unsigned long rejected_bad;
+	unsigned long ingested;      /* store_put returned 1 (new) */
+	unsigned long ingest_dupes;  /* store_put returned 2 (already known) */
+	unsigned long ingest_invalid; /* store_put returned 0 (bad sig/id) */
+	unsigned long ingest_too_big;
 };
 
 /* one r-tag value: normalize, filter, dedupe, collect */
@@ -1007,6 +1074,29 @@ static void crawl_harvest_event(struct crawl_harvest* h, const char* from,
 			break; /* tags consumed — done with this event */
 		}
 		i = v + crawl_tok_skip(toks, v, ntok);
+	}
+
+	/* event ingest (docs/PLAN_NOSTR_CRAWLER.md phase 2): the store verifies
+	 * (id recompute + schnorr) and dedups by event id internally — the same
+	 * store the NIP-01 relay gate #38 serves from. Provenance (first-seen
+	 * relay) is collected here and flushed to LMDB after the pool drains. */
+	if (h->store) {
+		if (strlen(event_json) > NOSTR_STORE_MAX_EVENT) {
+			h->ingest_too_big++;
+		} else {
+			int rc = ipfs_nostr_store_put(h->store, event_json);
+			if (rc == 1) {
+				char id[65];
+				if (ipfs_nostr_event_scan(event_json, id, NULL, NULL, NULL))
+					crawl_provenance_add(&h->provenance, id, from);
+				h->ingested++;
+				DBG_SCOPE("crawl", "ingested %s from %s\n", id, from);
+			} else if (rc == 2) {
+				h->ingest_dupes++;
+			} else {
+				h->ingest_invalid++;
+			}
+		}
 	}
 	pthread_mutex_unlock(&h->lock);
 	free(toks);
@@ -1183,12 +1273,14 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
                               int workers,
                               long timeout_ms,
                               int limit,
+                              int ingest,
                               int* out_new,
                               int* out_candidates)
 {
 	struct crawl_urls relays = {0}, shitlist = {0}, current = {0};
 	struct crawl_urls catalog = {0}, catalog_raw = {0}, query_set = {0};
 	struct crawl_candidates candidates = {0};
+	struct NostrStore* store = NULL;
 	int stored = 0, probes_ok = 0, probes_fail = 0;
 
 	/* relay set: --relays file or the built-in seed (same rules as run) */
@@ -1256,6 +1348,14 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 		return 0;
 	}
 
+	/* local event store (<repo>/nostr/events.jsonl) — created on demand,
+	 * so a fresh IPFS_PATH works without ipfs init */
+	if (ingest) {
+		store = ipfs_nostr_store_open(repo_path);
+		if (!store)
+			fprintf(stderr, "crawl: event store unavailable — ingest disabled\n");
+	}
+
 	/* catalog URLs (normalized) so candidates we already know are skipped */
 	if (!crawl_db_load_urls(&db, &catalog_raw)) {
 		fprintf(stderr, "crawl: failed to read catalog at %s\n", db.path);
@@ -1284,8 +1384,8 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 		limit = 1000;
 
 	struct crawl_harvest h = {
-		&candidates, &current, &catalog, &shitlist, PTHREAD_MUTEX_INITIALIZER,
-		0, 0, 0, 0, 0
+		&candidates, &current, &catalog, &shitlist, store, {0},
+		PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, 0
 	};
 	char filter[192];
 	/* 10002 = NIP-65 relay-list metadata (gold source: r-tags ARE relay
@@ -1329,9 +1429,23 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 	        h.events, h.rtags, candidates.count,
 	        h.rejected_dup, h.rejected_shit, h.rejected_bad);
 
+	/* provenance collected under the pool lock — flush single-threaded;
+	 * dedup-by-id across relays is the store's job (its put returns 2 for
+	 * duplicates), so what lands here is exactly the once-only set */
+	if (h.provenance.count > 0)
+		crawl_provenance_flush(&h.provenance, &db);
+	if (store)
+		fprintf(stderr, "crawl: ingest: %lu stored, %lu duplicate(s), %lu invalid, "
+		        "%lu oversized — store holds %zu event(s)\n",
+		        h.ingested, h.ingest_dupes, h.ingest_invalid, h.ingest_too_big,
+		        ipfs_nostr_store_count(store));
+
 	if (queries_ok == 0) {
 		fprintf(stderr, "crawl: no relay answered the harvest REQ — "
 		        "cannot discover anything this run\n");
+		crawl_provenance_free(&h.provenance);
+		if (store)
+			ipfs_nostr_store_free(store);
 		crawl_candidates_free(&candidates);
 		crawl_db_close(&db);
 		crawl_urls_free(&shitlist);
@@ -1346,6 +1460,9 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 		struct crawl_fetch* fetches = calloc(candidates.count, sizeof(struct crawl_fetch));
 		if (!fetches || !(tp = thpool_init(workers))) {
 			free(fetches);
+			crawl_provenance_free(&h.provenance);
+			if (store)
+				ipfs_nostr_store_free(store);
 			crawl_candidates_free(&candidates);
 			crawl_db_close(&db);
 			crawl_urls_free(&shitlist);
@@ -1411,6 +1528,9 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 	crawl_db_close(&db);
 	if (out_new) *out_new = stored;
 	if (out_candidates) *out_candidates = (int)candidates.count;
+	crawl_provenance_free(&h.provenance);
+	if (store)
+		ipfs_nostr_store_free(store);
 	crawl_candidates_free(&candidates);
 	crawl_urls_free(&shitlist);
 	crawl_urls_free(&current);

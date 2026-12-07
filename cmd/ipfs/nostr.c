@@ -113,11 +113,14 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "          [--relay <url>]...       Stream events (NIP-01 REQ) until EOSE;\n");
     fprintf(out, "                                   one event JSON per line on stdout\n");
     fprintf(out, "  crawl [--relays <file>] [--shitlist <file>] [--workers N]\n");
-    fprintf(out, "        [--timeout <ms>] [--limit N] [--discover] [--report]\n");
+    fprintf(out, "        [--timeout <ms>] [--limit N] [--discover] [--no-ingest]\n");
+    fprintf(out, "        [--report]\n");
     fprintf(out, "                                   Harvest NIP-11 docs into the LMDB\n");
     fprintf(out, "                                   catalog; --discover streams per-relay\n");
-    fprintf(out, "                                   REQ (NIP-65/r-tags) and probes new\n");
-    fprintf(out, "                                   relays; --report prints the catalog\n");
+    fprintf(out, "                                   REQ (NIP-65/r-tags), probes new relays\n");
+    fprintf(out, "                                   and ingests events into the local\n");
+    fprintf(out, "                                   store; --no-ingest skips the store;\n");
+    fprintf(out, "                                   --report prints the catalog\n");
     fprintf(out, "\nOPTIONS:\n");
     fprintf(out, "  --seckey <hex>    Use existing 32-byte secret key (instead of generating)\n");
 }
@@ -678,7 +681,9 @@ int ipfs_nostr(int argc, char** argv) {
             ret = ipfs_nostr_crawl_report(home);
         else if (has_flag(argc, argv, "--discover"))
             ret = ipfs_nostr_crawl_discover(home, relays_file, shitlist_file,
-                                            workers, timeout_ms, limit, NULL, NULL);
+                                            workers, timeout_ms, limit,
+                                            !has_flag(argc, argv, "--no-ingest"),
+                                            NULL, NULL);
         else
             ret = ipfs_nostr_crawl_run(home, relays_file, shitlist_file,
                                        workers, timeout_ms, NULL, NULL);
