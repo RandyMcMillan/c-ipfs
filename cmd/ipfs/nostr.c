@@ -108,6 +108,9 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "          --body <text> [--euc <commit>] [--participant <pubkey>]\n");
     fprintf(out, "  issue --repo <pubkey:id> --subject <s>    Publish an issue (kind 1621)\n");
     fprintf(out, "          --body <text> [--participant <pubkey>]\n");
+    fprintf(out, "  req [--author <hex>] [--kind <n>]... [--since <ts>] [--limit <n>]\n");
+    fprintf(out, "          [--relay <url>]...       Stream events (NIP-01 REQ) until EOSE;\n");
+    fprintf(out, "                                   one event JSON per line on stdout\n");
     fprintf(out, "\nOPTIONS:\n");
     fprintf(out, "  --seckey <hex>    Use existing 32-byte secret key (instead of generating)\n");
 }
@@ -141,6 +144,13 @@ static int publish_to_relays(int argc, char** argv, const char *json) {
         }
     }
     return attempted;
+}
+
+/* `req` verb: one event JSON per line on stdout — composable with jq and
+ * the release-ritual readback gates. */
+static void req_print_event(const char *event_json, void *ctx) {
+    (void)ctx;
+    printf("%s\n", event_json);
 }
 
 /* Add every `--tag k=v` occurrence to the event (split on the first '='). */
@@ -581,6 +591,66 @@ int ipfs_nostr(int argc, char** argv) {
         }
         printf("%s\n", json_buf);
         ret = 1;
+    }
+    else if (strcmp(subcmd, "req") == 0) {
+        /* Dogfooded NIP-01 readback: stream events for a filter until EOSE.
+         * Replaces third-party readers (the nak darwin binary silently
+         * returned zero events and nearly got a healthy relay blamed). */
+        char filter[2048];
+        size_t flen = 0;
+        int have = 0;
+        flen += snprintf(filter + flen, sizeof(filter) - flen, "{");
+        const char *author = get_arg(argc, argv, "--author");
+        if (author != NULL) {
+            flen += snprintf(filter + flen, sizeof(filter) - flen,
+                             "%s\"authors\":[\"%s\"]", have ? "," : "", author);
+            have = 1;
+        }
+        char kinds[128];
+        size_t klen = 0;
+        int nkinds = 0;
+        for (int i = 2; i < argc - 1 && nkinds < 16; i++) {
+            if (strcmp(argv[i], "--kind") == 0) {
+                klen += snprintf(kinds + klen, sizeof(kinds) - klen,
+                                 "%s%s", nkinds ? "," : "", argv[i + 1]);
+                nkinds++;
+            }
+        }
+        if (nkinds > 0) {
+            flen += snprintf(filter + flen, sizeof(filter) - flen,
+                             "%s\"kinds\":[%s]", have ? "," : "", kinds);
+            have = 1;
+        }
+        const char *since = get_arg(argc, argv, "--since");
+        if (since != NULL) {
+            flen += snprintf(filter + flen, sizeof(filter) - flen,
+                             "%s\"since\":%s", have ? "," : "", since);
+            have = 1;
+        }
+        const char *limit = get_arg(argc, argv, "--limit");
+        snprintf(filter + flen, sizeof(filter) - flen, "%s\"limit\":%s}",
+                 have ? "," : "", limit != NULL ? limit : "10");
+
+        const char *req_relays[4];
+        int nreq = 0;
+        for (int i = 2; i < argc - 1 && nreq < 4; i++) {
+            if (strcmp(argv[i], "--relay") == 0)
+                req_relays[nreq++] = argv[i + 1];
+        }
+        if (nreq == 0)
+            req_relays[nreq++] = "wss://offchain.pub";
+
+        int queried = 0;
+        for (int r = 0; r < nreq; r++) {
+            int got = ipfs_nostr_relay_query(req_relays[r], filter, req_print_event, NULL);
+            if (got < 0) {
+                fprintf(stderr, "%s: query failed (connect/timeout)\n", req_relays[r]);
+                continue;
+            }
+            fprintf(stderr, "%s: %d event(s)\n", req_relays[r], got);
+            queried++;
+        }
+        ret = queried > 0 ? 1 : 0;
     }
     else if (strcmp(subcmd, "verify") == 0) {
         const char *event_json = get_arg(argc, argv, "--event");

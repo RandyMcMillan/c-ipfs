@@ -737,3 +737,23 @@ jobs:
             --tag "refs/tags/$TAG=$TAG_SHA" \
             --tag "HEAD=ref: refs/heads/master" \
             "${RELAY_ARGS[@]}"
+
+      # Dogfooded retrievability check: read the announcement BACK with the
+      # released binary (`ipfs nostr req`). Publish-OK alone is not proof —
+      # and third-party readers lie (the nak darwin build returns zero
+      # events for everything). Warning-only: a relay-side indexing lag
+      # must not red an already-published release.
+      - name: Verify announcement retrievability (nostr req readback)
+        shell: bash
+        run: |
+          RELAY_PUB=891e81c0fd319a53c52984ec00ac7363168ff44e256176537a08cef4cc79105f
+          for i in 1 2 3 4 5 6; do
+            if "$CIPFS" nostr req --author "$RELAY_PUB" --kind 1 --limit 5 \
+                 --relay wss://offchain.pub 2>/dev/null | grep -q "c-ipfs $TAG released"; then
+              echo "readback OK: announcement retrievable from offchain.pub"
+              exit 0
+            fi
+            echo "readback attempt $i: not yet visible; retrying in 10s"
+            sleep 10
+          done
+          echo "::warning::announcement not retrievable from offchain.pub after 6 attempts — check relay health"

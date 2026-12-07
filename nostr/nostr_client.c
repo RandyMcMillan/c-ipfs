@@ -180,3 +180,107 @@ char *ipfs_nostr_relay_query_single(const char *relay_url, const char *filter_js
     s->close(s);
     return result;
 }
+
+/* Extract every complete event object from a read buffer that may hold
+ * several concatenated ws messages (the v2 ws stream read is not
+ * frame-aligned — one read can carry ["EVENT",..]["EVENT",..][..EOSE..]).
+ * Balanced-brace walk, string/escape aware; a truncated tail is dropped. */
+static int nostr_scan_events(const char *buf, ipfs_nostr_event_cb cb, void *ctx) {
+    int count = 0;
+    const char *p = buf;
+    while ((p = strstr(p, "[\"EVENT\"")) != NULL) {
+        const char *q = strchr(p, ',');
+        if (q == NULL)
+            break;
+        q = strchr(q + 1, ',');
+        if (q == NULL)
+            break;
+        q++;
+        while (*q == ' ')
+            q++;
+        if (*q != '{') {
+            p = q;
+            continue;
+        }
+        int depth = 0, in_str = 0, esc = 0;
+        const char *r = q;
+        for (; *r; r++) {
+            char c = *r;
+            if (esc) { esc = 0; continue; }
+            if (in_str) {
+                if (c == '\\') esc = 1;
+                else if (c == '"') in_str = 0;
+                continue;
+            }
+            if (c == '"') in_str = 1;
+            else if (c == '{') depth++;
+            else if (c == '}') {
+                depth--;
+                if (depth == 0) { r++; break; }
+            }
+        }
+        if (depth != 0)
+            break;
+        size_t len = (size_t)(r - q);
+        char *event = (char *)malloc(len + 1);
+        if (event == NULL)
+            break;
+        memcpy(event, q, len);
+        event[len] = '\0';
+        if (cb != NULL)
+            cb(event, ctx);
+        free(event);
+        count++;
+        p = r;
+    }
+    return count;
+}
+
+int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
+                           ipfs_nostr_event_cb cb, void *ctx) {
+    struct relay_url ru;
+    if (relay_url == NULL || filter_json == NULL || !parse_relay_url(relay_url, &ru))
+        return -1;
+    struct Libp2pV2Stream *s = libp2p_net_ws_dial_ex(ru.host, ru.port, ru.tls);
+    if (s == NULL)
+        return -1;
+    libp2p_net_ws_stream_set_text(s, 1);
+
+    /* ["REQ","cipfs-req",<filter>] — events stream until EOSE */
+    size_t msg_cap = strlen(filter_json) + 28;
+    char *msg = (char *)malloc(msg_cap);
+    if (msg == NULL) {
+        s->close(s);
+        return -1;
+    }
+    snprintf(msg, msg_cap, "[\"REQ\",\"cipfs-req\",%s]", filter_json);
+    ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
+    free(msg);
+    if (w <= 0) {
+        s->close(s);
+        return -1;
+    }
+
+    int count = 0;
+    char buf[65536];
+    time_t deadline = time(NULL) + 20;
+    while (time(NULL) < deadline) {
+        int n = relay_read(s, buf, sizeof(buf), 1000);
+        if (n < 0)
+            break;
+        if (n == 0)
+            continue;
+        if (strstr(buf, "\"NOTICE\"") != NULL && strstr(buf, "\"EVENT\"") == NULL) {
+            fprintf(stderr, "relay notice: %s\n", buf);
+            continue;
+        }
+        count += nostr_scan_events(buf, cb, ctx);
+        if (strstr(buf, "\"EOSE\"") != NULL)
+            break;
+    }
+    /* best-effort CLOSE; the relay does not owe us a reply */
+    const char *close_msg = "[\"CLOSE\",\"cipfs-req\"]";
+    s->write(s, (unsigned char *)close_msg, strlen(close_msg));
+    s->close(s);
+    return count;
+}

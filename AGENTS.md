@@ -94,15 +94,19 @@ Nostr note (broadcast, public):
     --relay wss://offchain.pub --relay wss://nos.lol
 ```
 
-Read back with any client, e.g. `nak req -k 1 -a <pubkey> -l 10 wss://offchain.pub`.
-CAUTION (2026-12-07): the nak v0.22.3 nodb darwin-arm64 binary connects
-but returns ZERO events for every query (even firehose) — a broken reader
-masquerading as relay shadow-drops. Verify readback with a known-good
-client before blaming relays; a stdlib-python REQ probe lives at
-/tmp/nostr_probe.py pattern (ws/wss handshake + REQ + print EVENTs).
-Our own syd1 relay (ws://209.38.92.146:7777) accepts publishes (OK:true)
-but serves nothing back on REQ — read side incomplete; do not rely on it
-for readback until the hybrid-relay work lands.
+Read back with our own client (dogfood — one event JSON per line on
+stdout, per-relay counts on stderr):
+
+```bash
+./main/ipfs nostr req --author <pubkey> --kind 1 --limit 10 --relay wss://offchain.pub
+```
+
+Do NOT reach for `nak`: the v0.22.3 nodb darwin-arm64 binary connects but
+returns ZERO events for every query (even firehose) — a broken reader that
+nearly got a healthy relay blamed for shadow-dropping (2026-12-07). Our own
+syd1 relay (ws://209.38.92.146:7777) accepts publishes (OK:true) but serves
+nothing back on REQ (reproduced with `ipfs nostr req`) — read side
+incomplete until the hybrid-relay work lands.
 
 Nostr DM (NIP-04, per-agent): send with `nostril --sec <K1> --dm <pub2>
 --content ...` (c-gnostr takes this over in PLAN_CGNOSTR phase 2);
