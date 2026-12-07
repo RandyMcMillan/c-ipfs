@@ -39,7 +39,7 @@ fn fresh_repo(tag: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "known v1 gate: c-ipfs v2 noise does not interop with rust-libp2p either direction (go/js kubo/helia do) — see docs/PLAN_V1.md; run with --ignored when debugging"]
+#[ignore = "rust interop: noise+ping GREEN via ed25519 identities (7e183f7); identify + gossipsub exchange with rust-libp2p still fails (go/js pass) — debug the identify response next; run with --ignored"]
 async fn rust_libp2p_wire_interop() {
     // --- the rust-libp2p oracle swarm ---
     let mut swarm = SwarmBuilder::with_new_identity()
