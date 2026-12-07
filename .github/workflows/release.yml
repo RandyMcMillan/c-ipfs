@@ -633,7 +633,11 @@ jobs:
                 echo "$pkg: already published; continuing"
                 return 0
               fi
-              echo "$out" | tail -3
+              # Full output, not a tail: package-verify failures hide their
+              # real error (undefined symbols, compile errors) below the last
+              # 3 lines — every cipfs publish failure was diagnosed blind
+              # because of tail -3.
+              echo "$out"
               echo "retry $attempt for $pkg (index propagation?)"
               sleep 25
             done

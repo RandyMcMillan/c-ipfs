@@ -152,7 +152,66 @@ fn main() {
             }
         }
         println!("cargo:rustc-link-lib=stdc++");
+        emit_glibc_isoc23_shim();
     }
+}
+
+/// Release archives are built on modern ubuntu (glibc >= 2.38, gcc >= 13);
+/// translation units that define _GNU_SOURCE then reference the C23 variants
+/// __isoc23_strtol/fscanf/... which older glibc lacks — consumers on
+/// bookworm and friends fail to link the archive. Emit a weak-forward static
+/// shim: a glibc that provides the real symbols overrides the weak ones; an
+/// older glibc gets the forwards (identical semantics for the version/int
+/// parsing the archive performs).
+fn emit_glibc_isoc23_shim() {
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu") {
+        return; // musl has no isoc23 family
+    }
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let src = out.join("glibc_isoc23_compat.c");
+    std::fs::write(&src, r#"
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
+
+long __isoc23_strtol(const char *nptr, char **endptr, int base) __attribute__((weak));
+long __isoc23_strtol(const char *nptr, char **endptr, int base) { return strtol(nptr, endptr, base); }
+long long __isoc23_strtoll(const char *nptr, char **endptr, int base) __attribute__((weak));
+long long __isoc23_strtoll(const char *nptr, char **endptr, int base) { return strtoll(nptr, endptr, base); }
+unsigned long __isoc23_strtoul(const char *nptr, char **endptr, int base) __attribute__((weak));
+unsigned long __isoc23_strtoul(const char *nptr, char **endptr, int base) { return strtoul(nptr, endptr, base); }
+unsigned long long __isoc23_strtoull(const char *nptr, char **endptr, int base) __attribute__((weak));
+unsigned long long __isoc23_strtoull(const char *nptr, char **endptr, int base) { return strtoull(nptr, endptr, base); }
+int __isoc23_fscanf(FILE *stream, const char *format, ...) __attribute__((weak));
+int __isoc23_fscanf(FILE *stream, const char *format, ...) {
+    va_list ap;
+    va_start(ap, format);
+    int r = vfscanf(stream, format, ap);
+    va_end(ap);
+    return r;
+}
+"#)
+    .expect("write glibc isoc23 shim");
+    let obj = out.join("glibc_isoc23_compat.o");
+    let st = Command::new("cc")
+        .arg("-c")
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .status()
+        .expect("cc (required for the glibc isoc23 shim)");
+    assert!(st.success(), "glibc isoc23 shim compile failed");
+    let lib = out.join("libglibcshim.a");
+    let _ = std::fs::remove_file(&lib);
+    let st = Command::new("ar")
+        .arg("rcs")
+        .arg(&lib)
+        .arg(&obj)
+        .status()
+        .expect("ar (required for the glibc isoc23 shim)");
+    assert!(st.success(), "glibc isoc23 shim archive failed");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=glibcshim");
 }
 
 /// True when the libipfs.a we are linking carries BoringSSL merged in
