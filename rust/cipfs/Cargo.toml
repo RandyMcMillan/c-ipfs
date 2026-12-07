@@ -8,3 +8,10 @@ repository.workspace = true
 
 [dependencies]
 cipfs-sys = { path = "../cipfs-sys", version = "0.3.3" }
+
+[dev-dependencies]
+# Third-implementation oracles for the test suite (testing only — the
+# shipped crate stays zero-dependency):
+# - nostr (rust-nostr, the gnostr ecosystem's pin): hermetic event
+#   parse/verify oracle for the FFI nostr surface
+nostr = "0.44"
