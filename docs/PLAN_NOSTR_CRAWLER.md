@@ -132,3 +132,28 @@ crawler catalog exists:
 Deliverable shape: catalog gains {asn, asn_source, continent} fields; a
 `--healthy-set N` selector mode; scores surfaced in --report. Track as a
 phase-4 item once NIP-11 serving and event ingest land.
+
+### bitcoin-asmap-quorum review (2026-12-07) — the generator exists
+
+`/Users/Shared/github/bitcoin-asmap-quorum` already produces consensus
+asmaps: RIS (RIPE Routing Information Service) BGP snapshots -> collector
+claims -> a libp2p gossipsub QUORUM engine votes and finalizes a signed
+consensus report + the Bitcoin Core binary asmap (`asmap-codec` crate:
+trie + Core text/binary codec; vendored python reference under
+`contrib/asmap`). Its `nostr` feature writes `.nostr.json` sidecars, and
+`scripts/extract-relay-asmap.py` already bridges toward relay sets.
+
+Integration shape (low-coupling, no Rust-in-C):
+1. **Background refresher** (THIS repo, not c-ipfs): a systemd timer /
+   cron on syd1 runs `scripts/release-round.sh` on RIS cadence (full RIBs
+   ~every 8h; daily is plenty) -> fresh asmap artifact + relay sidecar
+   JSON, published via its nostr sidecar and content-addressed through
+   our own IPNS export. The QUORUM is the dynamic view: multiple
+   collectors at different vantage points see different BGP; epoch diffs
+   (`scripts/diff_addrs.sh`) double as a routing-shift / hijack /
+   censorship early-warning feed.
+2. **c-ipfs crawler** ingests the sidecar JSON (relay-url/IP -> ASN) into
+   the catalog's {asn, asn_source, artifact_epoch} fields; `--healthy-set`
+   maximizes ASN spread and decays scores when the artifact's epoch is
+   stale or a relay's ASN changed between epochs (a moved relay is a
+   signal worth surfacing, not silently re-bucketing).
