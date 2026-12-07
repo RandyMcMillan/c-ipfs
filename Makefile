@@ -187,6 +187,14 @@ else
 endif
 	@echo "libipfs.a: $$(du -h libipfs.a | cut -f1) — $(words $(LIBIPFS_ARS)) archives merged"
 
+# Rust workspace (libipfs.a consumers): build/test/lint via rust/Cargo.mk.
+# Not part of `all` — the rust side is a consumer, not a build dependency.
+rust:
+	$(MAKE) -C rust -f Cargo.mk build
+
+rust-test:
+	$(MAKE) -C rust -f Cargo.mk test
+
 # ---------------------------------------------------------------------------
 # Submodule builds
 # ---------------------------------------------------------------------------

@@ -57,10 +57,8 @@ jobs:
 
       - name: Bindings freshness (header <-> bindings)
         shell: bash
-        run: bash scripts/check_rust_bindings.sh
+        run: make -C rust -f Cargo.mk bindings-check
 
       - name: cargo test (against the released archive)
         shell: bash
-        working-directory: rust
-        run: |
-          cargo test --locked 2>&1
+        run: make -C rust -f Cargo.mk test
