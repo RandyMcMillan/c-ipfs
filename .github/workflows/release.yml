@@ -120,7 +120,13 @@ jobs:
       - name: Bootstrap Alpine container (musl)
         if: matrix.flavor == 'musl'
         shell: sh
-        run: apk add --no-cache gcompat libc6-compat libstdc++ git bash
+        run: |
+          apk add --no-cache gcompat libc6-compat libstdc++ git bash
+          # checkout marks safe.directory for its own invocations only; the
+          # later plain-git steps (prepare-repo submodule sync) run as a
+          # different HOME and die with "dubious ownership" (exit 128).
+          # --system covers every user in the throwaway container.
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
 
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
