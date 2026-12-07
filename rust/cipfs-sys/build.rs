@@ -10,7 +10,7 @@ use std::process::Command;
 
 /// The release whose libipfs.a this crate version links by default.
 /// Bumped alongside crate releases.
-const LIBIPFS_RELEASE: &str = "0.3.3";
+const LIBIPFS_RELEASE: &str = "0.3.4";
 
 fn download_pinned_archive() -> PathBuf {
     let asset = match (env::consts::OS, env::consts::ARCH) {
@@ -101,9 +101,15 @@ fn main() {
     for l in ["pthread", "resolv", "m", "curl", "z"] {
         println!("cargo:rustc-link-lib={l}");
     }
-    // Release archives carry BoringSSL (C++) merged in: -lc++/-lstdc++ are
-    // load-bearing there; -lssl/-lcrypto serve OpenSSL-flavor local builds
-    // and are inert against release archives.
+    // -lc++/-lstdc++ are load-bearing for BoringSSL-flavor archives (C++
+    // objects merged in). -lssl/-lcrypto serve OpenSSL-flavor local builds
+    // ONLY: against a BoringSSL-flavor archive they resolve no symbols, but
+    // with a system OpenSSL installed the linker still records a dynamic
+    // dependency on it — the v0.3.4 macOS rust bins shipped linked against
+    // Homebrew's libssl.3.dylib and dyld rejected it under hardened runtime
+    // (Team-ID mismatch; caught by the Homebrew formula test). Emit the ssl
+    // libs only when the archive actually needs them.
+    let boringssl = is_boringssl_flavor(&search[0]);
     if cfg!(target_os = "macos") {
         // Homebrew's prefix is arch-dependent: /opt/homebrew (Apple Silicon)
         // vs /usr/local (Intel) — hardcoding the arm64 path broke the
@@ -130,15 +136,48 @@ fn main() {
                     .to_string()
             });
         println!("cargo:rustc-link-search=native={prefix}/lib");
-        for l in ["ssl", "crypto", "c++"] {
-            println!("cargo:rustc-link-lib={l}");
+        if !boringssl {
+            for l in ["ssl", "crypto"] {
+                println!("cargo:rustc-link-lib={l}");
+            }
         }
+        println!("cargo:rustc-link-lib=c++");
         for f in ["SystemConfiguration", "CoreFoundation", "Security"] {
             println!("cargo:rustc-link-lib=framework={f}");
         }
     } else {
-        for l in ["ssl", "crypto", "stdc++"] {
-            println!("cargo:rustc-link-lib={l}");
+        if !boringssl {
+            for l in ["ssl", "crypto"] {
+                println!("cargo:rustc-link-lib={l}");
+            }
+        }
+        println!("cargo:rustc-link-lib=stdc++");
+    }
+}
+
+/// True when the libipfs.a we are linking carries BoringSSL merged in
+/// (every release asset; local HAS_LSQUIC=true builds).
+fn is_boringssl_flavor(lib_dir: &std::path::Path) -> bool {
+    // The Makefile stamps the flavor next to libipfs.a.
+    if let Ok(s) = std::fs::read_to_string(lib_dir.join(".build-flavor")) {
+        return s.trim() == "lsquic";
+    }
+    // No stamp (unpacked release tarball, foreign build): ask the archive
+    // for a BoringSSL-only symbol. EVP_AEAD_CTX_new exists in BoringSSL and
+    // in no OpenSSL release. grep -q exits on the first match so nm does
+    // not have to scan the whole (large) archive.
+    let archive = lib_dir.join("libipfs.a");
+    if archive.exists() {
+        if let Ok(st) = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "nm '{}' 2>/dev/null | grep -qm1 EVP_AEAD_CTX_new",
+                archive.display()
+            ))
+            .status()
+        {
+            return st.success();
         }
     }
+    false
 }

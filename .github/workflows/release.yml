@@ -290,6 +290,22 @@ jobs:
           # End-to-end: the extracted binaries run self-contained.
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" init >/dev/null
           IPFS_PATH="$t/repo" "$pkgroot/bin/c-ipfs" version
+          # Regression gate for the v0.3.4 shipped-broken rust bins: they
+          # carried a dynamic dependency on the build host's system OpenSSL
+          # (Homebrew libssl.3.dylib — dyld Team-ID rejection under hardened
+          # runtime on user machines). The rust bins must be self-contained.
+          case "$(uname -s)" in
+            Darwin)
+              for b in cipfs cipfswatch cgnostr; do
+                ! otool -L "$pkgroot/bin/$b" | grep -q 'homebrew\|/usr/local/opt' || { echo "error: $b links a Homebrew dylib"; exit 1; }
+              done
+              ;;
+            Linux)
+              for b in cipfs cipfswatch cgnostr; do
+                ! readelf -d "$pkgroot/bin/$b" | grep -qE 'NEEDED.*lib(ssl|crypto)' || { echo "error: $b dynamically links system OpenSSL"; exit 1; }
+              done
+              ;;
+          esac
           "$pkgroot/bin/c-gnostr" --sec 0000000000000000000000000000000000000000000000000000000000000001 \
             --created-at 1700000000 --content release-check \
             | grep -q '"kind":1' || { echo "error: c-gnostr event generation failed"; exit 1; }
