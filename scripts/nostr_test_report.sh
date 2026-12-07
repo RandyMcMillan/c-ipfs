@@ -2,12 +2,23 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-NOSTRIL_DIR="${REPO_ROOT}/nostril"
-NOSTRIL_BIN="${NOSTRIL_DIR}/nostril"
+# Dogfood: the report event is signed with OUR c-gnostr (nostril CLI
+# mirror). Upstream nostril remains only as the CI differential oracle
+# (test/scripts/nostril_upstream.sh) — per AGENTS.md, it is not a
+# dependency. The old in-tree nostril submodule this script pointed at is
+# gone, which broke the make -C "${REPO_ROOT}/nostril" fallback.
+GNOSTR_BIN="${GNOSTR_BIN:-${REPO_ROOT}/cmd/c-gnostr/c-gnostr}"
+if [ ! -x "${GNOSTR_BIN}" ]; then
+    GNOSTR_BIN="$(command -v c-gnostr || true)"
+fi
+if [ -z "${GNOSTR_BIN}" ] || [ ! -x "${GNOSTR_BIN}" ]; then
+    echo "c-gnostr binary not found (build it: make -C cmd/c-gnostr)" >&2
+    exit 1
+fi
 PUBLISH=0
 RUN_TESTS=1
 OUTPUT_DIR="${TMPDIR:-/tmp}/c-ipfs-nostr"
-TEST_NAMES=("test_api_gateway" "test_namesys_verify_ipns_record_rsa" "test_ffi_unixfs_add_bytes_with_progress")
+TEST_NAMES=("test_api_gateway_ipns" "test_namesys_verify_ipns_record_rsa" "test_ffi_unixfs_add_bytes_with_progress")
 if [ -n "${NOSTR_TESTS:-}" ]; then read -ra TEST_NAMES <<< "${NOSTR_TESTS}"; fi
 RELAYS="${NOSTR_RELAYS:-wss://relay.damus.io wss://relay.nostr.info}"
 
@@ -72,11 +83,6 @@ total=$((passed + failed))
 summary="c-ipfs focused tests: passed=${passed} failed=${failed} total=${total} exit=${test_status}"
 export TEST_SUMMARY="${summary}"
 
-if [ ! -x "${NOSTRIL_BIN}" ]; then
-    make -C "${NOSTRIL_DIR}" >/dev/null
-fi
-
-
 python3 - "${TEST_LOG}" "${CONTENT_FILE}" <<'PYTHON_GENERATOR'
 import os
 import sys
@@ -117,14 +123,13 @@ if [ -n "${NOSTR_SECKEY:-}" ]; then
     SECRET_ARGS=(--sec "${NOSTR_SECKEY}")
 fi
 
-EVENT_JSON="$("${NOSTRIL_BIN}" "${SECRET_ARGS[@]}" --kind 1 \
+EVENT_JSON="$("${GNOSTR_BIN}" ${SECRET_ARGS[@]+"${SECRET_ARGS[@]}"} --kind 1 \
     --tag t nostr-test-report \
     --tag t c-ipfs \
     --content "${CONTENT}")"
 printf '%s\n' "${EVENT_JSON}" > "${EVENT_FILE}"
 
-cd "${NOSTRIL_DIR}"
-if ! ../main/ipfs nostr verify --event "${EVENT_JSON}" | grep -q "signature valid"; then
+if ! "${REPO_ROOT}/main/ipfs" nostr verify --event "${EVENT_JSON}" | grep -q "signature valid"; then
     echo "Generated test report event did not verify" >&2
     exit 1
 fi
