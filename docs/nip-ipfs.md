@@ -58,8 +58,25 @@ raw git refs — consumers should sniff the first byte (`{` → JSON).
 
 ### Blossom (BUD)
 
-kind 24242 auth events per the Blossom spec (HTTP BUD operations:
-PUT/GET/HEAD/DELETE `<sha256>`). Implementation: `core/blossom.c`.
+Blossom is NOT a NIP — it is a sibling spec family of "BUDs" maintained
+at [hzrd149/blossom](https://github.com/hzrd149/blossom), Nostr-native
+content-addressed blob storage over plain HTTP. Relevant BUDs:
+
+- **BUD-01** server requirements — server MAY require a signed
+  **kind 24242** auth event, presented as
+  `Authorization: Nostr <base64-event>`; the event binds the HTTP verb
+  via a `t` tag and a blob via an `x` (sha256) tag.
+- **BUD-02** blob retrieval — `GET/HEAD /<sha256>` returns the blob /
+  headers; `DELETE /<sha256>` removes (auth required).
+- **BUD-11** upload requirements — `PUT /upload` (or `PUT /<sha256>`)
+  with the 24242 authorization; servers verify the sha256.
+
+Implementation: `core/blossom.c` (PUT /upload, GET/HEAD/DELETE
+/<sha256>, 24242 verification; the auth event is the same envelope the
+rest of this document uses). Compliance note: the BUD registry also
+defines listing/mirroring endpoints (`GET /list/<pubkey>`, `PUT
+/mirror`) — audit ours against the registry before claiming full
+compliance.
 
 ## Relay considerations
 
