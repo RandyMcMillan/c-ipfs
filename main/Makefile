@@ -1,6 +1,11 @@
 CC = gcc
 IPFS_VERSION := $(shell cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
-CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../thirdparty/tuibox -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
+# Build metadata baked into `ipfs version` (borrowed from gnostr's
+# build.rs): short commit + build date, SOURCE_DATE_EPOCH-aware so
+# reproducible builds stay reproducible.
+GIT_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+BUILD_DATE := $(shell if [ -n "$$SOURCE_DATE_EPOCH" ]; then date -u -r $$SOURCE_DATE_EPOCH +%Y-%m-%d 2>/dev/null || date -u -d @$$SOURCE_DATE_EPOCH +%Y-%m-%d; else date -u +%Y-%m-%d; fi)
+CFLAGS = -DC_IPFS_COMMIT='"$(GIT_COMMIT)"' -DC_IPFS_BUILD_DATE='"$(BUILD_DATE)"' -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../thirdparty/tuibox -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
 LWS_LIB = ../libwebsockets/build-c-ipfs/lib/libwebsockets.a
 # libp2p is linked STATICALLY (libp2p.a) — no bundled dylib, no rpath.
 # The standalone multihash/multiaddr archives stay on the line because

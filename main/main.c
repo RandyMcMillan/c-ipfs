@@ -478,6 +478,13 @@ int main(int argc, char** argv) {
 				break;
 			case (VERSION):
 				printf("c-ipfs version %s\n", C_IPFS_VERSION);
+#ifndef C_IPFS_COMMIT
+#define C_IPFS_COMMIT "unknown"
+#endif
+#ifndef C_IPFS_BUILD_DATE
+#define C_IPFS_BUILD_DATE "unknown"
+#endif
+				printf("Commit: %s (built %s)\n", C_IPFS_COMMIT, C_IPFS_BUILD_DATE);
 				printf("Repo version 18 (Kubo-compatible)\n");
 				/* Verified-compat report: only claim what the interop gates
 				 * continuously prove (helia-interop.yml runs the kubo binary-
