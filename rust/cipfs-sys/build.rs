@@ -105,7 +105,31 @@ fn main() {
     // load-bearing there; -lssl/-lcrypto serve OpenSSL-flavor local builds
     // and are inert against release archives.
     if cfg!(target_os = "macos") {
-        println!("cargo:rustc-link-search=native=/opt/homebrew/opt/openssl@3/lib");
+        // Homebrew's prefix is arch-dependent: /opt/homebrew (Apple Silicon)
+        // vs /usr/local (Intel) — hardcoding the arm64 path broke the
+        // macos-15-intel release leg ("ld: library 'ssl' not found",
+        // v0.3.4 run 47723068173). Ask brew, then probe both prefixes.
+        println!("cargo:rerun-if-env-changed=OPENSSL_PREFIX");
+        let prefix = std::env::var("OPENSSL_PREFIX")
+            .ok()
+            .filter(|p| !p.is_empty())
+            .or_else(|| {
+                std::process::Command::new("brew")
+                    .args(["--prefix", "openssl@3"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|p| !p.is_empty())
+            })
+            .unwrap_or_else(|| {
+                ["/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"]
+                    .iter()
+                    .find(|c| std::path::Path::new(c).exists())
+                    .unwrap_or(&"/opt/homebrew/opt/openssl@3")
+                    .to_string()
+            });
+        println!("cargo:rustc-link-search=native={prefix}/lib");
         for l in ["ssl", "crypto", "c++"] {
             println!("cargo:rustc-link-lib={l}");
         }
