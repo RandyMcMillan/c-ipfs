@@ -1,10 +1,15 @@
 # PLAN_NOSTR_CRAWLER — a C nostr crawler with the IPFS hybrid edge
 
-Reference: `../gnostr/crawler/` (Rust). What it is: a relay crawler —
-maintains a relay set (`relays.yml`, plus a `shitlist.yaml`), fetches
-NIP-11 relay metadata, opens per-relay REQ streams, ingests events,
-scores relays (latency/uptime/counts), tracks pubkeys, and surfaces it
-all through an API, a TUI, and a generated relays HTML page.
+Reference: `../gnostr/crawler/` (Rust) — reviewed 2026-12-07. Module map worth
+adopting: `relay_manager/sources.rs` (bootstrap seed sources + shitlist
+denylist), `processor.rs` (buckets relays by NIP — the discovery engine),
+`relay_fetch.rs` (concurrent NIP-11 metadata fetch over HTTP(S)),
+`relays.rs`/`relay_io.rs` (file catalog + liveness checks), `query/` (generic
+REQ builder), `api.rs`/`stats.rs` (HTTP surface). What it is: a relay
+crawler — maintains a relay set (`relays.yml` + `shitlist.yaml`), fetches
+NIP-11 relay metadata, opens per-relay REQ streams, ingests events, scores
+relays (latency/uptime/counts), tracks pubkeys, and surfaces it all through
+an API, a TUI, and a generated relays HTML page.
 
 We build the same thing in C on pieces that already exist, plus the one
 thing the Rust crawler cannot do: anchor crawl output in IPFS.
@@ -12,32 +17,44 @@ thing the Rust crawler cannot do: anchor crawl output in IPFS.
 ## Existing pieces (do not rebuild)
 
 - `nostr/nostr_client.c`: wss dial + `ipfs_nostr_relay_publish` +
-  `ipfs_nostr_relay_query_single` (one-shot REQ). TLS works since the
+  `ipfs_nostr_relay_query` (STREAMING REQ — one event-JSON per line until
+  EOSE, added with the `ipfs nostr req` verb; supersedes the one-shot
+  `query_single` this plan originally assumed). TLS works since the
   lws-with-SSL rebuild.
 - `nostr/store.c` + lmdb: local event store (the NIP-01 relay gate #38
   already ingests/dedups/serves events over websocket from a daemon).
-- c-libnostr: NIP-11 relay-information-document struct + serialization
+- c-libnostr: NIP-11 relay-information-document struct & serialization
   (library-ready, not yet wired into our serving path).
-- `nostr/nip01.c`, `tag.c`, `kind.c`: filter/event plumbing.
+- `nostr/nip01.c`, `tag.c`, `kind.c`: filter/event plumbing — r-tag
+  extraction for relay discovery lands here.
 - Release/ops identity + relay caveats: AGENTS.md §Agent communications
-  (offchain.pub leads; damus/nos.lol/primal shadow-drop fresh keys).
+  (offchain.pub leads; damus/nos.lol/primal shadow-drop fresh keys →
+  those names seed our shitlist, not just the crawl graph).
+- jsmn (vendored, `repo/fsrepo/jsmn.h`): JSON parsing for NIP-11 docs —
+  no new dependency.
 
 ## Phases
 
 1. **Relay-set + NIP-11 harvest** (`nostr/crawl.c`, `ipfs nostr crawl
    --relays relays.yml`): parse the same YAML shape as gnostr's
    relays.yml (small hand parser — the file is a flat list), HTTP GET
-   each relay with `Accept: application/nostr+json`, parse NIP-11 into
-   `struct NostrRelayMeta` (c-libnostr's document), persist to lmdb
-   under a `crawl/` keyspace with fetch timestamps. Concurrency: the
-   util thread pool, N=8 dials. Gate: crawl the default set, assert
-   ≥1 metadata doc parsed + stored, print a table.
-2. **Event ingest**: per-relay persistent REQ (extend nostr_client with
-   a streaming subscription — the query path already frames
-   EVENT/EOSE; keep the socket open past EOSE), events into
-   `nostr/store.c` with per-relay provenance. Rate-limit + shitlist
-   (`shitlist.yaml` compat: skip listed relays). Gate: two relays, N
-   events ingested, dedup across relays verified by event id.
+   each relay with `Accept: application/nostr+json` (curl — already
+   linked), parse NIP-11 into `struct NostrRelayMeta` (c-libnostr's
+   document) via jsmn, persist to lmdb under a `crawl/` keyspace with
+   fetch timestamps. Concurrency: the util thread pool, N=8 dials.
+   Shitlist filtering (gnostr's `shitlist.yaml` shape) applies at
+   ingest. Gate: crawl the default set, assert ≥1 metadata doc parsed +
+   stored, print a table.
+2. **Discovery: NIP-65 + r-tag relay harvest + event ingest**: per-relay
+   streaming REQ (the `ipfs_nostr_relay_query` path already frames
+   EVENT/EOSE) for recent kind-10002 (NIP-65 relay-list metadata — the
+   gold source: each event IS a relay list) plus kind-0/1/3/6 for
+   ambient `r` tags; harvest relay URLs into the candidate set; new
+   candidates get a liveness check (dial) + NIP-11 probe (phase-1 code)
+   before joining the set. Events into `nostr/store.c` with per-relay
+   provenance. Rate-limit + shitlist. Gate: two relays, N events
+   ingested, dedup across relays verified by event id, ≥1 NEW relay
+   discovered from r-tags and probed.
 3. **Scoring + relay directory**: latency (dial+EOSE time), uptime
    (probe history), event counts; render a relays table
    (`ipfs nostr crawl --report`), and — the hybrid edge — export the
@@ -45,7 +62,10 @@ thing the Rust crawler cannot do: anchor crawl output in IPFS.
    is itself content-addressed and fetchable by any IPFS node
    (`ipfs dag export`/`name publish` machinery already exists).
    Optionally announce each refresh as a kind-1064 publish via the
-   existing `ipfs nostr publish`.
+   existing `ipfs nostr publish`. Downstream consumer: the relay
+   directory feeds self-healing relay-set selection (release announces
+   and comms prefer alive, NIP-11-verified relays from OUR catalog
+   instead of the hardcoded default set).
 4. **Surface**: `/api/v0/nostr/crawl*` endpoints (status, relay table),
    a TUI tab (tui work is queued separately), and the static HTML
    render (mirrors relays_html.rs) into the gh-pages overlay.
