@@ -525,7 +525,7 @@ help:
 	@echo "Clean targets:"
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
-.PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module
+.PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module rust rust-test
 .PHONY: helia helia-serve test-helia nat-test
 .PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
