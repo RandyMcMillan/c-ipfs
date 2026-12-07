@@ -1,0 +1,57 @@
+name: Windows Probe
+
+# Experimental: how far does the POSIX-only build get under the MSYS2
+# MSYS (cygwin-compat) toolchain on windows-latest? Dispatch-only — never
+# blocks a release. See docs/PLAN_WINDOWS.md. The job always succeeds;
+# the build-log artifact carries the verdict.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  msys-probe:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+        with:
+          submodules: recursive
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          update: true
+          install: >-
+            gcc
+            make
+            cmake
+            automake
+            autoconf
+            libtool
+            pkgconf
+            perl
+            patch
+            curl-devel
+            openssl-devel
+            zlib-devel
+
+      - name: Attempt make all (MSYS toolchain)
+        shell: msys2 {0}
+        run: |
+          set +e
+          make all > build-log.txt 2>&1
+          rc=$?
+          echo "=== make all exit code: $rc ===" | tee -a build-log.txt
+          tail -n 120 build-log.txt
+          exit 0
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msys-build-log
+          path: build-log.txt
+          retention-days: 14
