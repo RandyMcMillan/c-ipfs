@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  CIPFS_PINNED: '0.3.3'
+  CIPFS_PINNED: '0.3.4'
 
 jobs:
   test:
