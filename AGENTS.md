@@ -63,6 +63,7 @@ STRICT=1 ./test/scripts/test_helia_interop.sh
 
 Notes:
 - QUIC/BoringSSL linkage is optional: tests use `HAS_LSQUIC=true`; otherwise OpenSSL.
+- Upstream `jb55/nostril` (pinned via `NOSTRIL_UPSTREAM_PIN`, built by `test/scripts/nostril_upstream.sh`) is a deliberate CI-only **reference implementation** for the differential crypto gates (test_crypto_vectors, test_secp256k1_nostril, test_sha256_cross) — not a dependency (the in-tree submodule was removed; c-gnostr replaced it in the build). Keep it: c-gnostr is a circular oracle against c-ipfs (same vendored secp256k1); nostril is an independent caller of the curve. Dogfood c-gnostr everywhere else.
 - Some tests are intentionally disabled for timing/CI crashes; do not casually re-enable them without fixing the underlying issue.
 - Multi-node tests are timing-sensitive and may hang on slow machines.
 - Any deliberate accommodation for another implementation (kubo, JS libp2p) is an **interop shim** — register it in `docs/INTEROP.md` in the same commit.
