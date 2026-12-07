@@ -32,8 +32,9 @@ runs:
     # Alpine release leg (container: alpine on an ubuntu runner). cargo/rust
     # come from apk: the runner toolcache toolchains are glibc-linked and
     # cannot run on musl. github-cli: `gh` is a host tool, absent in the
-    # container, and the upload steps need it. python3/shasum(perl)/openssl
-    # serve the smoke + packaging steps.
+    # container, and the upload steps need it. python3/openssl serve the
+    # smoke + packaging steps; shasum lives in perl-utils on alpine (the
+    # base perl package does NOT ship it — smoke died on this, run 47733539722).
     - name: Install dependencies (Alpine/musl)
       if: runner.os == 'Linux'
       shell: bash
@@ -43,5 +44,5 @@ runs:
           exit 0
         fi
         apk add --no-cache build-base cmake curl-dev openssl-dev zlib-dev \
-          autoconf automake libtool perl linux-headers ca-certificates \
+          autoconf automake libtool perl perl-utils linux-headers ca-certificates \
           bsd-compat-headers python3 curl openssl github-cli cargo rust
