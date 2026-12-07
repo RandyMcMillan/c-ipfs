@@ -106,6 +106,17 @@ install: all
 		exit 1; }
 	install -m 755 main/ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
 	install -m 755 cmd/c-gnostr/c-gnostr $(DESTDIR)$(PREFIX)/bin/c-gnostr
+	@# Rust bins (cipfs/cipfswatch/cgnostr): installed when cargo is
+	@# available; the release pipeline builds them unconditionally.
+	@if command -v cargo >/dev/null 2>&1; then \
+		(cd rust && CIPFS_LIB_DIR=$(CURDIR) cargo build --release --locked) && \
+		install -m 755 rust/target/release/cipfs $(DESTDIR)$(PREFIX)/bin/cipfs && \
+		install -m 755 rust/target/release/cipfswatch $(DESTDIR)$(PREFIX)/bin/cipfswatch && \
+		install -m 755 rust/target/release/cgnostr $(DESTDIR)$(PREFIX)/bin/cgnostr && \
+		echo "installed rust bins: cipfs cipfswatch cgnostr"; \
+	else \
+		echo "note: cargo not found — skipping rust bins (cipfs/cipfswatch/cgnostr)"; \
+	fi
 	# libp2p is statically linked — no dylib to install, no rpath surgery.
 	# The v0.1.54 hardlink-ordering trap died with them.
 	ln -f $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME) $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)watch

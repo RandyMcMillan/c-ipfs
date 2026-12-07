@@ -142,8 +142,10 @@ jobs:
           set -e
           (cd rust && CIPFS_LIB_DIR="$GITHUB_WORKSPACE" cargo build --release --locked)
           install -m 755 rust/target/release/cipfs stage/bin/cipfs
+          install -m 755 rust/target/release/cipfswatch stage/bin/cipfswatch
           install -m 755 rust/target/release/cgnostr stage/bin/cgnostr
           stage/bin/cipfs version
+          stage/bin/cipfswatch --version
           stage/bin/cgnostr --version
 
       # macOS signing flow follows disk-inventory-x Release.sh: import the
@@ -198,7 +200,7 @@ jobs:
           # c-ipfswatch is a hardlink of c-ipfs at this point; signing by
           # path covers both the shared-inode and split-inode cases.
           # libp2p is statically linked — no dylib to sign.
-          for f in stage/bin/c-ipfs stage/bin/c-ipfswatch stage/bin/c-gnostr stage/bin/cipfs stage/bin/cgnostr; do
+          for f in stage/bin/c-ipfs stage/bin/c-ipfswatch stage/bin/c-gnostr stage/bin/cipfs stage/bin/cipfswatch stage/bin/cgnostr; do
             echo "signing $f"
             codesign --force --sign "$SIGNING_IDENTITY" --options runtime --timestamp "$f"
           done
@@ -206,6 +208,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 stage/bin/c-ipfswatch
           codesign --verify --deep --strict --verbose=2 stage/bin/c-gnostr
           codesign --verify --deep --strict --verbose=2 stage/bin/cipfs
+          codesign --verify --deep --strict --verbose=2 stage/bin/cipfswatch
           codesign --verify --deep --strict --verbose=2 stage/bin/cgnostr
           codesign -dv --verbose=2 stage/bin/c-ipfs 2>&1 | sed -n '1,12p'
 
@@ -264,7 +267,7 @@ jobs:
           [ ! -d "$pkgroot/lib" ] || { echo "error: unexpected lib/ dir in static build"; exit 1; }
           case "$(uname -s)" in
             Darwin)
-              for b in c-ipfs c-ipfswatch c-gnostr cipfs cgnostr; do
+              for b in c-ipfs c-ipfswatch c-gnostr cipfs cipfswatch cgnostr; do
                 ! otool -l "$pkgroot/bin/$b" | grep -q 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
                 codesign --verify --deep --strict "$pkgroot/bin/$b" || { echo "error: $b code signature invalid"; exit 1; }
                 # spctl --assess rejects bare executables ("does not seem to
@@ -279,7 +282,7 @@ jobs:
               done
               ;;
             Linux)
-              for b in c-ipfs c-ipfswatch c-gnostr cipfs cgnostr; do
+              for b in c-ipfs c-ipfswatch c-gnostr cipfs cipfswatch cgnostr; do
                 ! readelf -d "$pkgroot/bin/$b" | grep -qF 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
               done
               ;;
@@ -292,6 +295,7 @@ jobs:
             | grep -q '"kind":1' || { echo "error: c-gnostr event generation failed"; exit 1; }
           "$pkgroot/bin/c-gnostr" --version | grep -q "c-gnostr 0\." || { echo "error: c-gnostr version check failed"; exit 1; }
           "$pkgroot/bin/cipfs" version | head -1 | grep -q "c-ipfs version" || { echo "error: cipfs (rust) version check failed"; exit 1; }
+          "$pkgroot/bin/cipfswatch" --version | grep -q "cipfswatch 0\." || { echo "error: cipfswatch (rust) version check failed"; exit 1; }
           "$pkgroot/bin/cgnostr" --sec 0000000000000000000000000000000000000000000000000000000000000001 \
             --kind 1 --content release-check | grep -q '"kind":1' || { echo "error: cgnostr (rust) event check failed"; exit 1; }
 
