@@ -65,3 +65,32 @@ the same behavior sequence against both archives.
   use `ipfs_ffi_node_start_api` (ephemeral `tcp/0` supported).
 - `ipfs_ffi_get_logs()` drains the process-global v2 log ring — call it on a
   timer if you want a log file (there is no per-node stdout).
+
+## Consumer integration notes (from real embedders)
+
+Lessons from projects embedding the crate in anger (gnostr-pool,
+gnostr-mcp-agent) — the gaps to know about and the improvements they
+motivate:
+
+- **Only `cipfs-sys` is on crates.io.** The safe `cipfs` wrapper was never
+  successfully published (the release pipeline's `publish-crates` job is
+  tag-gated and silently skips on `workflow_dispatch` re-runs). Embed in
+  Rust via `cipfs-sys` directly until that ships.
+- **C library stdout pollution**: protocol INFO logs (noise, pubsub) print
+  to stdout through buffered C stdio. For a CLI whose stdout must stay
+  machine-readable, either redirect early (scoped `dup2` + `fflush` around
+  init) or bind `libp2p_v2_logger_set_stream` (present in libipfs.a, not
+  yet in cipfs-sys) and point it at /dev/null. Tracked: bind it in
+  cipfs-sys + a crate-level quiet helper.
+- **Same-host node port collisions**: repos initialized with the default
+  tcp/4001 collide — the swarm sets SO_REUSEPORT, so a stale daemon can
+  *answer another node's dials* (nondeterministic, maddening). Use
+  `ipfs_ffi_init_repo_with_config` with a free/random port per repo.
+- **Missing bindings consumers want next** (request via the
+  bindings-check gate, do NOT hand-declare symbols): nostr relay publish
+  and streaming query (`ipfs_nostr_relay_publish` / `ipfs_nostr_relay_query`
+  exist in the C core — the FFI just doesn't expose them yet); gossipsub
+  mesh introspection; `libp2p_v2_logger_set_stream`.
+- **Known live bug at v0.3.5**: cross-node gossipsub drops ed25519-signed
+  publishes (`signature invalid`) — tracked, fix lands before the next
+  tag. Hub-local delivery works; verify cross-node before relying on it.
