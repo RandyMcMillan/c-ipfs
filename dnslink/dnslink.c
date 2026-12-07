@@ -245,7 +245,7 @@ int ipfs_dnslink_resolve_n (char **p, char *d, int depth)
         int i, l, n = 0;
         ns_msg query_parse_msg;
         ns_rr query_parse_rr;
-        u_char responseByte[4096];
+        unsigned char responseByte[4096];
 
         // Use res_query from libresolv to retrieve TXT record from DNS server.
         if ((responseLength = res_query(domain,ns_c_in,ns_t_txt,responseByte,sizeof(responseByte))) < 0 ||
