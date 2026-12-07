@@ -28,7 +28,24 @@ CARGO ?= cargo
 # the global-flag form.
 CARGO_INV = $(CARGO)
 
-.PHONY: build build-release test test-alignment bindings-check clippy fmt-check publish-dry-run clean
+.PHONY: help build build-release test test-alignment bindings-check clippy fmt-check publish-dry-run clean
+
+# Bare `make -f Cargo.mk` prints this instead of building.
+.DEFAULT_GOAL := help
+
+help:
+	@echo "rust workspace targets (also: make -C rust <target>):"
+	@echo "  build            debug build (all bins)"
+	@echo "  build-release    release build (what ships)"
+	@echo "  test             full suite vs repo-root libipfs.a"
+	@echo "  test-alignment   alignment suite only (rust bins vs C bins)"
+	@echo "  bindings-check   header <-> bindings drift gate"
+	@echo "  clippy           lints (warnings as errors)"
+	@echo "  fmt-check        rustfmt gate"
+	@echo "  publish-dry-run  crates.io dry-run (both crates)"
+	@echo "  clean            cargo clean"
+	@echo ""
+	@echo "CIPFS_LIB_DIR=$(CIPFS_LIB_DIR)"
 
 build:
 	$(CARGO) build --manifest-path $(CARGO_MANIFEST) --locked
