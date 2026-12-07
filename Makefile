@@ -74,6 +74,10 @@ clean-all: clean
 
 rebuild: clean all
 
+# Ergonomic alias: a from-scratch build. `all` includes libipfs.a and is
+# incremental; `build` guarantees nothing stale survives.
+build: rebuild
+
 # Depends on install (not just all): the epilogue tells users to run the
 # installed c-ipfs, so it must match the build that produced the archive.
 selfhost: install
