@@ -16,6 +16,7 @@
 #include "libp2p/identify/identify_v2_ipfs.h"
 #include "libp2p/crypto/key.h"
 #include "libp2p/crypto/rsa.h"
+#include "libp2p/crypto/identity_key.h"
 #include "libp2p/utils/logger.h"
 #include "libp2p/utils/debug.h"
 #include "varint.h"
@@ -149,8 +150,10 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
 
         char msg[256];
 
-        /* Build our Identify response from the repo identity key. */
-        struct RsaPrivateKey *rsa = (struct RsaPrivateKey *)private_key;
+        /* Build our Identify response from the repo identity key (private_key
+         * is the identity box; the identify helper wraps the DER as
+         * KEYTYPE_RSA, so ed25519 identities omit the pubkey field). */
+        struct RsaPrivateKey *rsa = &((struct Libp2pIdentityKey *)private_key)->rsa;
         char *our_peer_id = NULL;
         const unsigned char *pubkey_der = NULL;
         size_t pubkey_len = 0;
@@ -489,8 +492,9 @@ int ipfs_swarm_connect_v2_bridge(const char *multiaddr_str,
     libp2p_logger_info("v2_bridge", "Identify multistream handshake complete\n");
 
     /* Build our Identify response from the repo identity key.
-     * private_key is &identity->private_key, i.e. struct RsaPrivateKey*. */
-    struct RsaPrivateKey *rsa = (struct RsaPrivateKey *)private_key;
+     * private_key is &identity->private_key, i.e. the identity box; use the
+     * RSA member (ed25519 identities omit the pubkey field). */
+    struct RsaPrivateKey *rsa = &((struct Libp2pIdentityKey *)private_key)->rsa;
     char *peer_id = NULL;
     const unsigned char *pubkey_der = NULL;
     size_t pubkey_len = 0;

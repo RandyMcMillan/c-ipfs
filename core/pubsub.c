@@ -28,6 +28,7 @@
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/nostr/store.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
+#include "ipfs/repo/config/identity.h"
 #include "libp2p/conn/multistream.h"
 #include "libp2p/conn/yamux.h"
 #include "libp2p/crypto/rsa.h"
@@ -1197,7 +1198,7 @@ int ipfs_pubsub_build_signed_rpc(struct IpfsNode *node, const char *topic,
     unsigned char *sig = NULL;
     size_t sig_len = 0;
     if (sl <= 0 ||
-        !libp2p_crypto_rsa_sign(&node->identity->private_key, (const char *)signable, (size_t)sl, &sig, &sig_len)) {
+        !repo_config_identity_sign(node->identity, signable, (size_t)sl, &sig, &sig_len)) {
         free(signable);
         free(from);
         return 0;
@@ -1212,10 +1213,10 @@ int ipfs_pubsub_build_signed_rpc(struct IpfsNode *node, const char *topic,
             sig[sig_len / 2] ^= 0xff;
     }
     struct PublicKey pubkey;
-    memset(&pubkey, 0, sizeof(pubkey));
-    pubkey.type = KEYTYPE_RSA;
-    pubkey.data = (unsigned char *)node->identity->private_key.public_key_der;
-    pubkey.data_size = node->identity->private_key.public_key_length;
+    if (!repo_config_identity_public_key(node->identity, &pubkey)) {
+        free(sig); free(from);
+        return 0;
+    }
     size_t key_cap = libp2p_crypto_public_key_protobuf_encode_size(&pubkey);
     unsigned char *key_pb = (unsigned char *)malloc(key_cap);
     size_t key_len = 0;
@@ -1520,7 +1521,7 @@ int ipfs_pubsub_pub_data(struct IpfsNode *node, const char *multiaddr, const cha
     unsigned char *sig = NULL;
     size_t sig_len = 0;
     if (sl <= 0 ||
-        !libp2p_crypto_rsa_sign(&node->identity->private_key, (const char *)signable, (size_t)sl, &sig, &sig_len)) {
+        !repo_config_identity_sign(node->identity, signable, (size_t)sl, &sig, &sig_len)) {
         libp2p_v2_logger_error("pubsub", "signing failed\n");
         free(from);
         s->close(s);
@@ -1531,15 +1532,24 @@ int ipfs_pubsub_pub_data(struct IpfsNode *node, const char *multiaddr, const cha
         FILE *f = fopen("/tmp/pubsub-signable.bin", "wb"); if (f) { fwrite(signable, 1, (size_t)sl, f); fclose(f); }
         f = fopen("/tmp/pubsub-sig.bin", "wb"); if (f) { fwrite(sig, 1, sig_len, f); fclose(f); }
         f = fopen("/tmp/pubsub-pub.der", "wb");
-        if (f) { fwrite(node->identity->private_key.public_key_der, 1, node->identity->private_key.public_key_length, f); fclose(f); }
+        if (f) {
+            if (node->identity->private_key.key_type == KEYTYPE_ED25519)
+                fwrite(node->identity->private_key.ed25519.pub, 1, 32, f);
+            else
+                fwrite(node->identity->private_key.rsa.public_key_der, 1, node->identity->private_key.rsa.public_key_length, f);
+            fclose(f);
+        }
     }
 
     /* key = libp2p public key protobuf */
     struct PublicKey pubkey;
-    memset(&pubkey, 0, sizeof(pubkey));
-    pubkey.type = KEYTYPE_RSA;
-    pubkey.data = (unsigned char *)node->identity->private_key.public_key_der;
-    pubkey.data_size = node->identity->private_key.public_key_length;
+    if (!repo_config_identity_public_key(node->identity, &pubkey)) {
+        free(sig);
+        free(from);
+        s->close(s);
+        libp2p_yamux_session_free(session);
+        return 0;
+    }
     size_t key_cap = libp2p_crypto_public_key_protobuf_encode_size(&pubkey);
     unsigned char *key_pb = (unsigned char *)malloc(key_cap);
     size_t key_len = 0;

@@ -52,6 +52,7 @@ int test_gossipsub_prune_roundtrip(void) {
 #include "../test_helper.h"
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
+#include "ipfs/repo/config/identity.h"
 #include "libp2p/crypto/key.h"
 #include "libp2p/crypto/encoding/base58.h"
 
@@ -64,8 +65,6 @@ int gossipsub_encode_message(const uint8_t *from, size_t from_len, const uint8_t
 int gossipsub_encode_rpc_publish(const uint8_t *msg, size_t msg_len, uint8_t *out, size_t cap);
 int gossipsub_verify_message_bytes(const uint8_t *m, size_t mlen);
 int gossipsub_parse_rpc_first_message(const uint8_t *buf, size_t len, const uint8_t **msg, size_t *msg_len);
-int libp2p_crypto_rsa_sign(struct RsaPrivateKey* private_key, const char* message, size_t message_length,
-                           unsigned char** result, size_t* result_size);
 
 int test_gossipsub_signature_verify() {
     const char* repo_dir = "./tmp/gossipsub_verify_repo";
@@ -90,11 +89,10 @@ int test_gossipsub_signature_verify() {
                                               strlen((char*)node->identity->peer->id), &from, &from_len))
         goto exit;
 
-    /* pubkey proto (RSA) */
+    /* pubkey proto (dispatches on the repo identity key type) */
     struct PublicKey pub;
-    pub.type = KEYTYPE_RSA;
-    pub.data = node->identity->private_key.public_key_der;
-    pub.data_size = node->identity->private_key.public_key_length;
+    if (!repo_config_identity_public_key(node->identity, &pub))
+        goto exit;
     size_t key_cap = libp2p_crypto_public_key_protobuf_encode_size(&pub);
     key_proto = (uint8_t*)malloc(key_cap);
     if (key_proto == NULL)
@@ -114,8 +112,7 @@ int test_gossipsub_signature_verify() {
     if (sl <= 0)
         goto exit;
     size_t sig_len = 0;
-    if (!libp2p_crypto_rsa_sign(&node->identity->private_key, (const char*)signable, (size_t)sl,
-                                &sig, &sig_len))
+    if (!repo_config_identity_sign(node->identity, signable, (size_t)sl, &sig, &sig_len))
         goto exit;
 
     /* assemble message + rpc */

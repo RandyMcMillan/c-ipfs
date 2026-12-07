@@ -14,6 +14,7 @@
 #include "libp2p/crypto/encoding/base58.h"
 #include "ipfs/namesys/verify.h"
 #include "ipfs/namesys/publisher.h"
+#include "ipfs/repo/config/identity.h"
 
 /**
  * Convert an ipns_entry into a char array for signing
@@ -306,7 +307,7 @@ int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
 		goto exit;
 	}
 	/* V1 signature: unprefixed concatenation (kubo verifies exactly this). */
-	if (!libp2p_crypto_rsa_sign(&local_node->identity->private_key, sig_data, strlen(sig_data), &signature, &signature_size)) {
+	if (!repo_config_identity_sign(local_node->identity, (const uint8_t*)sig_data, strlen(sig_data), &signature, &signature_size)) {
 		goto exit;
 	}
 	entry->signature = (char*)signature;
@@ -349,7 +350,7 @@ int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
 	const size_t signed_msg_len = IPNS_SIG_PREFIX_LEN + entry->data_size;
 	unsigned char* signature_v2 = NULL;
 	size_t signature_v2_size = 0;
-	if (!libp2p_crypto_rsa_sign(&local_node->identity->private_key, signed_msg, signed_msg_len, &signature_v2, &signature_v2_size)) {
+	if (!repo_config_identity_sign(local_node->identity, (const uint8_t*)signed_msg, signed_msg_len, &signature_v2, &signature_v2_size)) {
 		goto exit;
 	}
 	entry->signature_v2 = (char*)signature_v2;
@@ -357,10 +358,9 @@ int ipfs_namesys_build_signed_record(struct IpfsNode* local_node, char* path,
 
 	/* Embed the publisher's public key for IPNS V2 verification. */
 	struct PublicKey publisher_public_key;
-	memset(&publisher_public_key, 0, sizeof(publisher_public_key));
-	publisher_public_key.type = KEYTYPE_RSA;
-	publisher_public_key.data = (unsigned char *)local_node->identity->private_key.public_key_der;
-	publisher_public_key.data_size = local_node->identity->private_key.public_key_length;
+	if (!repo_config_identity_public_key(local_node->identity, &publisher_public_key)) {
+		goto exit;
+	}
 	size_t publisher_pubkey_size = libp2p_crypto_public_key_protobuf_encode_size(&publisher_public_key);
 	if (publisher_pubkey_size > 0) {
 		entry->pubkey = malloc(publisher_pubkey_size);

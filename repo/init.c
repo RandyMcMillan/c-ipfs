@@ -114,8 +114,8 @@ int make_ipfs_repository(const char* path, int swarm_port, struct Libp2pVector* 
 		}
 	}
 
-	printf("generating 2048-bit RSA keypair...");
-	if (!ipfs_repo_config_init(repo_config, 2048, path, swarm_port, bootstrap_peers)) {
+	printf("generating ed25519 keypair...");
+	if (!ipfs_repo_config_init(repo_config, 0, path, swarm_port, bootstrap_peers)) {
 		fprintf(stderr, "Unable to initialize repository at %s\n", path);
 		goto exit;
 	}

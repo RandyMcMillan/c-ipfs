@@ -8,6 +8,7 @@
 #include "libp2p/utils/debug.h"
 #include "libp2p/crypto/rsa.h"
 #include "libp2p/crypto/key.h"
+#include "libp2p/crypto/identity_key.h"
 #include "ipfs/crypto/verify.h"
 /* v2 crypto module (c-libp2p/v2/src/crypto/verify.c, linked before -lp2p). */
 extern int libp2p_crypto_verify_secp256k1(const uint8_t *pubkey, size_t pubkey_len,
@@ -22,19 +23,33 @@ extern int libp2p_crypto_verify_ecdsa_p256(const uint8_t *pubkey, size_t pubkey_
 #include "ipfs/transport/noise_v2_bridge.h"
 
 /* ============================================================================
- * RSA Identity Callbacks for Noise Handshake Payload
+ * Identity Callbacks for Noise Handshake Payload
+ *
+ * private_key is the type-tagged struct Libp2pIdentityKey* box (the v2 noise
+ * and TLS APIs pass &Identity.private_key). Dispatch on key_type: ed25519
+ * nodes (the init default) carry {KEYTYPE_ED25519, pub32} identity keys;
+ * legacy RSA repos keep the DER-based path via &box.rsa.
  * ============================================================================ */
 
 static int noise_rsa_get_identity_key(void *private_key, uint8_t **out_key, size_t *out_len) {
-    struct RsaPrivateKey *rsa = (struct RsaPrivateKey *)private_key;
-    if (!rsa || !rsa->public_key_der || rsa->public_key_length == 0)
+    struct Libp2pIdentityKey *k = (struct Libp2pIdentityKey *)private_key;
+    if (!k)
         return 0;
 
     struct PublicKey pubkey;
     memset(&pubkey, 0, sizeof(pubkey));
-    pubkey.type = KEYTYPE_RSA;
-    pubkey.data = (unsigned char *)rsa->public_key_der;
-    pubkey.data_size = rsa->public_key_length;
+    if (k->key_type == KEYTYPE_ED25519) {
+        pubkey.type = KEYTYPE_ED25519;
+        pubkey.data = (unsigned char *)k->ed25519.pub;
+        pubkey.data_size = 32;
+    } else {
+        struct RsaPrivateKey *rsa = &k->rsa;
+        if (!rsa->public_key_der || rsa->public_key_length == 0)
+            return 0;
+        pubkey.type = KEYTYPE_RSA;
+        pubkey.data = (unsigned char *)rsa->public_key_der;
+        pubkey.data_size = rsa->public_key_length;
+    }
 
     size_t needed = libp2p_crypto_public_key_protobuf_encode_size(&pubkey);
     unsigned char *buf = malloc(needed);
@@ -57,8 +72,8 @@ static int noise_rsa_get_identity_key(void *private_key, uint8_t **out_key, size
 
 static int noise_rsa_sign(void *private_key, const uint8_t *data, size_t data_len,
                           uint8_t **out_sig, size_t *out_len) {
-    struct RsaPrivateKey *rsa = (struct RsaPrivateKey *)private_key;
-    if (!rsa)
+    struct Libp2pIdentityKey *k = (struct Libp2pIdentityKey *)private_key;
+    if (!k)
         return 0;
 
     char *to_sign = (char *)malloc(NOISE_SIG_PREFIX_LEN + data_len);
@@ -68,9 +83,22 @@ static int noise_rsa_sign(void *private_key, const uint8_t *data, size_t data_le
     memcpy(to_sign, NOISE_SIG_PREFIX, NOISE_SIG_PREFIX_LEN);
     memcpy(to_sign + NOISE_SIG_PREFIX_LEN, data, data_len);
 
+    int ret = 0;
     unsigned char *sig = NULL;
     size_t sig_len = 0;
-    int ret = libp2p_crypto_rsa_sign(rsa, to_sign, NOISE_SIG_PREFIX_LEN + data_len, &sig, &sig_len);
+    if (k->key_type == KEYTYPE_ED25519) {
+        sig = (unsigned char *)malloc(64);
+        if (sig && libp2p_crypto_sign_ed25519(k->ed25519.seed, (const uint8_t *)to_sign,
+                                              NOISE_SIG_PREFIX_LEN + data_len, sig)) {
+            sig_len = 64;
+            ret = 1;
+        } else {
+            free(sig);
+            sig = NULL;
+        }
+    } else {
+        ret = libp2p_crypto_rsa_sign(&k->rsa, to_sign, NOISE_SIG_PREFIX_LEN + data_len, &sig, &sig_len);
+    }
     free(to_sign);
     if (!ret)
         return 0;
@@ -173,7 +201,10 @@ const noise_identity_callbacks_t *ipfs_noise_rsa_callbacks(void) {
 }
 
 /* ============================================================================
- * RSA Identity Callbacks for libp2p TLS 1.3 SignedKey Extension
+ * Identity Callbacks for libp2p TLS 1.3 SignedKey Extension
+ *
+ * Same box contract as the noise callbacks above: the QUIC stack hands
+ * &Identity.private_key to the v2 TLS layer, which forwards it here.
  * ============================================================================ */
 
 static int tls_rsa_get_identity_key(void *private_key, uint8_t **out_key, size_t *out_len) {
@@ -182,10 +213,22 @@ static int tls_rsa_get_identity_key(void *private_key, uint8_t **out_key, size_t
 
 static int tls_rsa_sign(void *private_key, const uint8_t *data, size_t data_len,
                         uint8_t **out_sig, size_t *out_len) {
-    struct RsaPrivateKey *rsa = (struct RsaPrivateKey *)private_key;
-    if (!rsa)
+    struct Libp2pIdentityKey *k = (struct Libp2pIdentityKey *)private_key;
+    if (!k)
         return 0;
-    return libp2p_crypto_rsa_sign(rsa, (const char *)data, data_len, out_sig, out_len);
+    if (k->key_type == KEYTYPE_ED25519) {
+        unsigned char *sig = (unsigned char *)malloc(64);
+        if (!sig)
+            return 0;
+        if (!libp2p_crypto_sign_ed25519(k->ed25519.seed, data, data_len, sig)) {
+            free(sig);
+            return 0;
+        }
+        *out_sig = sig;
+        *out_len = 64;
+        return 1;
+    }
+    return libp2p_crypto_rsa_sign(&k->rsa, (const char *)data, data_len, out_sig, out_len);
 }
 
 static int tls_rsa_verify(const uint8_t *identity_key, size_t identity_key_len,

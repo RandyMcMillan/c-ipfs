@@ -19,6 +19,7 @@
 #include "ipfs/blocks/blockstore.h"
 #include "ipfs/cid/cid.h"
 #include "ipfs/core/http_request.h"
+#include "ipfs/repo/config/identity.h"
 #include "ipfs/importer/exporter.h"
 #include "ipfs/importer/importer.h"
 #include "ipfs/namesys/resolver.h"
@@ -889,8 +890,27 @@ static int ipfs_core_http_process_id(struct IpfsNode* local_node, struct HttpReq
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 
-	// Base64-encode the public key DER
-	size_t pk_b64_max = libp2p_crypto_encoding_base64_encode_size(local_node->identity->private_key.public_key_length);
+	// Base64-encode the public key. RSA keeps the historical raw-DER form;
+	// ed25519 (kubo-compatible) base64s the protobuf-encoded PublicKey.
+	struct PublicKey id_pk;
+	const unsigned char* pk_bytes = NULL;
+	size_t pk_bytes_len = 0;
+	unsigned char pk_pb[64];
+	size_t pk_pb_len = 0;
+	if (local_node->identity->private_key.key_type == KEYTYPE_ED25519) {
+		if (repo_config_identity_public_key(local_node->identity, &id_pk)) {
+			size_t cap = libp2p_crypto_public_key_protobuf_encode_size(&id_pk);
+			if (cap <= sizeof(pk_pb) &&
+			    libp2p_crypto_public_key_protobuf_encode(&id_pk, pk_pb, sizeof(pk_pb), &pk_pb_len)) {
+				pk_bytes = pk_pb;
+				pk_bytes_len = pk_pb_len;
+			}
+		}
+	} else {
+		pk_bytes = (const unsigned char*)local_node->identity->private_key.rsa.public_key_der;
+		pk_bytes_len = local_node->identity->private_key.rsa.public_key_length;
+	}
+	size_t pk_b64_max = libp2p_crypto_encoding_base64_encode_size(pk_bytes_len);
 	char* pk_b64 = malloc(pk_b64_max + 1);
 	if (!pk_b64) {
 		ipfs_core_http_response_free(res);
@@ -899,8 +919,8 @@ static int ipfs_core_http_process_id(struct IpfsNode* local_node, struct HttpReq
 	}
 	size_t pk_b64_len = 0;
 	libp2p_crypto_encoding_base64_encode(
-		(const unsigned char*)local_node->identity->private_key.public_key_der,
-		local_node->identity->private_key.public_key_length,
+		pk_bytes,
+		pk_bytes_len,
 		(unsigned char*)pk_b64, pk_b64_max, &pk_b64_len);
 	pk_b64[pk_b64_len] = '\0';
 

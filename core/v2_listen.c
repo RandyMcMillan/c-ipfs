@@ -254,7 +254,10 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
         }
     }
 
-    struct RsaPrivateKey *rsa = &local_node->identity->private_key;
+    /* libp2p_identify_send_response_ipfs wraps the DER in a KEYTYPE_RSA
+     * PublicKey protobuf, so this stays RSA-only; ed25519 identities pass
+     * NULL/0 and the response simply omits the pubkey field. */
+    struct RsaPrivateKey *rsa = &local_node->identity->private_key.rsa;
 
     
 

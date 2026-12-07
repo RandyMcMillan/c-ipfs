@@ -50,7 +50,7 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 	struct Libp2pVector* retVal = libp2p_utils_vector_new(1);
 	if (retVal != NULL) {
 		// secio
-		libp2p_utils_vector_add(retVal, libp2p_secio_build_protocol_handler(&node->identity->private_key, node->peerstore));
+		libp2p_utils_vector_add(retVal, libp2p_secio_build_protocol_handler(&node->identity->private_key.rsa, node->peerstore));
 		// journal
 		libp2p_utils_vector_add(retVal, ipfs_journal_build_protocol_handler(node));
 		// kademlia
@@ -78,8 +78,8 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 		libp2p_utils_vector_add(retVal, libp2p_yamux_build_protocol_handler(retVal));
 		// mplex scaffold
 		libp2p_utils_vector_add(retVal, libp2p_mplex_build_protocol_handler(retVal));
-		// identify: build protobuf-encoded RSA public key and listen addrs
-		struct RsaPrivateKey* rsa = &node->identity->private_key;
+		// identify: build protobuf-encoded public key and listen addrs
+		struct RsaPrivateKey* rsa = &node->identity->private_key.rsa;
 		char* pubkey_pb = NULL;
 		int pubkey_pb_len = 0;
 		if (rsa->public_key_der != NULL && rsa->public_key_length > 0) {
@@ -190,10 +190,10 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node) {
 	local_node->blockstore = ipfs_blockstore_new(fs_repo);
 	local_node->protocol_handlers = ipfs_node_online_build_protocol_handlers(local_node);
 	local_node->mode = MODE_ONLINE;
-	local_node->routing = ipfs_routing_new_kademlia(local_node, &fs_repo->config->identity->private_key);
+	local_node->routing = ipfs_routing_new_kademlia(local_node, &fs_repo->config->identity->private_key.rsa);
 	local_node->exchange = ipfs_bitswap_new(local_node);
 	local_node->swarm = libp2p_swarm_new(local_node->protocol_handlers, local_node->repo->config->datastore, local_node->repo->config->filestore);
-	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, &local_node->identity->private_key, local_node->swarm);
+	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, &local_node->identity->private_key.rsa, local_node->swarm);
 	local_node->dialer->noise_handshake = ipfs_noise_handshake_legacy_2arg;
 
 	// populate transport registry with available transports
@@ -271,10 +271,10 @@ int ipfs_node_offline_new(const char* repo_path, struct IpfsNode** node) {
 	local_node->blockstore = ipfs_blockstore_new(fs_repo);
 	local_node->protocol_handlers = ipfs_node_online_build_protocol_handlers(local_node);
 	local_node->mode = MODE_OFFLINE;
-	local_node->routing = ipfs_routing_new_offline(local_node, &fs_repo->config->identity->private_key);
+	local_node->routing = ipfs_routing_new_offline(local_node, &fs_repo->config->identity->private_key.rsa);
 	local_node->exchange = ipfs_bitswap_new(local_node);
 	local_node->swarm = libp2p_swarm_new(local_node->protocol_handlers, local_node->repo->config->datastore, local_node->repo->config->filestore);
-	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, &local_node->identity->private_key, local_node->swarm);
+	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, &local_node->identity->private_key.rsa, local_node->swarm);
 	local_node->dialer->noise_handshake = ipfs_noise_handshake_legacy_2arg;
 	local_node->discovery = libp2p_discovery_new();
 	if (local_node->discovery != NULL) {

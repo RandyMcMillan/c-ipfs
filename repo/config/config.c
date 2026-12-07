@@ -77,9 +77,17 @@ int repo_config_get_file_name(char* path, char** result) {
 }
 
 int ipfs_repo_config_is_valid_identity(struct Identity* identity) {
-	if (identity == NULL || identity->peer == NULL || identity->peer->id == NULL || identity->peer->id[0] != 'Q' || identity->peer->id[1] != 'm')
+	if (identity == NULL || identity->peer == NULL || identity->peer->id == NULL)
 		return 0;
-	return 1;
+	/* RSA identities hash to a sha2-256 multihash peer id (Qm...); ed25519
+	 * identities are small enough to be inlined as an identity multihash
+	 * (12D3KooW...). Both are valid. */
+	const char* id = identity->peer->id;
+	if (id[0] == 'Q' && id[1] == 'm')
+		return 1;
+	if (strncmp(id, "12D3KooW", 8) == 0)
+		return 1;
+	return 0;
 }
 
 /***

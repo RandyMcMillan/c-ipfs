@@ -16,6 +16,7 @@
 
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
 #include "ipfs/repo/fsrepo/fs_repo.h"
+#include "ipfs/repo/config/identity.h"
 #include "libp2p/relay/relay.h"
 #include "libp2p/autonat/autonat.h"
 #include "libp2p/crypto/rsa.h"
@@ -346,13 +347,8 @@ static int do_autonat(struct FSRepo *fs_repo, const char *target, const char *di
     /* Our peer id from the repo identity key. */
     autonat_peer_info_t peer;
     memset(&peer, 0, sizeof(peer));
-    struct RsaPrivateKey *rsa = &fs_repo->config->identity->private_key;
-    if (rsa && rsa->public_key_der && rsa->public_key_length > 0) {
-        struct PublicKey pubkey;
-        memset(&pubkey, 0, sizeof(pubkey));
-        pubkey.type = KEYTYPE_RSA;
-        pubkey.data = (unsigned char *)rsa->public_key_der;
-        pubkey.data_size = rsa->public_key_length;
+    struct PublicKey pubkey;
+    if (repo_config_identity_public_key(fs_repo->config->identity, &pubkey)) {
         char *peer_id = NULL;
         if (libp2p_crypto_public_key_to_peer_id(&pubkey, &peer_id)) {
             size_t pid_len = strlen(peer_id);

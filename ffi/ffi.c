@@ -336,13 +336,33 @@ char* ipfs_ffi_node_id(uint64_t handle) {
     const char* id = node->identity->peer->id;
     char* pub_key_b64 = NULL;
 
-    if (node->identity->private_key.public_key_der && node->identity->private_key.public_key_length > 0) {
-        size_t b64_len = libp2p_crypto_encoding_base64_encode_size(node->identity->private_key.public_key_length);
+    /* public key: RSA keeps the historical raw-DER base64; ed25519 base64s
+     * the protobuf-encoded PublicKey (kubo form). */
+    struct PublicKey ffi_pk;
+    const unsigned char* ffi_pk_bytes = NULL;
+    size_t ffi_pk_bytes_len = 0;
+    unsigned char ffi_pk_pb[64];
+    if (node->identity->private_key.key_type == KEYTYPE_ED25519) {
+        if (repo_config_identity_public_key(node->identity, &ffi_pk)) {
+            size_t cap = libp2p_crypto_public_key_protobuf_encode_size(&ffi_pk);
+            size_t written = 0;
+            if (cap <= sizeof(ffi_pk_pb) &&
+                libp2p_crypto_public_key_protobuf_encode(&ffi_pk, ffi_pk_pb, sizeof(ffi_pk_pb), &written)) {
+                ffi_pk_bytes = ffi_pk_pb;
+                ffi_pk_bytes_len = written;
+            }
+        }
+    } else {
+        ffi_pk_bytes = (const unsigned char*)node->identity->private_key.rsa.public_key_der;
+        ffi_pk_bytes_len = node->identity->private_key.rsa.public_key_length;
+    }
+    if (ffi_pk_bytes != NULL && ffi_pk_bytes_len > 0) {
+        size_t b64_len = libp2p_crypto_encoding_base64_encode_size(ffi_pk_bytes_len);
         pub_key_b64 = malloc(b64_len + 1);
         if (pub_key_b64) {
             size_t written = 0;
-            if (libp2p_crypto_encoding_base64_encode((const unsigned char*)node->identity->private_key.public_key_der,
-                                                      node->identity->private_key.public_key_length,
+            if (libp2p_crypto_encoding_base64_encode(ffi_pk_bytes,
+                                                      ffi_pk_bytes_len,
                                                       (unsigned char*)pub_key_b64, b64_len, &written)) {
                 pub_key_b64[written] = '\0';
             } else {

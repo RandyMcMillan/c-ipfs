@@ -19,7 +19,7 @@ struct YamuxSession;
  * @param multiaddr_str  Target multiaddr, e.g. "/ip4/127.0.0.1/tcp/4001".
  * @param protocol       Optional application protocol to negotiate after Identify
  *                       (e.g. "/ipfs/bitswap/1.2.0"). May be NULL.
- * @param private_key    Local node's private key handle (struct RsaPrivateKey*).
+ * @param private_key    Local node's identity key handle (struct Libp2pIdentityKey* box).
  * @param out_bridge     Output bridge holding the Yamux session and stream.
  * @return 0 on success, negative errno on failure.
  */
@@ -52,7 +52,7 @@ struct YamuxSession* ipfs_v2_stream_session(ipfs_v2_stream_bridge_t *bridge);
  *
  * @param multiaddr_str target "/ip4/<ip>/tcp/<port>" style multiaddr
  * @param peer_id       optional peer id for cache lookup (may be NULL)
- * @param private_key   local private key handle (struct RsaPrivateKey*)
+ * @param private_key   local identity key handle (struct Libp2pIdentityKey* box)
  * @param node          the local node (handler context for inbound streams)
  * @param out_session   optional output of the live session (borrowed)
  * @returns 0 on success, negative errno on failure

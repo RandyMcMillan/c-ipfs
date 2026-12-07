@@ -11,6 +11,7 @@
 #include "ipfs/namesys/verify.h"
 #include "libp2p/crypto/encoding/base58.h"
 #include "ipfs/crypto/verify.h"
+#include "ipfs/repo/config/identity.h"
 #include "libp2p/crypto/sha256.h"
 #include "libp2p/crypto/key.h"
 
@@ -160,14 +161,12 @@ static int ipns_entry_valid(struct IpfsNode* local_node, const char* path, struc
 	}
 
 	/* Local fallback for old records that were signed with the node's own key. */
-	if (!local_node->identity || !local_node->identity->private_key.public_key_der)
+	if (!local_node->identity)
 		return 0;
 
 	struct PublicKey pk;
-	memset(&pk, 0, sizeof(pk));
-	pk.type = KEYTYPE_RSA;
-	pk.data = (unsigned char *)local_node->identity->private_key.public_key_der;
-	pk.data_size = local_node->identity->private_key.public_key_length;
+	if (!repo_config_identity_public_key(local_node->identity, &pk))
+		return 0;
 	unsigned char envelope[8192];
 	size_t envelope_size = 0;
 	unsigned char hash[32];
@@ -182,10 +181,17 @@ static int ipns_entry_valid(struct IpfsNode* local_node, const char* path, struc
 	if (!sig_data)
 		return 0;
 	size_t sig_data_len = strlen(sig_data);
-	struct RsaPublicKey pub_key;
-	pub_key.der = (unsigned char *)local_node->identity->private_key.public_key_der;
-	pub_key.der_length = local_node->identity->private_key.public_key_length;
-	int ok = libp2p_crypto_rsa_verify(&pub_key, (unsigned char *)sig_data, sig_data_len, (unsigned char *)entry->signature);
+	int ok;
+	if (local_node->identity->private_key.key_type == KEYTYPE_ED25519) {
+		ok = ipfs_crypto_verify_ed25519(local_node->identity->private_key.ed25519.pub, 32,
+		                                (const uint8_t *)sig_data, sig_data_len,
+		                                (const uint8_t *)entry->signature, entry->signature_size);
+	} else {
+		struct RsaPublicKey pub_key;
+		pub_key.der = (unsigned char *)local_node->identity->private_key.rsa.public_key_der;
+		pub_key.der_length = local_node->identity->private_key.rsa.public_key_length;
+		ok = libp2p_crypto_rsa_verify(&pub_key, (unsigned char *)sig_data, sig_data_len, (unsigned char *)entry->signature);
+	}
 	free(sig_data);
 	if (!ok) {
 		libp2p_logger_error("resolver", "IPNS local signature verification failed for %s.\n", path);

@@ -62,7 +62,7 @@ int initialize_ipns_keyspace(struct FSRepo* repo) {
 		return 0;
 
 	// Setup offline routing
-	ipfs_node->routing = ipfs_routing_new_offline(ipfs_node, &repo->config->identity->private_key);
+	ipfs_node->routing = ipfs_routing_new_offline(ipfs_node, &repo->config->identity->private_key.rsa);
 	if (ipfs_node->routing == NULL) {
 		ipfs_node_free(ipfs_node);
 		return 0;

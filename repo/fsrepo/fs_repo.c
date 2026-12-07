@@ -129,14 +129,23 @@ int repo_config_write_config_file(char* full_filename, struct RepoConfig* config
 			write_ok = 0;
 	}
 	if (write_ok) {
-		priv_key->data_size = config->identity->private_key.der_length;
+		/* ed25519 stores the 32-byte seed (kubo form); RSA stores the DER. */
+		if (config->identity->private_key.key_type == KEYTYPE_ED25519) {
+			priv_key->type = KEYTYPE_ED25519;
+			priv_key->data_size = 32;
+		} else {
+			priv_key->type = KEYTYPE_RSA;
+			priv_key->data_size = config->identity->private_key.rsa.der_length;
+		}
 		priv_key->data = (unsigned char*)malloc(priv_key->data_size);
 		if (priv_key->data == NULL) {
 			libp2p_crypto_private_key_free(priv_key);
 			write_ok = 0;
 		} else {
-			memcpy(priv_key->data, config->identity->private_key.der, priv_key->data_size);
-			priv_key->type = KEYTYPE_RSA;
+			if (priv_key->type == KEYTYPE_ED25519)
+				memcpy(priv_key->data, config->identity->private_key.ed25519.seed, 32);
+			else
+				memcpy(priv_key->data, config->identity->private_key.rsa.der, priv_key->data_size);
 			size_t protobuf_size = libp2p_crypto_private_key_protobuf_encode_size(priv_key);
 			protobuf = (unsigned char*)malloc(protobuf_size);
 			if (protobuf == NULL) {

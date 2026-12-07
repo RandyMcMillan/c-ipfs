@@ -2,6 +2,7 @@
 #define test_repo_identity_h
 
 #include <stdlib.h>
+#include <string.h>
 
 #include "ipfs/repo/config/identity.h"
 #include "libp2p/crypto/encoding/base64.h"
@@ -12,8 +13,15 @@ int test_repo_config_identity_new() {
 	if (retVal == 0)
 		return 0;
 
-	retVal = repo_config_identity_init(identity, 2046);
+	retVal = repo_config_identity_init(identity, 0);
 	if (retVal == 0)
+		return 0;
+
+	// the default init is ed25519 (kubo-compatible identity)
+	if (identity->private_key.key_type != KEYTYPE_ED25519)
+		return 0;
+	if (identity->peer == NULL || identity->peer->id == NULL ||
+	    strncmp(identity->peer->id, "12D3KooW", 8) != 0)
 		return 0;
 
 	// now examine it
