@@ -15,3 +15,9 @@ cipfs-sys = { path = "../cipfs-sys", version = "0.3.3" }
 # - nostr (rust-nostr, the gnostr ecosystem's pin): hermetic event
 #   parse/verify oracle for the FFI nostr surface
 nostr = "0.44"
+# Wire-level interop oracle: a real rust-libp2p swarm (the gnostr stack's
+# pin) driven against an in-process cipfs node — noise/yamux/tcp transport,
+# identify, ping, gossipsub (/meshsub/1.1.0 on our side).
+libp2p = { version = "0.54", features = ["tokio", "tcp", "noise", "yamux", "gossipsub", "identify", "ping", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+futures = "0.3"

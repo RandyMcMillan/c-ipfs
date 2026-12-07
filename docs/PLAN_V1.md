@@ -95,3 +95,16 @@ v0.43.0 — two patch releases behind on the same minor line. Patch
 releases don't move protocol behavior; staying on the v0.43 profile is
 correct. When 0.44 lands, bump the profile deliberately (profile file
 + interop matrix + a CI pass), not reactively.
+
+## Interop gap found 2026-12-06: rust-libp2p noise
+
+The rust wire-oracle test (rust/cipfs/tests/wire_oracle.rs, #[ignore]d)
+found c-ipfs v2 does not complete a noise handshake with rust-libp2p in
+EITHER direction — rust closes right after /noise selection (forward) and
+its own dial to our listener never lands (reverse). go-libp2p and
+js-libp2p interop fine, so this is strictness rust exposes: suspect
+handshake message framing or identity-payload/signature handling, not the
+ciphersuite (both are Noise_XX_25519_ChaChaPoly_SHA256). Gnolar: the
+gnostr ecosystem runs rust-libp2p 0.54 — this gap blocks native gnostr
+p2p interop and is a v1 gate under "proof under consumers". Debug path:
+--ignored + DEBUG_NOISE=true on our side, tracing-subscriber on theirs.
