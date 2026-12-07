@@ -69,17 +69,44 @@ planned or adjacent:
 
 - **NIP-11** — the relay SHALL answer `Accept: application/nostr+json`
   on its HTTP port (currently the documented missing inch).
-- **NIP-50 (Search)** — `search` filter field. Our LMDB event store
-  (per-relay keyspace) is the natural backend for a constrained search
-  over kinds 1064/1065: match `content` + `ipfs` tag prefixes, advertise
-  `50` in `supported_nips` when live. Clients MUST tolerate relays that
-  ignore `search`.
+- **NIP-50 (Search)** — `search` filter field, extended for IPFS
+  objects in the section below; advertise `50` in `supported_nips` when
+  live. Clients MUST tolerate relays that ignore `search`.
 - **NIP-65 (Relay list metadata)** — kind 10002; our crawler consumes
   these as the primary relay-discovery source (docs/PLAN_NOSTR_CRAWLER.md
   phase 2).
 - **NIP-66 (Relay discovery & liveness)** — kinds 30166/10166; the
   crawler SHOULD recognize both and SHOULD publish a 30166 for its own
   relay when NIP-11 serving lands.
+
+## Search over IPFS kinds (extends NIP-50)
+
+NIP-50 leaves matching semantics to implementations. This section pins
+them for IPFS kinds so clients get identical answers from any
+conforming relay. Scope: kinds 1064, 1065, and 39078.
+
+Matching rules, applied in order (a match at any level includes the
+event; results are OR-ed, not ranked by level):
+
+1. **CID** — exact match on an `ipfs` tag value, in any multibase the
+   publisher used. Implementations SHOULD additionally match CID
+   prefixes (first 8+ chars) so partial CIDs from logs resolve.
+2. **Peer** — for kind 1065 only: exact or prefix match on a `peer`
+   tag value (libp2p peer id) or a substring match on `addr` tags.
+3. **Path** — whitespace-tokenized match against `path` tags (1064)
+   and PIP manifest `path` fields (39078); a token equal to a path
+   component matches (`path:README.md` constrains to filenames).
+4. **Free text** — substring match on `content`, NIP-50 default
+   behavior.
+
+Ordering: `created_at` descending. Implementations MAY additionally
+rank 1064 by the number of confirming 1067 events (more pinners first).
+
+Baseline without search: exact CID lookup already works on ANY
+NIP-01 relay via the tag filter `{"#ipfs": ["<CID>"]}` — the `search`
+extension only adds fuzzy, prefix, path, and text matching. Clients
+SHOULD try the tag filter first and fall back to `search` on relays
+that advertise 50.
 
 ## Adjacent (non-nostr) transports
 
