@@ -41,3 +41,25 @@ int ipfs_nostr_crawl_run(const char* repo_path,
  * @returns 1 when the catalog was opened, 0 otherwise
  */
 int ipfs_nostr_crawl_report(const char* repo_path);
+
+/**
+ * PHASE 2 — relay discovery: stream per-relay NIP-01 REQ
+ * (kinds 10002/3/1/6/30166/10166) over the thread pool, harvest r-tag relay
+ * URLs, and probe new candidates with the phase-1 NIP-11 fetch (the fetch
+ * is the liveness check). New relays are stored in the catalog with a
+ * discovered_from field naming the relay that yielded them.
+ * Relay set / shitlist / workers / timeout_ms: same as ipfs_nostr_crawl_run.
+ * @param limit per-relay event limit (default 200, clamped 1..1000)
+ * @param out_new/out_candidates optional counts (relays stored / harvested)
+ * @returns 1 when ≥1 new relay was probed+stored, or the harvest completed
+ *          with nothing new to probe; 0 on operational failure or when
+ *          candidates were found but every probe failed
+ */
+int ipfs_nostr_crawl_discover(const char* repo_path,
+                              const char* relays_file,
+                              const char* shitlist_file,
+                              int workers,
+                              long timeout_ms,
+                              int limit,
+                              int* out_new,
+                              int* out_candidates);
