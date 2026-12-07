@@ -1,6 +1,9 @@
 [package]
 name = "cipfs-sys"
 description = "Raw FFI bindings to libipfs.a (the c-ipfs embed archive)"
+documentation = "https://docs.rs/cipfs-sys"
+categories = ["api-bindings", "network-programming", "cryptography"]
+keywords = ["ipfs", "libp2p", "ffi", "embedded", "p2p"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
