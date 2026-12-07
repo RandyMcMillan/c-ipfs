@@ -614,6 +614,15 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.tag }}
 
+      # The package-verification build LINKS the downloaded libipfs.a into
+      # the bins — the runner image lacks the libcurl dev symlink (and
+      # rust-lld's search paths miss the runtime lib), so -lcurl fails even
+      # though the build legs already proved the archive links. Same package
+      # set as install-build-deps' Ubuntu branch.
+      - name: Install link-time deps for the verify build
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev zlib1g-dev libssl-dev
+
       - name: cargo publish (cipfs-sys, then cipfs)
         working-directory: rust
         env:
