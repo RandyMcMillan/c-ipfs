@@ -165,9 +165,15 @@ fn is_boringssl_flavor(lib_dir: &std::path::Path) -> bool {
     // No stamp (unpacked release tarball, foreign build): ask the archive
     // for a BoringSSL-only symbol. EVP_AEAD_CTX_new exists in BoringSSL and
     // in no OpenSSL release. grep -q exits on the first match so nm does
-    // not have to scan the whole (large) archive.
-    let archive = lib_dir.join("libipfs.a");
-    if archive.exists() {
+    // not have to scan the whole (large) archive. Release tarballs keep the
+    // archive under lib/ — probe BOTH layouts: checking only the top level
+    // made every crates.io consumer look like an OpenSSL-flavor build and
+    // re-emitted -lssl/-lcrypto (broken links on lld-default toolchains;
+    // cipfs publish-verify failure on v0.3.4).
+    for archive in [lib_dir.join("libipfs.a"), lib_dir.join("lib/libipfs.a")] {
+        if !archive.exists() {
+            continue;
+        }
         if let Ok(st) = Command::new("sh")
             .arg("-c")
             .arg(format!(
