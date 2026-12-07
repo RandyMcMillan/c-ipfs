@@ -1,0 +1,914 @@
+/*
+ * crawl.c — nostr relay crawler, PHASE 1: relay-set + NIP-11 harvest.
+ *
+ * See docs/PLAN_NOSTR_CRAWLER.md. Fetches NIP-11 relay-information
+ * documents over HTTP(S) with curl (thread pool for concurrency), parses
+ * them with the vendored jsmn tokenizer (repo/fsrepo/jsmn) into c-libnostr's
+ * nostr_relay_info_t document (c-libnostr has the struct + serialization
+ * but no JSON reader without its optional cJSON feature), and persists a
+ * JSON record per relay into an LMDB catalog keyed crawl/relay/<url>.
+ * The raw NIP-11 document is stored alongside the parsed fields so later
+ * phases can re-read fields this parser skips (limitation, retention, fees).
+ *
+ * Debug scope: crawl (DEBUG_crawl=true) — fetch/parse/store milestones.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#include <curl/curl.h>
+#include "lmdb.h"
+
+#include "ipfs/nostr/crawl.h"
+#include "ipfs/repo/fsrepo/jsmn.h"
+#include "ipfs/util/thread_pool.h"
+#include "libp2p/utils/debug.h"
+#include "nostr_relay_protocol.h"
+
+#define CRAWL_MAX_URL 512
+#define CRAWL_MAX_FIELD 512
+#define CRAWL_MAX_NIPS 128
+#define CRAWL_KEY_PREFIX "crawl/relay/"
+#define CRAWL_DB_MAPSIZE ((size_t)16 * 1024 * 1024) /* mirrors repo/fsrepo/lmdb_datastore.c */
+#define CRAWL_MAX_WORKERS 32
+#define CRAWL_DEFAULT_WORKERS 8
+#define CRAWL_DEFAULT_TIMEOUT_MS 5000L
+
+/* built-in seed set (docs/PLAN_NOSTR_CRAWLER.md phase 1; syd1 is our own
+ * node — read side is still incomplete there, it may fail the harvest) */
+static const char* crawl_seed_relays[] = {
+	"wss://offchain.pub",
+	"wss://relay.damus.io",
+	"wss://nos.lol",
+	"wss://relay.nostr.band",
+	"ws://209.38.92.146:7777",
+	NULL
+};
+
+/* ------------------------------------------------------------------ */
+/* flat URL list (relays.yml / shitlist.yaml shape)                    */
+/* ------------------------------------------------------------------ */
+
+struct crawl_urls {
+	char** items;
+	size_t count;
+	size_t cap;
+};
+
+static void crawl_urls_free(struct crawl_urls* l)
+{
+	if (!l) return;
+	for (size_t i = 0; i < l->count; i++)
+		free(l->items[i]);
+	free(l->items);
+	memset(l, 0, sizeof(*l));
+}
+
+static int crawl_urls_add(struct crawl_urls* l, const char* s)
+{
+	if (l->count == l->cap) {
+		size_t ncap = l->cap ? l->cap * 2 : 16;
+		char** nitems = realloc(l->items, ncap * sizeof(char*));
+		if (!nitems)
+			return 0;
+		l->items = nitems;
+		l->cap = ncap;
+	}
+	l->items[l->count] = strdup(s);
+	if (!l->items[l->count])
+		return 0;
+	l->count++;
+	return 1;
+}
+
+static int crawl_is_relay_url(const char* s)
+{
+	return strncmp(s, "wss://", 6) == 0 || strncmp(s, "ws://", 5) == 0 ||
+	       strncmp(s, "https://", 8) == 0 || strncmp(s, "http://", 7) == 0;
+}
+
+/* Load a flat YAML-ish list: one entry per line, '#' starts a comment
+ * (whole-line or trailing), blank lines skipped, optional "- " list marker
+ * tolerated. For relay files only URL-looking lines are kept; shitlist
+ * files keep every entry verbatim (gnostr matches substrings). */
+static int crawl_load_list(const char* path, struct crawl_urls* l, int urls_only)
+{
+	FILE* f = fopen(path, "r");
+	if (!f) {
+		fprintf(stderr, "crawl: cannot open %s: %s\n", path, strerror(errno));
+		return 0;
+	}
+	char line[1024];
+	while (fgets(line, sizeof(line), f)) {
+		char* s = line;
+		while (isspace((unsigned char)*s))
+			s++;
+		if (*s == '\0' || *s == '#')
+			continue;
+		if (*s == '-' && isspace((unsigned char)s[1]))
+			s++;
+		while (isspace((unsigned char)*s))
+			s++;
+		char* end = s + strlen(s);
+		while (end > s && isspace((unsigned char)end[-1]))
+			*--end = '\0';
+		char* hash = strchr(s, '#');
+		if (hash) {
+			end = hash;
+			while (end > s && isspace((unsigned char)end[-1]))
+				*--end = '\0';
+		}
+		if (*s == '\0')
+			continue;
+		if (urls_only && !crawl_is_relay_url(s))
+			continue;
+		if (!crawl_urls_add(l, s)) {
+			fclose(f);
+			fprintf(stderr, "crawl: out of memory loading %s\n", path);
+			return 0;
+		}
+	}
+	fclose(f);
+	return 1;
+}
+
+/* gnostr shitlist semantics: any relay URL containing an entry is skipped */
+static int crawl_shitlisted(const char* url, const struct crawl_urls* shitlist)
+{
+	for (size_t i = 0; i < shitlist->count; i++) {
+		if (strstr(url, shitlist->items[i]))
+			return 1;
+	}
+	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* NIP-11 fetch (curl easy handle, mirrored from cmd/ipfs/nostr.c sync) */
+/* ------------------------------------------------------------------ */
+
+/* derive the NIP-11 probe URL: ws(s):// -> http(s)://, http(s) kept as-is */
+static int crawl_nip11_url(const char* relay, char* out, size_t out_size)
+{
+	if (strncmp(relay, "wss://", 6) == 0)
+		snprintf(out, out_size, "https://%s", relay + 6);
+	else if (strncmp(relay, "ws://", 5) == 0)
+		snprintf(out, out_size, "http://%s", relay + 5);
+	else if (crawl_is_relay_url(relay))
+		snprintf(out, out_size, "%s", relay);
+	else
+		return 0;
+	return 1;
+}
+
+struct crawl_fetch {
+	char url[CRAWL_MAX_URL];
+	long http_status;
+	long timeout_ms;
+	char* body;
+	size_t body_len;
+	size_t body_cap;
+	int ok;
+};
+
+static size_t crawl_write_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
+{
+	struct crawl_fetch* f = userdata;
+	size_t n = size * nmemb;
+	if (f->body_len + n + 1 > f->body_cap) {
+		size_t ncap = f->body_cap ? f->body_cap * 2 : 8192;
+		while (ncap < f->body_len + n + 1)
+			ncap *= 2;
+		char* nbody = realloc(f->body, ncap);
+		if (!nbody)
+			return 0;
+		f->body = nbody;
+		f->body_cap = ncap;
+	}
+	memcpy(f->body + f->body_len, ptr, n);
+	f->body_len += n;
+	f->body[f->body_len] = '\0';
+	return n;
+}
+
+/* one thread-pool work item: fetch a single relay's NIP-11 document */
+static void crawl_fetch_one(void* arg)
+{
+	struct crawl_fetch* f = arg;
+	char probe[CRAWL_MAX_URL + 16];
+	if (!crawl_nip11_url(f->url, probe, sizeof(probe))) {
+		fprintf(stderr, "%s: unsupported relay URL scheme\n", f->url);
+		return;
+	}
+
+	CURL* curl = curl_easy_init();
+	if (!curl) {
+		fprintf(stderr, "%s: curl init failed\n", f->url);
+		return;
+	}
+	struct curl_slist* headers = NULL;
+	headers = curl_slist_append(headers, "Accept: application/nostr+json");
+	curl_easy_setopt(curl, CURLOPT_URL, probe);
+	curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, crawl_write_cb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, f);
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, "c-ipfs-nostr-crawl/1.0");
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, f->timeout_ms);
+	CURLcode res = curl_easy_perform(curl);
+	if (res == CURLE_OK)
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &f->http_status);
+	else
+		f->http_status = 0;
+	curl_easy_cleanup(curl);
+	curl_slist_free_all(headers);
+
+	if (res != CURLE_OK) {
+		fprintf(stderr, "%s: fetch failed: %s\n", f->url, curl_easy_strerror(res));
+		return;
+	}
+	if (f->http_status != 200) {
+		fprintf(stderr, "%s: HTTP %ld\n", f->url, f->http_status);
+		return;
+	}
+	if (!f->body || f->body_len == 0) {
+		fprintf(stderr, "%s: empty NIP-11 document\n", f->url);
+		return;
+	}
+	f->ok = 1;
+	DBG_SCOPE("crawl", "fetched %s (%zu bytes)\n", f->url, f->body_len);
+}
+
+/* ------------------------------------------------------------------ */
+/* jsmn parsing into c-libnostr's nostr_relay_info_t                    */
+/* ------------------------------------------------------------------ */
+
+/* parsed relay record: fixed buffers back info's const char* fields so the
+ * c-libnostr document stays valid for the lifetime of the struct */
+struct crawl_meta {
+	char url[CRAWL_MAX_URL];
+	int64_t fetched_at;
+	nostr_relay_info_t info; /* c-libnostr NIP-11 document */
+	char name[CRAWL_MAX_FIELD];
+	char description[1024];
+	char pubkey[128];
+	char contact[320];
+	char software[256];
+	char version[128];
+	char* raw; /* strdup of the fetched document (owned) */
+};
+
+static void crawl_meta_init(struct crawl_meta* m)
+{
+	memset(m, 0, sizeof(*m));
+	nostr_relay_info_init(&m->info);
+	m->info.name = m->name;
+	m->info.description = m->description;
+	m->info.pubkey = m->pubkey;
+	m->info.contact = m->contact;
+	m->info.software = m->software;
+	m->info.version = m->version;
+}
+
+static void crawl_meta_free(struct crawl_meta* m)
+{
+	if (!m) return;
+	nostr_relay_info_free(&m->info);
+	free(m->raw);
+}
+
+/* tokens consumed by the subtree rooted at idx (nested objects/arrays).
+ * NOTE: this vendored jsmn (repo/fsrepo/jsmn) gives key strings size=1
+ * (a key carries its value) and object size = pair count — so no object
+ * doubling here; walk `size` child subtrees for both objects and arrays. */
+static int crawl_tok_skip(const jsmntok_t* t, int idx, int ntok)
+{
+	if (idx >= ntok)
+		return 0;
+	int children = t[idx].size;
+	int used = 1;
+	int j = idx + 1;
+	for (int c = 0; c < children && j < ntok; c++) {
+		int step = crawl_tok_skip(t, j, ntok);
+		if (step == 0)
+			return used;
+		used += step;
+		j += step;
+	}
+	return used;
+}
+
+/* parse, growing the token buffer until jsmn stops asking for more */
+static int crawl_json_parse(const char* js, size_t len, jsmntok_t** toks_out, int* ntok_out)
+{
+	size_t cap = 64;
+	for (;;) {
+		jsmntok_t* toks = malloc(cap * sizeof(jsmntok_t));
+		if (!toks)
+			return 0;
+		jsmn_parser p;
+		jsmn_init(&p);
+		int r = jsmn_parse(&p, js, len, toks, cap);
+		if (r >= 0) {
+			*toks_out = toks;
+			*ntok_out = r;
+			return 1;
+		}
+		free(toks);
+		if (r != JSMN_ERROR_NOMEM || cap > 65536)
+			return 0;
+		cap *= 2;
+	}
+}
+
+/* copy a string token with the common JSON escapes decoded */
+static int crawl_tok_str(const char* js, const jsmntok_t* t, int idx,
+                         char* out, size_t out_size)
+{
+	if (idx < 0 || out_size == 0)
+		return 0;
+	const char* s = js + t[idx].start;
+	const char* end = js + t[idx].end;
+	size_t o = 0;
+	while (s < end && o + 1 < out_size) {
+		if (*s == '\\' && s + 1 < end) {
+			s++;
+			switch (*s) {
+			case '"': out[o++] = '"'; break;
+			case '\\': out[o++] = '\\'; break;
+			case '/': out[o++] = '/'; break;
+			case 'b': out[o++] = '\b'; break;
+			case 'f': out[o++] = '\f'; break;
+			case 'n': out[o++] = '\n'; break;
+			case 'r': out[o++] = '\r'; break;
+			case 't': out[o++] = '\t'; break;
+			default: out[o++] = *s; break; /* \uXXXX and unknown: verbatim */
+			}
+			s++;
+		} else {
+			out[o++] = *s++;
+		}
+	}
+	out[o] = '\0';
+	return 1;
+}
+
+/* fill m->info (c-libnostr document) + fixed field buffers from the raw
+ * NIP-11 JSON; needs at least one recognized field to accept the document */
+static int crawl_parse_nip11(struct crawl_meta* m)
+{
+	jsmntok_t* toks = NULL;
+	int ntok = 0;
+	if (!crawl_json_parse(m->raw, strlen(m->raw), &toks, &ntok))
+		return 0;
+	if (ntok < 1 || toks[0].type != JSMN_OBJECT) {
+		free(toks);
+		return 0;
+	}
+
+	int recognized = 0;
+	int i = 1;
+	while (i < ntok) {
+		if (toks[i].type != JSMN_STRING)
+			break;
+		char key[64];
+		crawl_tok_str(m->raw, toks, i, key, sizeof(key));
+		int v = i + 1;
+		if (v >= ntok)
+			break;
+		if (strcmp(key, "name") == 0 && toks[v].type == JSMN_STRING) {
+			crawl_tok_str(m->raw, toks, v, m->name, sizeof(m->name));
+			recognized++;
+		} else if (strcmp(key, "description") == 0 && toks[v].type == JSMN_STRING) {
+			crawl_tok_str(m->raw, toks, v, m->description, sizeof(m->description));
+			recognized++;
+		} else if (strcmp(key, "pubkey") == 0 && toks[v].type == JSMN_STRING) {
+			crawl_tok_str(m->raw, toks, v, m->pubkey, sizeof(m->pubkey));
+			recognized++;
+		} else if (strcmp(key, "contact") == 0 && toks[v].type == JSMN_STRING) {
+			crawl_tok_str(m->raw, toks, v, m->contact, sizeof(m->contact));
+			recognized++;
+		} else if (strcmp(key, "software") == 0 && toks[v].type == JSMN_STRING) {
+			crawl_tok_str(m->raw, toks, v, m->software, sizeof(m->software));
+			recognized++;
+		} else if (strcmp(key, "version") == 0 && toks[v].type == JSMN_STRING) {
+			crawl_tok_str(m->raw, toks, v, m->version, sizeof(m->version));
+			recognized++;
+		} else if (strcmp(key, "supported_nips") == 0 && toks[v].type == JSMN_ARRAY) {
+			int32_t tmp[CRAWL_MAX_NIPS];
+			size_t cnt = 0;
+			int j = v + 1;
+			for (int e = 0; e < toks[v].size && j < ntok && cnt < CRAWL_MAX_NIPS; e++) {
+				if (toks[j].type == JSMN_PRIMITIVE) {
+					char num[16];
+					crawl_tok_str(m->raw, toks, j, num, sizeof(num));
+					tmp[cnt++] = (int32_t)strtol(num, NULL, 10);
+				}
+				j += crawl_tok_skip(toks, j, ntok);
+			}
+			nostr_relay_info_set_nips(&m->info, tmp, cnt);
+			recognized++;
+		}
+		i = v + crawl_tok_skip(toks, v, ntok);
+	}
+	free(toks);
+
+	if (!recognized)
+		DBG_SCOPE("crawl", "%s: no recognized NIP-11 fields\n", m->url);
+	return recognized > 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* record serialization + LMDB catalog                                */
+/* ------------------------------------------------------------------ */
+
+/* escape a string for embedding in a JSON record */
+static size_t crawl_json_escape(const char* in, char* out, size_t out_size)
+{
+	size_t o = 0;
+	for (const char* s = in; *s && o + 3 < out_size; s++) {
+		unsigned char c = (unsigned char)*s;
+		switch (c) {
+		case '"': out[o++] = '\\'; out[o++] = '"'; break;
+		case '\\': out[o++] = '\\'; out[o++] = '\\'; break;
+		case '\b': out[o++] = '\\'; out[o++] = 'b'; break;
+		case '\f': out[o++] = '\\'; out[o++] = 'f'; break;
+		case '\n': out[o++] = '\\'; out[o++] = 'n'; break;
+		case '\r': out[o++] = '\\'; out[o++] = 'r'; break;
+		case '\t': out[o++] = '\\'; out[o++] = 't'; break;
+		default: out[o++] = (char)c;
+		}
+	}
+	out[o] = '\0';
+	return o;
+}
+
+/* build the persisted record: parsed fields + the raw NIP-11 document */
+static char* crawl_record_build(const struct crawl_meta* m, size_t* out_len)
+{
+	char e_url[CRAWL_MAX_URL * 2], e_name[CRAWL_MAX_FIELD * 2], e_pubkey[256];
+	char e_contact[640], e_software[512], e_version[256];
+	crawl_json_escape(m->url, e_url, sizeof(e_url));
+	crawl_json_escape(m->name, e_name, sizeof(e_name));
+	crawl_json_escape(m->pubkey, e_pubkey, sizeof(e_pubkey));
+	crawl_json_escape(m->contact, e_contact, sizeof(e_contact));
+	crawl_json_escape(m->software, e_software, sizeof(e_software));
+	crawl_json_escape(m->version, e_version, sizeof(e_version));
+
+	size_t raw_len = m->raw ? strlen(m->raw) : 2;
+	size_t cap = raw_len + sizeof(e_url) + sizeof(e_name) + sizeof(e_pubkey) +
+	             sizeof(e_contact) + sizeof(e_software) + sizeof(e_version) +
+	             CRAWL_MAX_NIPS * 12 + 512;
+	char* rec = malloc(cap);
+	if (!rec)
+		return NULL;
+
+	size_t o = 0;
+	o += snprintf(rec + o, cap - o,
+	              "{\"url\":\"%s\",\"fetched_at\":%lld,"
+	              "\"name\":\"%s\",\"pubkey\":\"%s\",\"contact\":\"%s\","
+	              "\"software\":\"%s\",\"version\":\"%s\","
+	              "\"supported_nips\":[",
+	              e_url, (long long)m->fetched_at, e_name, e_pubkey,
+	              e_contact, e_software, e_version);
+	for (size_t i = 0; i < m->info.supported_nips_count && o < cap; i++)
+		o += snprintf(rec + o, cap - o, "%s%d", i ? "," : "",
+		              (int)m->info.supported_nips[i]);
+	o += snprintf(rec + o, cap - o, "],\"raw\":%s}", m->raw ? m->raw : "{}");
+	*out_len = o;
+	return rec;
+}
+
+struct crawl_db {
+	MDB_env* env;
+	MDB_dbi dbi;
+	char path[1024];
+};
+
+static int crawl_mkdir_p(const char* dir)
+{
+	char tmp[1024];
+	snprintf(tmp, sizeof(tmp), "%s", dir);
+	for (char* p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+				return 0;
+			*p = '/';
+		}
+	}
+	if (mkdir(tmp, 0755) != 0 && errno != EEXIST)
+		return 0;
+	return 1;
+}
+
+/* open (and optionally create) the catalog at <repo>/nostr/crawl; env
+ * configuration mirrors repo/fsrepo/lmdb_datastore.c */
+static int crawl_db_open(const char* repo_path, int create, struct crawl_db* db)
+{
+	memset(db, 0, sizeof(*db));
+	snprintf(db->path, sizeof(db->path), "%s/nostr/crawl", repo_path);
+	if (!crawl_mkdir_p(db->path)) {
+		fprintf(stderr, "crawl: cannot create %s: %s\n", db->path, strerror(errno));
+		return 0;
+	}
+	if (mdb_env_create(&db->env) != MDB_SUCCESS) {
+		db->env = NULL;
+		return 0;
+	}
+	if (mdb_env_set_maxdbs(db->env, 1) != MDB_SUCCESS ||
+	    mdb_env_set_mapsize(db->env, CRAWL_DB_MAPSIZE) != MDB_SUCCESS ||
+	    mdb_env_open(db->env, db->path, 0, 0664) != MDB_SUCCESS) {
+		if (!create)
+			fprintf(stderr, "crawl: no catalog at %s (run `ipfs nostr crawl` first)\n", db->path);
+		else
+			fprintf(stderr, "crawl: cannot open catalog at %s\n", db->path);
+		mdb_env_close(db->env);
+		db->env = NULL;
+		return 0;
+	}
+	MDB_txn* txn = NULL;
+	if (mdb_txn_begin(db->env, NULL, 0, &txn) != MDB_SUCCESS ||
+	    mdb_dbi_open(txn, "crawl", MDB_CREATE, &db->dbi) != MDB_SUCCESS ||
+	    mdb_txn_commit(txn) != MDB_SUCCESS) {
+		if (txn)
+			mdb_txn_abort(txn);
+		mdb_env_close(db->env);
+		db->env = NULL;
+		return 0;
+	}
+	DBG_SCOPE("crawl", "catalog opened at %s\n", db->path);
+	return 1;
+}
+
+static void crawl_db_close(struct crawl_db* db)
+{
+	if (db->env)
+		mdb_env_close(db->env);
+	db->env = NULL;
+}
+
+/* plain put: same key overwrites in place — re-crawls are idempotent */
+static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len)
+{
+	char key[CRAWL_MAX_URL + 16];
+	size_t key_len = (size_t)snprintf(key, sizeof(key), "%s%s", CRAWL_KEY_PREFIX, url);
+	MDB_val k = { key_len, key };
+	MDB_val v = { rec_len, (void*)rec };
+	MDB_txn* txn = NULL;
+	if (mdb_txn_begin(db->env, NULL, 0, &txn) != MDB_SUCCESS)
+		return 0;
+	int rc = mdb_put(txn, db->dbi, &k, &v, 0);
+	if (rc != MDB_SUCCESS || mdb_txn_commit(txn) != MDB_SUCCESS) {
+		if (txn)
+			mdb_txn_abort(txn);
+		return 0;
+	}
+	DBG_SCOPE("crawl", "stored %s (%zu bytes)\n", key, rec_len);
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* catalog rendering (shared by crawl + --report)                     */
+/* ------------------------------------------------------------------ */
+
+struct crawl_rows {
+	char** url;
+	char** software;
+	char** name;
+	int64_t* fetched_at;
+	size_t count;
+	size_t cap;
+};
+
+static void crawl_rows_free(struct crawl_rows* r)
+{
+	for (size_t i = 0; i < r->count; i++) {
+		free(r->url[i]);
+		free(r->software[i]);
+		free(r->name[i]);
+	}
+	free(r->url);
+	free(r->software);
+	free(r->name);
+	free(r->fetched_at);
+	memset(r, 0, sizeof(*r));
+}
+
+static int crawl_rows_add(struct crawl_rows* r, const char* url,
+                          const char* software, const char* name, int64_t fetched_at)
+{
+	if (r->count == r->cap) {
+		size_t ncap = r->cap ? r->cap * 2 : 16;
+		char** nurl = realloc(r->url, ncap * sizeof(char*));
+		if (!nurl) return 0;
+		r->url = nurl;
+		char** nsw = realloc(r->software, ncap * sizeof(char*));
+		if (!nsw) return 0;
+		r->software = nsw;
+		char** nname = realloc(r->name, ncap * sizeof(char*));
+		if (!nname) return 0;
+		r->name = nname;
+		int64_t* nft = realloc(r->fetched_at, ncap * sizeof(int64_t));
+		if (!nft) return 0;
+		r->fetched_at = nft;
+		r->cap = ncap;
+	}
+	r->url[r->count] = strdup(url);
+	r->software[r->count] = strdup(software);
+	r->name[r->count] = strdup(name);
+	if (!r->url[r->count] || !r->software[r->count] || !r->name[r->count])
+		return 0;
+	r->fetched_at[r->count] = fetched_at;
+	r->count++;
+	return 1;
+}
+
+/* extract one field from a stored record JSON object; empty string when absent */
+static void crawl_record_field(const char* rec, const jsmntok_t* toks, int ntok,
+                               int obj, const char* field, char* out, size_t out_size)
+{
+	out[0] = '\0';
+	int i = obj + 1;
+	while (i < ntok) {
+		if (toks[i].type != JSMN_STRING)
+			break;
+		char key[64];
+		crawl_tok_str(rec, toks, i, key, sizeof(key));
+		int v = i + 1;
+		if (v >= ntok)
+			break;
+		if (strcmp(key, field) == 0 && toks[v].type == JSMN_STRING) {
+			crawl_tok_str(rec, toks, v, out, out_size);
+			return;
+		}
+		i = v + crawl_tok_skip(toks, v, ntok);
+	}
+}
+
+static int crawl_record_fetched_at(const char* rec, const jsmntok_t* toks, int ntok, int obj)
+{
+	int i = obj + 1;
+	while (i < ntok) {
+		if (toks[i].type != JSMN_STRING)
+			break;
+		char key[64];
+		crawl_tok_str(rec, toks, i, key, sizeof(key));
+		int v = i + 1;
+		if (v >= ntok)
+			break;
+		if (strcmp(key, "fetched_at") == 0 && toks[v].type == JSMN_PRIMITIVE) {
+			char num[24];
+			crawl_tok_str(rec, toks, v, num, sizeof(num));
+			return (int64_t)strtoll(num, NULL, 10);
+		}
+		i = v + crawl_tok_skip(toks, v, ntok);
+	}
+	return 0;
+}
+
+/* scan the crawl/relay/ prefix into rows, sorted by key (LMDB order) */
+static int crawl_db_load_rows(struct crawl_db* db, struct crawl_rows* rows)
+{
+	MDB_txn* txn = NULL;
+	MDB_cursor* cur = NULL;
+	if (mdb_txn_begin(db->env, NULL, MDB_RDONLY, &txn) != MDB_SUCCESS)
+		return 0;
+	if (mdb_cursor_open(txn, db->dbi, &cur) != MDB_SUCCESS) {
+		mdb_txn_abort(txn);
+		return 0;
+	}
+	MDB_val k, v;
+	size_t prefix_len = strlen(CRAWL_KEY_PREFIX);
+	while (mdb_cursor_get(cur, &k, &v, MDB_NEXT) == MDB_SUCCESS) {
+		if (k.mv_size < prefix_len || strncmp(k.mv_data, CRAWL_KEY_PREFIX, prefix_len) != 0)
+			continue;
+		char* rec = malloc(v.mv_size + 1);
+		if (!rec)
+			continue;
+		memcpy(rec, v.mv_data, v.mv_size);
+		rec[v.mv_size] = '\0';
+		jsmntok_t* toks = NULL;
+		int ntok = 0;
+		if (crawl_json_parse(rec, v.mv_size, &toks, &ntok) && ntok >= 1 &&
+		    toks[0].type == JSMN_OBJECT) {
+			char url[CRAWL_MAX_URL], software[CRAWL_MAX_FIELD], name[CRAWL_MAX_FIELD];
+			crawl_record_field(rec, toks, ntok, 0, "url", url, sizeof(url));
+			crawl_record_field(rec, toks, ntok, 0, "software", software, sizeof(software));
+			crawl_record_field(rec, toks, ntok, 0, "name", name, sizeof(name));
+			int64_t ft = crawl_record_fetched_at(rec, toks, ntok, 0);
+			const char* disp_url = url[0] ? url : (const char*)k.mv_data + prefix_len;
+			if (!crawl_rows_add(rows, disp_url, software, name, ft)) {
+				free(toks);
+				free(rec);
+				break;
+			}
+		}
+		free(toks);
+		free(rec);
+	}
+	mdb_cursor_close(cur);
+	mdb_txn_commit(txn);
+	return 1;
+}
+
+/* human-readable age: "5s" / "3m" / "2h" / "4d" */
+static void crawl_age_str(int64_t fetched_at, time_t now, char* out, size_t out_size)
+{
+	if (fetched_at <= 0) {
+		snprintf(out, out_size, "-");
+		return;
+	}
+	long long dt = (long long)now - (long long)fetched_at;
+	if (dt < 0) dt = 0;
+	if (dt < 60)
+		snprintf(out, out_size, "%llds", dt);
+	else if (dt < 3600)
+		snprintf(out, out_size, "%lldm", dt / 60);
+	else if (dt < 86400)
+		snprintf(out, out_size, "%lldh", dt / 3600);
+	else
+		snprintf(out, out_size, "%lldd", dt / 86400);
+}
+
+/* two-pass renderer — column widths fit the widest value, nothing truncated */
+static void crawl_rows_render(const struct crawl_rows* rows)
+{
+	size_t w_url = strlen("RELAY"), w_sw = strlen("SOFTWARE"), w_name = strlen("NAME");
+	for (size_t i = 0; i < rows->count; i++) {
+		size_t l;
+		l = strlen(rows->url[i]); if (l > w_url) w_url = l;
+		l = strlen(rows->software[i]); if (l > w_sw) w_sw = l;
+		l = strlen(rows->name[i]); if (l > w_name) w_name = l;
+	}
+	printf("%-4s %-*s %-*s %-*s %s\n", "NR",
+	       (int)w_url, "RELAY", (int)w_sw, "SOFTWARE",
+	       (int)w_name, "NAME", "AGE");
+	for (size_t i = 0; i < rows->count; i++) {
+		char age[16];
+		crawl_age_str(rows->fetched_at[i], time(NULL), age, sizeof(age));
+		printf("%-4zu %-*s %-*s %-*s %s\n", i + 1,
+		       (int)w_url, rows->url[i][0] ? rows->url[i] : "-",
+		       (int)w_sw, rows->software[i][0] ? rows->software[i] : "-",
+		       (int)w_name, rows->name[i][0] ? rows->name[i] : "-", age);
+	}
+}
+
+static int crawl_render_db(struct crawl_db* db)
+{
+	struct crawl_rows rows = {0};
+	if (!crawl_db_load_rows(db, &rows)) {
+		fprintf(stderr, "crawl: failed to read catalog at %s\n", db->path);
+		return 0;
+	}
+	if (rows.count == 0)
+		printf("(catalog empty — run `ipfs nostr crawl` first)\n");
+	else
+		crawl_rows_render(&rows);
+	crawl_rows_free(&rows);
+	return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* public API                                                         */
+/* ------------------------------------------------------------------ */
+
+int ipfs_nostr_crawl_run(const char* repo_path,
+                         const char* relays_file,
+                         const char* shitlist_file,
+                         int workers,
+                         long timeout_ms,
+                         int* out_ok,
+                         int* out_total)
+{
+	struct crawl_urls relays = {0}, shitlist = {0}, targets = {0};
+	int stored = 0;
+
+	if (relays_file) {
+		if (!crawl_load_list(relays_file, &relays, 1))
+			return 0;
+	} else {
+		for (int i = 0; crawl_seed_relays[i]; i++) {
+			if (!crawl_urls_add(&relays, crawl_seed_relays[i])) {
+				crawl_urls_free(&relays);
+				return 0;
+			}
+		}
+	}
+	if (relays.count == 0) {
+		fprintf(stderr, "crawl: relay set is empty%s%s\n",
+		        relays_file ? " (" : "", relays_file ? relays_file : "");
+		crawl_urls_free(&relays);
+		return 0;
+	}
+
+	if (shitlist_file && !crawl_load_list(shitlist_file, &shitlist, 0)) {
+		crawl_urls_free(&relays);
+		return 0;
+	}
+	for (size_t i = 0; i < relays.count; i++) {
+		if (crawl_shitlisted(relays.items[i], &shitlist)) {
+			DBG_SCOPE("crawl", "shitlisted: %s\n", relays.items[i]);
+			continue;
+		}
+		if (!crawl_urls_add(&targets, relays.items[i])) {
+			crawl_urls_free(&relays);
+			crawl_urls_free(&shitlist);
+			crawl_urls_free(&targets);
+			return 0;
+		}
+	}
+	crawl_urls_free(&relays);
+	crawl_urls_free(&shitlist);
+
+	if (workers < 1)
+		workers = 1;
+	if (workers > CRAWL_MAX_WORKERS)
+		workers = CRAWL_MAX_WORKERS;
+	if (timeout_ms <= 0)
+		timeout_ms = CRAWL_DEFAULT_TIMEOUT_MS;
+
+	struct crawl_db db;
+	if (!crawl_db_open(repo_path, 1, &db)) {
+		crawl_urls_free(&targets);
+		return 0;
+	}
+
+	struct crawl_fetch* fetches = calloc(targets.count, sizeof(struct crawl_fetch));
+	if (!fetches) {
+		crawl_db_close(&db);
+		crawl_urls_free(&targets);
+		return 0;
+	}
+	threadpool tp = thpool_init(workers);
+	if (!tp) {
+		free(fetches);
+		crawl_db_close(&db);
+		crawl_urls_free(&targets);
+		return 0;
+	}
+	size_t total = targets.count;
+	for (size_t i = 0; i < total; i++) {
+		snprintf(fetches[i].url, sizeof(fetches[i].url), "%s", targets.items[i]);
+		fetches[i].timeout_ms = timeout_ms;
+		if (thpool_add_work(tp, crawl_fetch_one, &fetches[i]) != 0)
+			crawl_fetch_one(&fetches[i]); /* queue full: run inline */
+	}
+	thpool_wait(tp);
+	thpool_destroy(tp);
+	crawl_urls_free(&targets);
+
+	/* parse each fetched document and overwrite the catalog entry (LMDB put
+	 * on the same key = idempotent re-crawl, no duplicate rows) */
+	for (size_t i = 0; i < total; i++) {
+		if (!fetches[i].ok)
+			continue;
+		struct crawl_meta m;
+		crawl_meta_init(&m);
+		snprintf(m.url, sizeof(m.url), "%s", fetches[i].url);
+		m.fetched_at = time(NULL);
+		m.raw = strndup(fetches[i].body, fetches[i].body_len);
+		if (!m.raw) {
+			crawl_meta_free(&m);
+			continue;
+		}
+		if (!crawl_parse_nip11(&m)) {
+			fprintf(stderr, "%s: unparseable NIP-11 document\n", fetches[i].url);
+			crawl_meta_free(&m);
+			continue;
+		}
+		size_t rec_len = 0;
+		char* rec = crawl_record_build(&m, &rec_len);
+		if (!rec || !crawl_db_put(&db, m.url, rec, rec_len)) {
+			fprintf(stderr, "%s: failed to persist catalog record\n", fetches[i].url);
+			free(rec);
+			crawl_meta_free(&m);
+			continue;
+		}
+		free(rec);
+		crawl_meta_free(&m);
+		stored++;
+	}
+	free(fetches);
+
+	/* print the persisted catalog (includes entries from previous runs) */
+	int rendered = crawl_render_db(&db);
+	crawl_db_close(&db);
+	if (out_ok) *out_ok = stored;
+	if (out_total) *out_total = (int)total;
+	return stored > 0 && rendered;
+}
+
+int ipfs_nostr_crawl_report(const char* repo_path)
+{
+	struct crawl_db db;
+	if (!crawl_db_open(repo_path, 0, &db))
+		return 0;
+	int rc = crawl_render_db(&db);
+	crawl_db_close(&db);
+	return rc;
+}

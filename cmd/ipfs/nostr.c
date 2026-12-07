@@ -10,6 +10,7 @@
 
 #include "ipfs/cmd/ipfs/nostr.h"
 #include "ipfs/crypto/security.h"
+#include "ipfs/nostr/crawl.h"
 #include "ipfs/nostr/event.h"
 #include "ipfs/nostr/git.h"
 #include "ipfs/nostr/kind.h"
@@ -111,6 +112,11 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "  req [--author <hex>] [--kind <n>]... [--since <ts>] [--limit <n>]\n");
     fprintf(out, "          [--relay <url>]...       Stream events (NIP-01 REQ) until EOSE;\n");
     fprintf(out, "                                   one event JSON per line on stdout\n");
+    fprintf(out, "  crawl [--relays <file>] [--shitlist <file>] [--workers N]\n");
+    fprintf(out, "        [--timeout <ms>] [--report]\n");
+    fprintf(out, "                                   Crawl relay set, harvest NIP-11 docs\n");
+    fprintf(out, "                                   into the LMDB catalog; --report prints\n");
+    fprintf(out, "                                   the catalog instead of crawling\n");
     fprintf(out, "\nOPTIONS:\n");
     fprintf(out, "  --seckey <hex>    Use existing 32-byte secret key (instead of generating)\n");
 }
@@ -651,6 +657,24 @@ int ipfs_nostr(int argc, char** argv) {
             queried++;
         }
         ret = queried > 0 ? 1 : 0;
+    }
+    else if (strcmp(subcmd, "crawl") == 0) {
+        /* Relay-set + NIP-11 harvest (docs/PLAN_NOSTR_CRAWLER.md phase 1).
+         * Catalog lives at <IPFS_PATH>/nostr/crawl (created if missing). */
+        const char *relays_file = get_arg(argc, argv, "--relays");
+        const char *shitlist_file = get_arg(argc, argv, "--shitlist");
+        const char *workers_s = get_arg(argc, argv, "--workers");
+        const char *timeout_s = get_arg(argc, argv, "--timeout");
+        int workers = workers_s ? atoi(workers_s) : 8;
+        long timeout_ms = timeout_s ? atol(timeout_s) : 5000;
+        if (workers < 1) workers = 1;
+        if (timeout_ms < 250) timeout_ms = 250;
+        char *home = ipfs_repo_get_home_directory(argc, argv);
+        if (has_flag(argc, argv, "--report"))
+            ret = ipfs_nostr_crawl_report(home);
+        else
+            ret = ipfs_nostr_crawl_run(home, relays_file, shitlist_file,
+                                       workers, timeout_ms, NULL, NULL);
     }
     else if (strcmp(subcmd, "verify") == 0) {
         const char *event_json = get_arg(argc, argv, "--event");

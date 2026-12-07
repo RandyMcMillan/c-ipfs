@@ -1,0 +1,43 @@
+#pragma once
+
+/**
+ * Nostr relay crawler — PHASE 1: relay-set + NIP-11 harvest.
+ *
+ * See docs/PLAN_NOSTR_CRAWLER.md. Maintains a relay set (built-in seed or a
+ * gnostr-shaped relays.yml via --relays), fetches each relay's NIP-11
+ * relay-information document over HTTP(S) (curl, thread pool for
+ * concurrency), parses it with the vendored jsmn tokenizer into c-libnostr's
+ * nostr_relay_info_t document, and persists a JSON record per relay into an
+ * LMDB catalog at <repo>/nostr/crawl keyed crawl/relay/<url> (idempotent
+ * overwrite). `--report` renders the persisted catalog instead of crawling.
+ */
+
+/**
+ * Crawl the relay set and store the harvested NIP-11 catalog.
+ * @param repo_path repo home (IPFS_PATH); the catalog lives at
+ *                  <repo_path>/nostr/crawl and is created if missing
+ * @param relays_file optional flat relay list (gnostr relays.yml shape:
+ *                    one ws(s)/http(s) URL per line, '#' comments); NULL
+ *                    selects the built-in seed set
+ * @param shitlist_file optional denylist (gnostr shitlist.yaml shape);
+ *                    any relay URL containing a listed entry is skipped;
+ *                    NULL = no filtering
+ * @param workers thread-pool size (clamped to 1..32; default 8)
+ * @param timeout_ms per-relay curl timeout (default 5000)
+ * @param out_ok/out_total optional outcome counts (relays stored / attempted)
+ * @returns 1 when at least one relay document was fetched and stored, 0 otherwise
+ */
+int ipfs_nostr_crawl_run(const char* repo_path,
+                         const char* relays_file,
+                         const char* shitlist_file,
+                         int workers,
+                         long timeout_ms,
+                         int* out_ok,
+                         int* out_total);
+
+/**
+ * Print the persisted crawl catalog (url, software, name, age) to stdout.
+ * @param repo_path repo home (IPFS_PATH)
+ * @returns 1 when the catalog was opened, 0 otherwise
+ */
+int ipfs_nostr_crawl_report(const char* repo_path);
