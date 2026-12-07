@@ -10,6 +10,11 @@ OBJS = ffi.o
 
 all: $(OBJS)
 
+# ffi.c bakes C_IPFS_VERSION into the archive; without this dep a VERSION
+# bump leaves libipfs.a reporting the old version (stale-archive trap —
+# bit the M1 alignment test: rust cipfs said 0.3.3 in a 0.3.4 tree).
+ffi.o: ../VERSION
+
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
