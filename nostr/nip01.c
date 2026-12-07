@@ -34,9 +34,11 @@ struct nip01_filter {
 static int token_subtree(const jsmntok_t* t, int ntok, int idx) {
 	if (idx >= ntok)
 		return 0;
+	/* Vendored jsmn: keys carry size=1 and object size is the pair count,
+	 * so t[].size already walks the subtree — doubling here (as crawl.c
+	 * did pre-phase-1) miscounts nested objects. Harmless only as long as
+	 * NIP-01 filters contain no nested objects; fix the assumption. */
 	int children = t[idx].size;
-	if (t[idx].type == JSMN_OBJECT)
-		children *= 2;
 	int used = 1;
 	int j = idx + 1;
 	for (int c = 0; c < children && j < ntok; c++) {
