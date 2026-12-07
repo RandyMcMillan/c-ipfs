@@ -26,6 +26,22 @@ Non-goals throughout: no automatic wrapping at init; no key material ever
 required by the default build or the shipped crates; encrypted/private
 blossom tiers never replace public plaintext storage.
 
+## Design objective (binding)
+
+**No new dependencies.** Every primitive comes from the in-tree stack:
+OpenSSL/BoringSSL EVP (SHA-2, HMAC, PBKDF2, scrypt via `EVP_PBE_scrypt`,
+ChaCha20-Poly1305, ed25519, X25519), vendored libsecp256k1, and — only
+where no in-tree primitive exists — a small hand-rolled construction
+(HChaCha20 for XChaCha nonces, BIP85's mod-add) that MUST be validated
+against published test vectors. If a design can't be built this way, the
+design changes, not the dependency list. Rust code may use crates as
+needed (oracle pattern already established; each addition weighed).
+
+**All cryptography is tested against known test vectors.** Official BIP39
+and BIP85 vectors, NIP-49 vectors, RFC 7914 scrypt vectors, and cross-
+implementation oracles (rust crates) where a spec's vectors are thin.
+A construction without vectors is a construction not shipped.
+
 ## Components & phases
 
 ### P0 — BIP39/BIP85 phrase-based derivation (something-you-know recovery)

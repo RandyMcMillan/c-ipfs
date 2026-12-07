@@ -144,6 +144,7 @@ Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`
 - Heap structs usually have matching `*_new()` and `*_free()` pairs.
 - Naming: `ipfs_<module>_<action>_<target>()`, structs are `PascalCase`.
 - Repo version target is `18`; older repos may require migration.
+- Crypto design objective (binding): no new dependencies — primitives come from the in-tree stack (OpenSSL/BoringSSL EVP, vendored secp256k1); hand-rolled constructions are allowed only with published test vectors, and all new cryptography ships with those vectors (plus rust-crate oracles where specs are thin). See docs/PLAN_KEYS.md.
 - Keep debug prints. Gate them with `DBG_SCOPE(scope, fmt, ...)` from `libp2p/utils/debug.h` and enable with `DEBUG=1` or `DEBUG_<SCOPE>=true`. Do not strip debug prints when a phase is "done".
   - Existing scopes include: `tls`, `quic`, `quic-listen`, `tls_verify`, `v2_bridge`, `noise`, `yamux`, `identify`, `crypto_ed25519`, `bitswap_network`, `v2_dispatch`, `dht_serve`, `ping`, `yamux_read`, `relay`, `dcutr`, `pubsub`.
   - Example: `DEBUG_V2_BRIDGE=true ./test/test_v2_kubo ...`
