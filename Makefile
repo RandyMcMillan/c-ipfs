@@ -196,13 +196,17 @@ else
 endif
 	@echo "libipfs.a: $$(du -h libipfs.a | cut -f1) — $(words $(LIBIPFS_ARS)) archives merged"
 
-# Rust workspace (libipfs.a consumers): build/test/lint via rust/Cargo.mk.
+# Rust workspace (libipfs.a consumers): build/test/lint via Cargo.mk, which
+# lives at the repo ROOT (CARGO_MANIFEST defaults to rust/Cargo.toml; the
+# rust/Makefile include is for working from rust/ directly). Do NOT pass
+# -C rust — with it, make cannot find the root Cargo.mk and the step dies
+# with exit 2 (silent: newer pushes cancel the red run; bit us for weeks).
 # Not part of `all` — the rust side is a consumer, not a build dependency.
 rust:
-	$(MAKE) -C rust -f Cargo.mk build
+	$(MAKE) -f Cargo.mk build
 
 rust-test:
-	$(MAKE) -C rust -f Cargo.mk test
+	$(MAKE) -f Cargo.mk test
 
 # ---------------------------------------------------------------------------
 # Submodule builds

@@ -57,8 +57,8 @@ jobs:
 
       - name: Bindings freshness (header <-> bindings)
         shell: bash
-        run: make -C rust -f Cargo.mk bindings-check
+        run: make -f Cargo.mk bindings-check
 
       - name: cargo test (against the released archive)
         shell: bash
-        run: make -C rust -f Cargo.mk test
+        run: make -f Cargo.mk test
