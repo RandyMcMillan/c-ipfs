@@ -9,6 +9,24 @@ repository.workspace = true
 [dependencies]
 cipfs-sys = { path = "../cipfs-sys", version = "0.3.3" }
 
+[features]
+# Dashboard: `cargo build --features tui` adds the cipfs-tui bin.
+# Optional so the default build (and crates.io consumers) stay zero-dep.
+tui = ["dep:ratatui", "dep:crossterm"]
+
+[dependencies.ratatui]
+version = "0.29"
+optional = true
+
+[dependencies.crossterm]
+version = "0.28"
+optional = true
+
+[[bin]]
+name = "cipfs-tui"
+path = "src/bin/cipfs_tui.rs"
+required-features = ["tui"]
+
 [dev-dependencies]
 # Third-implementation oracles for the test suite (testing only — the
 # shipped crate stays zero-dependency):
