@@ -91,19 +91,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-15-intel is a NATIVE x86_64 leg, deliberately not a
-        # cross-compile: the Makefile has no -arch plumbing and every
-        # vendored dep (boringssl, lws, lmdb, secp256k1) plus Homebrew
-        # openssl would need x86_64 rebuilds. Intel runners are available
-        # to public repos until ~Dec 2027.
-        os: [ubuntu-latest, macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
+        include:
+          - { runner: ubuntu-latest, flavor: glibc }
+          - { runner: macos-latest, flavor: macos }
+          # macos-15-intel is a NATIVE x86_64 leg, deliberately not a
+          # cross-compile: the Makefile has no -arch plumbing and every
+          # vendored dep (boringssl, lws, lmdb, secp256k1) plus Homebrew
+          # openssl would need x86_64 rebuilds. Intel runners are available
+          # to public repos until ~Dec 2027.
+          - { runner: macos-15-intel, flavor: macos }
+          # Alpine/musl: container leg on the ubuntu runner. Its assets are
+          # named linux_musl_<arch> so they never collide with the glibc
+          # tarball (uname says linux/amd64 in both).
+          - { runner: ubuntu-latest, flavor: musl, container: alpine:3.21 }
+    runs-on: ${{ matrix.runner }}
+    # Empty on non-container legs — the job then runs on the host directly.
+    container: ${{ matrix.container }}
     permissions:
       contents: write
       # cosign keyless signing: the job mints a GitHub OIDC token whose
       # identity (this workflow, this repo) is what consumers verify.
       id-token: write
     steps:
+      # Alpine bootstrap, BEFORE any JS action: the runner injects a
+      # glibc-linked Node for actions (checkout & co.) that cannot start on
+      # musl without gcompat; git+bash are needed by checkout and every
+      # later step. Plain sh — bash does not exist in the base image yet.
+      - name: Bootstrap Alpine container (musl)
+        if: matrix.flavor == 'musl'
+        shell: sh
+        run: apk add --no-cache gcompat libc6-compat libstdc++ git bash
+
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with:
           ref: ${{ env.TAG }}
@@ -234,6 +252,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
+          FLAVOR: ${{ matrix.flavor }}
         run: |
           set -e
           case "$(uname -s)" in
@@ -241,6 +260,10 @@ jobs:
             Darwin) os=darwin ;;
             *) echo "unsupported OS: $(uname -s)"; exit 1 ;;
           esac
+          # musl assets get their own os tag — uname cannot tell the two
+          # Linux legs apart, and a shared name would clobber the glibc
+          # tarball on upload.
+          [ "$FLAVOR" = "musl" ] && os=linux_musl
           case "$(uname -m)" in
             x86_64)        arch=amd64 ;;
             aarch64|arm64) arch=arm64 ;;
@@ -346,6 +369,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
+          FLAVOR: ${{ matrix.flavor }}
         run: |
           set -e
           case "$(uname -s)" in
@@ -353,6 +377,7 @@ jobs:
             Darwin) os=darwin ;;
             *) echo "unsupported OS: $(uname -s)"; exit 1 ;;
           esac
+          [ "$FLAVOR" = "musl" ] && os=linux_musl
           case "$(uname -m)" in
             x86_64)        arch=amd64 ;;
             aarch64|arm64) arch=arm64 ;;
