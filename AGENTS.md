@@ -134,6 +134,22 @@ is patchy even where kind-1 works; treat relays as delivery, not storage,
 for DMs. Multi-relay publish and per-relay OK parsing are in
 `ipfs nostr ... --relay` (repeatable).
 
+## GitHub automation (gnostr-mcp-agent)
+
+`gnostr-mcp-agent` (the `github_mcp_agent` repo's Rust CLI, installed from
+source on both machines) drives the GitHub MCP server with natural
+language. Use it for exploratory repo work (audit surveys, issue triage);
+for precise queries `gh` is faster.
+
+```bash
+gnostr-mcp-agent --github-token "$(gh auth token)" search -r RandyMcMillan/c-ipfs -q "<natural language task>"
+```
+
+- Subcommands: `search repo issues prs actions code-security secret-protection security-advisories notifications labels` … each takes `-q`, `-r owner/repo` (default is `gnostr-org/gnostr` — always pass `-r`), and `--tools` to restrict/drive specific MCP tools deterministically.
+- `gnostr-mcp-agent --list-tools` needs no token or LLM.
+- LLM backend is REQUIRED for natural-language routing. The default (GitHub Models) needs a FINE-GRAINED PAT with `Models: Read` — a plain `gh auth token` FAILS with "requires a fine-grained PAT". Alternatives: `OPENAI_API_KEY`, or local Ollama via `--llm-url http://localhost:11434/v1` (not installed on DeepSpaceMBPro as of 2026-12-07).
+- Planned role: findings surface for the multi-agent security audit (issues filed/triaged via MCP), feeding docs/SECURITY_AUDIT.md.
+
 ## Project layout
 
 Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`, `namesys`, `nostr`, `repo`, `routing`, `transport`, `unixfs`. Public headers live under `include/ipfs/<module>/`. Modules each own their Makefile.
