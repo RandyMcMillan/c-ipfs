@@ -104,3 +104,31 @@ present today except the last inch of NIP-11:
   `Accept: application/nostr+json` HTTP probe on that same port using
   c-libnostr's document builder, so relay-list crawlers (including
   ours) see a first-class relay. Track under phase 1.
+
+## Network graph health — ASmap x crawler (concept, queued)
+
+Bitcoin's ASmap (bitcoin/asmap, consumed by Core for ASN-bucketed peer
+diversity → eclipse resistance) has a direct analogue here once the
+crawler catalog exists:
+
+- **Relay ASN diversity**: resolve each cataloged relay's IP to an
+  autonomous system (asmap.dat prefix lookup, or a small embedded table
+  for the relays we actually know). The self-healing relay-set selector
+  (phase 3) then maximizes ASN spread — never depend on five relays that
+  all live on one provider's network. relay_countries from NIP-11 gives a
+  cheap pre-ASN signal.
+- **Censorship detection by readback** (dogfood): we already verify our
+  own announcements with `ipfs nostr req`. Run the same probe for other
+  keys' events a relay claims to serve: if a relay accepts-and-drops
+  (the shadow-drop pattern), its health score decays and the selector
+  rotates it out. Censorship becomes a measured signal, not a rumor.
+- **libp2p side**: apply the same diversity constraint to connected swarm
+  peers for bitswap/routing eclipse resistance (go-libp2p has analogous
+  peer-diversity machinery; our peerstore can score it).
+- **Robust content**: rank 1064/1067 pin confirmations by ASN diversity of
+  the pinners (per docs/nip-ipfs.md search ordering) — content pinned on
+  N independent networks outraves content pinned N times on one.
+
+Deliverable shape: catalog gains {asn, asn_source, continent} fields; a
+`--healthy-set N` selector mode; scores surfaced in --report. Track as a
+phase-4 item once NIP-11 serving and event ingest land.
