@@ -21,3 +21,8 @@ nostr = "0.44"
 libp2p = { version = "0.54", features = ["tokio", "tcp", "noise", "yamux", "gossipsub", "identify", "ping", "macros"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 futures = "0.3"
+# BUD-protocol oracle: blossom-rs's async client drives OUR core/blossom.c
+# BUD endpoints (PUT /upload, GET/HEAD/DELETE /<sha256>, kind-24242 auth)
+# through the FFI gateway — hermetic third-implementation coverage.
+blossom-rs = "0.6"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

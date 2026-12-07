@@ -306,15 +306,37 @@ static int auth_verify(const char* head, const char* want_verb, const char* want
 		return 0;
 	const char* b64 = auth + 6;
 	size_t b64len = strlen(b64);
-	size_t json_cap = libp2p_crypto_encoding_base64_decode_size(b64len) + 1;
-	unsigned char* json = (unsigned char*)malloc(json_cap);
-	if (json == NULL)
+	/* BUD-01 auth events ride base64url WITHOUT padding (blossom-rs et
+	 * al); our decoder wants the standard alphabet padded. Normalize:
+	 * '-'->'+', '_'->'/', pad to a 4-boundary. (Interop find: the rust
+	 * BUD oracle's uploads 401'd here until this.) */
+	char* norm = (char*)malloc(b64len + 4);
+	if (norm == NULL)
 		return 0;
+	size_t ni = 0;
+	for (size_t i = 0; i < b64len; i++) {
+		char ch = b64[i];
+		if (ch == '-')
+			ch = '+';
+		else if (ch == '_')
+			ch = '/';
+		norm[ni++] = ch;
+	}
+	while (ni % 4 != 0)
+		norm[ni++] = '=';
+	size_t json_cap = libp2p_crypto_encoding_base64_decode_size(ni) + 1;
+	unsigned char* json = (unsigned char*)malloc(json_cap);
+	if (json == NULL) {
+		free(norm);
+		return 0;
+	}
 	size_t json_len = 0;
-	if (!libp2p_crypto_encoding_base64_decode((const unsigned char*)b64, b64len, json, json_cap - 1, &json_len)) {
+	if (!libp2p_crypto_encoding_base64_decode((const unsigned char*)norm, ni, json, json_cap - 1, &json_len)) {
+		free(norm);
 		free(json);
 		return 0;
 	}
+	free(norm);
 	json[json_len] = 0;
 
 	memset(ai, 0, sizeof(*ai));
