@@ -7,7 +7,30 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-cipfs-sys = { path = "../cipfs-sys", version = "0.3.3" }
+cipfs-sys = { path = "../cipfs-sys", version = "0.3.4" }
+
+# cargo-binstall: install the signed release tarballs instead of compiling.
+# Assets are named c-ipfs_<ver>_<os>_<arch>.tar.gz (not target triples), so
+# each supported target carries an explicit override; the archive's bin/
+# also holds the C binaries, but binstall installs only this crate's rust
+# bins (cipfs, cipfswatch, cgnostr — cipfs-tui is required-features gated).
+# x86_64-unknown-linux-musl joins when the musl asset ships.
+[package.metadata.binstall]
+pkg-fmt = "tgz"
+pkg-url = "https://github.com/RandyMcMillan/c-ipfs/releases/download/v{version}/c-ipfs_{version}_linux_amd64.tar.gz"
+bin-dir = "c-ipfs_{version}_linux_amd64/bin"
+
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "https://github.com/RandyMcMillan/c-ipfs/releases/download/v{version}/c-ipfs_{version}_darwin_arm64.tar.gz"
+bin-dir = "c-ipfs_{version}_darwin_arm64/bin"
+
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "https://github.com/RandyMcMillan/c-ipfs/releases/download/v{version}/c-ipfs_{version}_darwin_amd64.tar.gz"
+bin-dir = "c-ipfs_{version}_darwin_amd64/bin"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "https://github.com/RandyMcMillan/c-ipfs/releases/download/v{version}/c-ipfs_{version}_linux_amd64.tar.gz"
+bin-dir = "c-ipfs_{version}_linux_amd64/bin"
 
 [features]
 # Dashboard: `cargo build --features tui` adds the cipfs-tui bin.
