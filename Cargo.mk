@@ -23,35 +23,38 @@ CIPFS_LIB_DIR ?= $(abspath .)
 export CIPFS_LIB_DIR
 
 CARGO ?= cargo
-CARGO_INV = $(CARGO) --manifest-path $(CARGO_MANIFEST)
+# --manifest-path goes AFTER the subcommand: standard cargo accepts
+# both positions, but stricter cargo builds (e.g. huacnlee/cargo) reject
+# the global-flag form.
+CARGO_INV = $(CARGO)
 
 .PHONY: build build-release test test-alignment bindings-check clippy fmt-check publish-dry-run clean
 
 build:
-	$(CARGO_INV) build --locked
+	$(CARGO) build --manifest-path $(CARGO_MANIFEST) --locked
 
 build-release:
-	$(CARGO_INV) build --release --locked
+	$(CARGO) build --manifest-path $(CARGO_MANIFEST) --release --locked
 
 test:
-	$(CARGO_INV) test --locked
+	$(CARGO) test --manifest-path $(CARGO_MANIFEST) --locked
 
 test-alignment:
-	$(CARGO_INV) test --locked --test alignment
+	$(CARGO) test --manifest-path $(CARGO_MANIFEST) --locked --test alignment
 
 bindings-check:
 	bash $(BINDINGS_SCRIPT)
 
 clippy:
-	$(CARGO_INV) clippy --locked --all-targets -- -D warnings
+	$(CARGO) clippy --manifest-path $(CARGO_MANIFEST) --locked --all-targets -- -D warnings
 
 fmt-check:
-	$(CARGO_INV) fmt --all -- --check
+	$(CARGO) fmt --manifest-path $(CARGO_MANIFEST) --all -- --check
 
 publish-dry-run:
-	$(CARGO_INV) publish --dry-run --allow-dirty -p cipfs-sys
+	$(CARGO) publish --manifest-path $(CARGO_MANIFEST) --dry-run --allow-dirty -p cipfs-sys
 	@echo "note: cipfs dry-run resolves once cipfs-sys is on crates.io"
-	-$(CARGO_INV) publish --dry-run --allow-dirty -p cipfs
+	-$(CARGO) publish --manifest-path $(CARGO_MANIFEST) --dry-run --allow-dirty -p cipfs
 
 clean:
-	$(CARGO_INV) clean
+	$(CARGO) clean --manifest-path $(CARGO_MANIFEST)
