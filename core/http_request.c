@@ -31,6 +31,11 @@
 #include "mh/multihash.h"
 #include "mh/hashes.h"
 #include <sys/time.h>
+#ifndef __APPLE__
+#include <sys/random.h> /* getrandom(2) — musl has no arc4random_buf */
+#endif
+#include <errno.h>
+#include <time.h>
 #include "ipfs/pin/pin.h"
 #include "ipfs/thirdparty/ipfsaddr/ipfs_addr.h"
 #include "ipfs/routing/routing.h"
@@ -1589,8 +1594,29 @@ int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpReq
 		/* the envelope carries the publisher's ORIGINAL seqno; only
 		 * seqno-less messages (never produced by kubo signers) get a
 		 * synthesized one */
-		if (!has_seqno)
+		if (!has_seqno) {
+#ifdef __APPLE__
 			arc4random_buf(seqno, sizeof(seqno));
+#else
+			/* musl has no arc4random_buf; getrandom(2) exists on glibc and
+			 * musl alike. On hard failure fall back to a time mix — the
+			 * seqno is dedup metadata, not key material. */
+			size_t rnd_off = 0;
+			while (rnd_off < sizeof(seqno)) {
+				ssize_t rnd_r = getrandom(seqno + rnd_off, sizeof(seqno) - rnd_off, 0);
+				if (rnd_r < 0) {
+					if (errno == EINTR)
+						continue;
+					struct timespec rnd_ts;
+					clock_gettime(CLOCK_REALTIME, &rnd_ts);
+					for (size_t rnd_i = rnd_off; rnd_i < sizeof(seqno); rnd_i++)
+						seqno[rnd_i] = (uint8_t)(rnd_ts.tv_nsec >> ((rnd_i % 8) * 8)) ^ (uint8_t)(rnd_i * 31);
+					break;
+				}
+				rnd_off += (size_t)rnd_r;
+			}
+#endif
+		}
 		char* data_mb = pubsub_b64u_encode(data, data_len);
 		char* seq_mb = pubsub_b64u_encode(seqno, sizeof(seqno));
 		if (data_mb != NULL && seq_mb != NULL) {
