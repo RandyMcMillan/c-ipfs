@@ -55,7 +55,7 @@ flavor-check:
 
 prepare: flavor-check
 
-all: prepare $(SUBMODULES) $(MODULES) $(SCRIPTS) build-test-module
+all: prepare $(SUBMODULES) $(MODULES) $(SCRIPTS) build-test-module libipfs.a
 
 # -j ordering: modules link against submodule artifacts (libp2p, secp256k1,
 # lmdb, lws, libnostr) — without these edges make -j runs them concurrently
@@ -68,6 +68,7 @@ main: $(filter-out main,$(MODULES))
 $(SCRIPTS): $(MODULES)
 
 clean: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) clean-$(SCRIPTS) clean-build-test-module
+	rm -f libipfs.a
 
 clean-all: clean
 
@@ -169,7 +170,11 @@ LIBIPFS_ARS += boringssl/build-c-ipfs/libssl.a boringssl/build-c-ipfs/libcrypto.
 	lsquic/build-c-ipfs/src/liblsquic/liblsquic.a
 endif
 
-libipfs.a: all
+# The embed archive. `all` includes this target (the stale-archive trap bit
+# three times: the archive silently kept old objects/version stamps while
+# the tree moved on), so the merge depends on the build products directly —
+# NOT on `all`, which would be a dependency cycle.
+libipfs.a: prepare $(SUBMODULES) $(MODULES)
 	rm -f libipfs.a
 ifeq ($(shell uname -s),Darwin)
 	# /usr/bin/libtool ABSOLUTE: CI puts GNU libtool's gnubin on PATH (the
