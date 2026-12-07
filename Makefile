@@ -214,14 +214,13 @@ secp256k1:
 	@if [ ! -f secp256k1/autogen.sh ]; then \
 		git submodule update --init secp256k1; \
 	fi
-	@if [ ! -f secp256k1/config.log ]; then \
-		cd secp256k1 && \
-		(if [ ! -x ./configure ]; then ./autogen.sh; fi) && \
-		CFLAGS="-std=c99 -O2" ./configure --disable-shared --disable-tests --disable-benchmark --disable-examples --enable-module-ecdh --enable-module-schnorrsig --enable-module-extrakeys; \
-	fi
 	@# Stale-configure-cache guard for act containers (linux vs macOS).
 	@# uname says arm64 where config triplets say aarch64 — normalize or the
 	@# guard eats a perfectly good fresh configure (bitten on the first run).
+	@# This MUST run before the configure-if-missing block: the guard deletes
+	@# Makefile + config.status, and nothing after it re-configures — a
+	@# macOS-configured tree fed to a Linux container died with "no makefile
+	@# found" (docker-cross local run).
 	@if [ -f secp256k1/config.log ]; then \
 		host_triplet=$$(grep "^host='" secp256k1/config.log | head -1 | sed "s/host='//;s/'$$//"); \
 		current_arch=$$(uname -m); \
@@ -233,6 +232,11 @@ secp256k1:
 			rm -rf secp256k1/config.log secp256k1/config.status secp256k1/Makefile secp256k1/src/*.lo secp256k1/src/.libs; \
 		fi; \
 	fi
+	@if [ ! -f secp256k1/config.log ]; then \
+		cd secp256k1 && \
+		(if [ ! -x ./configure ]; then ./autogen.sh; fi) && \
+		CFLAGS="-std=c99 -O2" ./configure --disable-shared --disable-tests --disable-benchmark --disable-examples --enable-module-ecdh --enable-module-schnorrsig --enable-module-extrakeys; \
+	fi
 	@# -j1: secp256k1's libtool build races under inherited -j (ar runs before
 	@# precomputed_ecmult_gen.o exists — bitten on M1 twice).
 	cd secp256k1 && $(MAKE) -j1
@@ -243,6 +247,10 @@ secp256k1:
 # static, no openssl runtime dep). OpenSSL-flavor builds use Homebrew
 # openssl@3 — the SAME major the link line uses; the unversioned
 # /opt/homebrew/opt/openssl now points at @4 and mixing 3/4 is a franken.
+# Linux OpenSSL flavor resolves the .so via cc -print-file-name: lws's cmake
+# turns BARE names ("ssl;crypto") into bogus absolute paths (/src/ssl), every
+# LWS_HAVE_* link check then fails, and lws compiles its pre-1.1 OpenSSL
+# fallback against opaque OpenSSL 3 structs (found by the alpine probe).
 ifeq ($(HAS_LSQUIC),true)
 libwebsockets: boringssl
 	@if [ -d libwebsockets/build-c-ipfs ] && { \
@@ -277,7 +285,8 @@ libwebsockets:
 		case "$$(uname -s)" in \
 		Darwin) SSL_INC=$$(brew --prefix openssl@3)/include; \
 			SSL_LIBS="$$(brew --prefix openssl@3)/lib/libssl.dylib;$$(brew --prefix openssl@3)/lib/libcrypto.dylib" ;; \
-		*) SSL_INC=/usr/include; SSL_LIBS="ssl;crypto" ;; \
+		*) SSL_INC=/usr/include; \
+			SSL_LIBS="$$(cc -print-file-name=libssl.so);$$(cc -print-file-name=libcrypto.so)" ;; \
 		esac; \
 		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF \
 			-DLWS_OPENSSL_INCLUDE_DIRS="$$SSL_INC" \
