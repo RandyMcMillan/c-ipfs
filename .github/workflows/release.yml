@@ -168,6 +168,8 @@ jobs:
           install -m 755 rust/target/release/cipfs stage/bin/cipfs
           install -m 755 rust/target/release/cipfswatch stage/bin/cipfswatch
           install -m 755 rust/target/release/cgnostr stage/bin/cgnostr
+          install -m 755 rust/target/release/git-remote-ipfs stage/bin/git-remote-ipfs-rs
+          install -m 755 rust/target/release/git-remote-ipns stage/bin/git-remote-ipns-rs
           stage/bin/cipfs version
           stage/bin/cipfswatch --version
           stage/bin/cgnostr --version
@@ -224,7 +226,7 @@ jobs:
           # c-ipfswatch is a hardlink of c-ipfs at this point; signing by
           # path covers both the shared-inode and split-inode cases.
           # libp2p is statically linked — no dylib to sign.
-          for f in stage/bin/c-ipfs stage/bin/c-ipfswatch stage/bin/c-gnostr stage/bin/cipfs stage/bin/cipfswatch stage/bin/cgnostr; do
+          for f in stage/bin/c-ipfs stage/bin/c-ipfswatch stage/bin/c-gnostr stage/bin/cipfs stage/bin/cipfswatch stage/bin/cgnostr stage/bin/git-remote-ipfs stage/bin/git-remote-ipns stage/bin/git-remote-ipfs-rs stage/bin/git-remote-ipns-rs; do
             echo "signing $f"
             codesign --force --sign "$SIGNING_IDENTITY" --options runtime --timestamp "$f"
           done
@@ -234,6 +236,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 stage/bin/cipfs
           codesign --verify --deep --strict --verbose=2 stage/bin/cipfswatch
           codesign --verify --deep --strict --verbose=2 stage/bin/cgnostr
+          codesign --verify --deep --strict --verbose=2 stage/bin/git-remote-ipfs
+          codesign --verify --deep --strict --verbose=2 stage/bin/git-remote-ipns
+          codesign --verify --deep --strict --verbose=2 stage/bin/git-remote-ipfs-rs
+          codesign --verify --deep --strict --verbose=2 stage/bin/git-remote-ipns-rs
           codesign -dv --verbose=2 stage/bin/c-ipfs 2>&1 | sed -n '1,12p'
 
       - name: Notarize binaries (macOS)
@@ -296,7 +302,7 @@ jobs:
           [ ! -d "$pkgroot/lib" ] || { echo "error: unexpected lib/ dir in static build"; exit 1; }
           case "$(uname -s)" in
             Darwin)
-              for b in c-ipfs c-ipfswatch c-gnostr cipfs cipfswatch cgnostr; do
+              for b in c-ipfs c-ipfswatch c-gnostr cipfs cipfswatch cgnostr git-remote-ipfs git-remote-ipns git-remote-ipfs-rs git-remote-ipns-rs; do
                 ! otool -l "$pkgroot/bin/$b" | grep -q 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
                 codesign --verify --deep --strict "$pkgroot/bin/$b" || { echo "error: $b code signature invalid"; exit 1; }
                 # spctl --assess rejects bare executables ("does not seem to
@@ -311,7 +317,7 @@ jobs:
               done
               ;;
             Linux)
-              for b in c-ipfs c-ipfswatch c-gnostr cipfs cipfswatch cgnostr; do
+              for b in c-ipfs c-ipfswatch c-gnostr cipfs cipfswatch cgnostr git-remote-ipfs git-remote-ipns git-remote-ipfs-rs git-remote-ipns-rs; do
                 ! readelf -d "$pkgroot/bin/$b" | grep -qF 'lib/c-ipfs' || { echo "error: $b still has a bundled-dylib rpath"; exit 1; }
               done
               ;;
