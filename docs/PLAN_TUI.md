@@ -1,0 +1,58 @@
+# PLAN_TUI — the c-ipfs TUI, honestly assessed (2026-12-08)
+
+The TUI needs a lot of work. This plan says what "a lot" means, in order.
+
+## Current state (the problem)
+
+Two divergent implementations:
+
+| | C TUI (`cmd/ipfs/tui.c`, ~1000 lines) | rust TUI (`rust/cipfs/src/bin/cipfs_tui.rs`, ~290 lines) |
+|---|---|---|
+| toolkit | vendored tuibox (immediate-mode) | ratatui 0.29 + crossterm |
+| ships in | main `ipfs` binary | `cipfs-tui` bin (feature `tui`) |
+| tabs | dashboard / peers / pubsub / node | node / swarm / pubsub / logs |
+| widgets | plain boxes | bordered blocks (done) |
+| interaction | peer select (j/k), tab switch | tab switch, quit |
+| data | in-process (daemon API + FFI) | cipfs crate FFI |
+| tests | none | none |
+
+Both are READ-ONLY dashboards. Neither can act on the node.
+
+## Design decision (phase 0)
+
+**The ratatui TUI is the flagship.** Rationale: the ecosystem has the widgets
+the asks reference (borders ✓, tabs, sparklines, gauges, scrollback lists,
+input boxes), it is themable, unit-testable (ratatui TestBackend — render
+assertions without a terminal), and the rust side already owns the crates
+distribution story. The C tuibox TUI stays as the zero-dependency in-binary
+fallback for embedders who cannot build the rust workspace; it stops
+growing (bugfixes only, noted in its header).
+
+## Phases
+
+1. **Foundation + data plumbing.** Shared `cipfs-tui` client module over
+   the `cipfs` crate + daemon HTTP API: typed polled state (peers, topics,
+   messages, logs, repo stats, pins) with a single tick loop; pubsub via
+   the streaming `/api/v0/pubsub/sub` NDJSON (blank-line keepalive already
+   handled); TestBackend snapshot tests for each tab's render.
+2. **Interaction (the tig pass).** Keybind help footer (`?` overlay, like
+   tig/btop). Peers: drill-in detail pane (addr, latency, agent, streams).
+   Pubsub: subscribe input, publish composer, per-topic message list with
+   follow/pause. Logs: level filter, source filter, follow. Files/pins tab:
+   `add` by path, pin ls/add/rm, cid inspector (block links, unixfs type).
+3. **Polish.** Theming (dark default + a light), sparkline bandwidth +
+   repo-size widgets, `~/.cipfs-tui.toml` config (refresh rate, relay set,
+   theme), and CI screenshots (`cargo run --features tui -- --screenshot`
+   headless renders committed to docs/ for release notes).
+
+## Explicit non-goals (v1 of this plan)
+
+- Mouse support beyond scroll (crossterm makes it cheap later).
+- Editing node config / swarm keys (write-surface stays CLI/API).
+- Replacing the C TUI in the main binary (it remains the fallback).
+
+## Sequencing note
+
+Phase 1 lands before anything else; phases 2-3 are each independently
+shippable behind the same `tui` feature flag. Screenshot CI is cheap and
+early-docs-friendly — consider pulling it forward into phase 1.
