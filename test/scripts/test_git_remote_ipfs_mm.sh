@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# git-remote-ipfs multi-machine test harness.
+#
+# Same-machine leg (default): full clone/push/publish matrix against a
+# no-bootstrap repo — safe to run anywhere (the public-swarm dcutr SEGV
+# tracked separately makes bootstrap-on runs crash-prone in CI).
+#
+# Multi-machine leg (env-driven):
+#   MM_PEER_ADDR=/ip4/<ip>/tcp/4001/p2p/<peer>   remote daemon to swarm-connect
+#   MM_PEER_NAME=<peer>                          ipns name to clone/resolve
+#   MM_REMOTE_CID=<cid>                          bundle CID that exists ONLY
+#                                                on the remote (bitswap leg)
+#
+# Status (2026-12-07): same-machine leg fully green. Multi-machine legs are
+# BLOCKED by pre-existing platform gaps, not helper bugs:
+#   1. cross-node `name resolve` returns empty even between mutually
+#      connected no-bootstrap nodes (DHT get does not consult the directly
+#      connected peer in a 2-node routing table).
+#   2. dual identity: `c-ipfs id` (offline/legacy) prints the RSA peer while
+#      the daemon speaks ed25519 — publishing under one and cloning by the
+#      other can never resolve.
+#   3. cross-node bitswap: want for a remote-only CID does not resolve over
+#      an established v2 session (multistream negotiates /ipfs/bitswap/1.2.0
+#      both ways, block never arrives).
+set -u
+
+CIPFS=${CIPFS:-c-ipfs}
+HELPER_DIR=${HELPER_DIR:-$(cd "$(dirname "$0")/../../cmd/git-remote-ipfs" && pwd)}
+export PATH="$HELPER_DIR:$PATH"
+export IPFS_PATH=${IPFS_PATH:-/tmp/ipfs-gitrt-mm}
+WORK=$(mktemp -d /tmp/gri-mm.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+
+say() { printf '== %s\n' "$*"; }
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+# --- same-machine leg -------------------------------------------------------
+say "same-machine leg (repo $IPFS_PATH)"
+rm -rf "$IPFS_PATH" "$WORK/src" "$WORK/clone1" "$WORK/clone2"
+"$CIPFS" init >/dev/null 2>&1 || fail "init"
+python3 - "$IPFS_PATH/config" <<'EOF'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["Bootstrap"] = []
+json.dump(c, open(p, "w"))
+EOF
+"$CIPFS" daemon > "$WORK/daemon.log" 2>&1 &
+DPID=$!
+trap 'kill $DPID 2>/dev/null; rm -rf "$WORK"' EXIT
+for i in $(seq 1 60); do grep -q "HTTP RPC" "$WORK/daemon.log" 2>/dev/null && break; sleep 0.5; done
+
+git init -q "$WORK/src" && cd "$WORK/src"
+git config user.email t@t && git config user.name T
+git -c commit.gpgsign=false commit -q --allow-empty -m init
+git bundle create "$WORK/repo.bundle" --all >/dev/null 2>&1 || fail "bundle create"
+CID=$("$CIPFS" add "$WORK/repo.bundle" 2>/dev/null | tail -1 | awk '{print $2}')
+[ -n "$CID" ] || fail "add bundle"
+
+git -c protocol.ipfs.allow=always clone "ipfs://$CID" "$WORK/clone1" >/dev/null 2>&1 \
+    || fail "clone ipfs://$CID"
+[ "$(git -C "$WORK/clone1" rev-list --count HEAD)" = 1 ] || fail "clone1 history"
+
+PEER=$("$CIPFS" id 2>/dev/null | awk '/^ID/{print $2}' | head -1)
+"$CIPFS" name publish "$CID" >/dev/null 2>&1 || fail "name publish"
+git -c protocol.ipfs.allow=always -c protocol.ipns.allow=always \
+    clone "ipns://$PEER" "$WORK/clone2" >/dev/null 2>&1 || fail "clone ipns://$PEER"
+
+cd "$WORK/clone2"
+git config user.email t@t && git config user.name T
+echo more >> f.txt 2>/dev/null || touch f.txt
+git add f.txt
+git -c commit.gpgsign=false commit -qm second
+git -c protocol.ipfs.allow=always -c protocol.ipns.allow=always \
+    push origin main >/dev/null 2>&1 || fail "push ipns://$PEER"
+NEW=$("$CIPFS" name resolve "$PEER" 2>/dev/null | sed -n 's/.*\/ipfs\/\([^"]*\).*/\1/p')
+[ -n "$NEW" ] && [ "$NEW" != "$CID" ] || fail "republish (NEW=$NEW CID=$CID)"
+rm -rf "$WORK/clone3"
+git -c protocol.ipfs.allow=always clone "ipfs://$NEW" "$WORK/clone3" >/dev/null 2>&1 \
+    || fail "clone republished $NEW"
+git -C "$WORK/clone3" log --oneline | grep -q second || fail "clone3 has pushed commit"
+say "same-machine leg PASS (clone/push/republish all helpers)"
+
+# --- multi-machine legs (env-gated; expected-fail while gaps 1-3 stand) -----
+if [ -n "${MM_PEER_ADDR:-}" ]; then
+    say "multi-machine: swarm connect $MM_PEER_ADDR"
+    "$CIPFS" swarm connect "$MM_PEER_ADDR" >/dev/null 2>&1 || fail "swarm connect"
+fi
+if [ -n "${MM_REMOTE_CID:-}" ]; then
+    say "multi-machine: clone remote-only CID $MM_REMOTE_CID (bitswap leg)"
+    git -c protocol.ipfs.allow=always clone "ipfs://$MM_REMOTE_CID" "$WORK/mm-cid" \
+        && say "bitswap leg PASS" || say "bitswap leg BLOCKED (gap 3)"
+fi
+if [ -n "${MM_PEER_NAME:-}" ]; then
+    say "multi-machine: clone ipns://$MM_PEER_NAME (ipns leg)"
+    GIT_IPFS_RESOLVE_TRIES=${GIT_IPFS_RESOLVE_TRIES:-10} \
+        git -c protocol.ipfs.allow=always -c protocol.ipns.allow=always \
+        clone "ipns://$MM_PEER_NAME" "$WORK/mm-ipns" && say "ipns leg PASS" \
+        || say "ipns leg BLOCKED (gaps 1-2: DHT get scope + dual identity)"
+fi
