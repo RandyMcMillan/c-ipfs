@@ -3,12 +3,13 @@ name: Install cipfs via cargo
 description: |
   Install the published c-ipfs rust crates with cargo-binstall: `cipfs`
   (bins cipfs/cipfswatch/cgnostr — binstall pulls the signed release
-  tarballs via the crate's binstall metadata) and `cipfs-sys` (the FFI
-  archive; it has no binaries so binstall cannot serve it — the action
-  uses `cargo install`, whose build.rs downloads the pinned libipfs_<ver>
-  release archive). Consumers get the exact release bytes without a C
-  toolchain. The calling job must have the Rust toolchain installed
-  (dtolnay/rust-toolchain or similar).
+  tarballs via the crate's binstall metadata). `cipfs-sys` is a library
+  crate with no binaries, so neither binstall nor cargo-install can serve
+  it directly — the action proves the consumer path instead: a throwaway
+  `cargo add cipfs-sys` project whose build.rs downloads the pinned
+  libipfs_<ver> release archive, calling ipfs_ffi_version() against it.
+  The calling job must have the Rust toolchain installed (dtolnay/
+  rust-toolchain or the stock runner toolchain).
 
 inputs:
   version:
@@ -16,7 +17,7 @@ inputs:
     required: false
     default: ''
   crates:
-    description: 'Which crates to install: cipfs, cipfs-sys, or both'
+    description: 'Which crates to cover: cipfs, cipfs-sys, or both'
     required: false
     default: 'both'
   github-token:
@@ -49,21 +50,7 @@ runs:
         # shellcheck disable=SC2086
         cargo binstall $ARGS cipfs
 
-    - name: cargo install cipfs-sys
-      if: inputs.crates != 'cipfs'
-      shell: bash
-      env:
-        BINSTALL_VERSION: ${{ inputs.version }}
-      run: |
-        set -e
-        ARGS="--locked"
-        if [ -n "$BINSTALL_VERSION" ]; then
-          ARGS="$ARGS --version $BINSTALL_VERSION"
-        fi
-        # shellcheck disable=SC2086
-        cargo install $ARGS cipfs-sys
-
-    - name: Verify
+    - name: Verify cipfs bins
       if: inputs.crates != 'cipfs-sys'
       shell: bash
       run: |
@@ -73,3 +60,31 @@ runs:
           command -v "$b" >/dev/null || { echo "missing bin: $b" >&2; exit 1; }
         done
         echo "cipfs bins: $(command -v cipfs) $(command -v cipfswatch) $(command -v cgnostr)"
+
+    - name: cipfs-sys consumer probe (cargo add + FFI call)
+      if: inputs.crates != 'cipfs'
+      shell: bash
+      env:
+        BINSTALL_VERSION: ${{ inputs.version }}
+      run: |
+        set -e
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        cd "$tmp"
+        cargo init --quiet --name cipfs_sys_probe
+        if [ -n "$BINSTALL_VERSION" ]; then
+          cargo add cipfs-sys@"$BINSTALL_VERSION"
+        else
+          cargo add cipfs-sys
+        fi
+        cat > src/main.rs <<'RS'
+        use std::ffi::CStr;
+        fn main() {
+            unsafe {
+                let v = cipfs_sys::ipfs_ffi_version();
+                assert!(!v.is_null(), "ipfs_ffi_version returned null");
+                println!("cipfs-sys probe: libipfs {}", CStr::from_ptr(v).to_string_lossy());
+            }
+        }
+        RS
+        cargo run --quiet
