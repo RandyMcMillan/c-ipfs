@@ -43,6 +43,25 @@
 #   Next fix target: answer wants on the live session regardless of the
 #   id the want arrived under (match by remote multiaddr/session, not
 #   peerstore identity).
+#
+# Status (2026-12-08 EOD, fix 6bd6d78 landed): the arrival-stream answer
+# path is IN (16-slot registry keyed by the ephemeral id, dispatch
+# pre-free on_close hook, registry mutex held across the answer write).
+# On a clean v2-only BPro<->M1 session (mDNS OFF — mDNS otherwise pulls
+# the daemons' legacy RSA faces into the peerstore and muddies which
+# transport carries the want) a full block now crosses: A's log shows
+# "send: using listener session for <ephemeral id>" — the pre-existing
+# inbound-session fallback fires with the ephemeral id — and B received a
+# 65538-byte block. STILL OPEN, two layers down:
+#   4. /api/v0/cat returns HTTP 200 with an EMPTY body at ~60s when the
+#      DAG has not fully assembled — the handler timeout swallows
+#      in-progress transfers instead of waiting or erroring. A 1.5MB
+#      file (multi-leaf DAG) exceeds it; per-want rounds run ~60-90s.
+#   5. First-answer latency is ~60-90s even with the answer path live —
+#      the bitswap engine's peer loop reports conn=0 for the requesting
+#      peer for many iterations before serving. Engine/ledger cadence is
+#      the next investigation (want broadcast tick + connection-type
+#      detection), NOT the transport.
 set -u
 
 CIPFS=${CIPFS:-c-ipfs}
