@@ -53,15 +53,21 @@
 # "send: using listener session for <ephemeral id>" — the pre-existing
 # inbound-session fallback fires with the ephemeral id — and B received a
 # 65538-byte block. STILL OPEN, two layers down:
-#   4. /api/v0/cat returns HTTP 200 with an EMPTY body at ~60s when the
-#      DAG has not fully assembled — the handler timeout swallows
-#      in-progress transfers instead of waiting or erroring. A 1.5MB
-#      file (multi-leaf DAG) exceeds it; per-want rounds run ~60-90s.
-#   5. First-answer latency is ~60-90s even with the answer path live —
-#      the bitswap engine's peer loop reports conn=0 for the requesting
-#      peer for many iterations before serving. Engine/ledger cadence is
-#      the next investigation (want broadcast tick + connection-type
-#      detection), NOT the transport.
+#   4+5. RESOLVED 2026-12-08 (b0101f3, 02ec30f, f7adf52, cbaf5d9, c-libp2p
+#   01eab7e). Root causes found by a two-node loopback repro: (a) yamux's
+#   single-call payload write sent 65519 of each 65535-byte DATA frame
+#   (Noise's per-record cap) and dropped the rest — the peer's reader
+#   blocked mid-frame until session teardown, then delivered the partial
+#   buffer as a corrupt message (the ~60s "engine cadence" was this
+#   deadlock, not the engine); (b) after the want timed out, get_node's
+#   routing fallback protobuf-decoded an EMPTY DHT value into a bogus
+#   empty node and the cat walker emitted it as HTTP 200 + 0 bytes;
+#   (c) the repro harness cats'd a LEAF cid — `ipfs add` used to echo
+#   unnamed chunk links as extra "added" lines and `tail -1` grabbed the
+#   last chunk. Fixes: yamux/dispatch/bitswap write-all loops, exporter
+#   empty-value + directory guards, CIPFS_BITSWAP_GETBLOCK_TIMEOUT, add
+#   output kubo parity. Gate: test_cross_node_cat_loopback.sh (1.5MB
+#   cross-node cat sha256-verified in ~14s).
 set -u
 
 CIPFS=${CIPFS:-c-ipfs}
