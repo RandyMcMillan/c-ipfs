@@ -329,7 +329,7 @@ int test_ffi_git_init_and_head(void) {
 
     /* create a commit so HEAD exists */
     char cmd[1024];
-    snprintf(cmd, sizeof(cmd), "cd \"%s\" && git config user.email \"test@test.com\" && git config user.name \"Test\" && echo hello > file.txt && git add file.txt && git commit -m \"init\" >/dev/null 2>&1", tmp);
+    snprintf(cmd, sizeof(cmd), "cd \"%s\" && git config user.email \"test@test.com\" && git config user.name \"Test\" && echo hello > file.txt && git add file.txt && git -c commit.gpgsign=false commit -m \"init\" >/dev/null 2>&1", tmp);
     if (system(cmd) != 0) {
         rmrf(tmp);
         return 0;
@@ -365,7 +365,7 @@ int test_ffi_git_clone(void) {
         return 0;
 
     char cmd[2048];
-    snprintf(cmd, sizeof(cmd), "cd \"%s\" && git config user.email \"test@test.com\" && git config user.name \"Test\" && echo hello > file.txt && git add file.txt && git commit -m \"init\" >/dev/null 2>&1", src);
+    snprintf(cmd, sizeof(cmd), "cd \"%s\" && git config user.email \"test@test.com\" && git config user.name \"Test\" && echo hello > file.txt && git add file.txt && git -c commit.gpgsign=false commit -m \"init\" >/dev/null 2>&1", src);
     if (system(cmd) != 0) {
         rmrf(src);
         return 0;
