@@ -1,3 +1,39 @@
+# =============================================================================
+# install-cipfs — install the published c-ipfs rust crates with cargo
+# =============================================================================
+#
+# WHAT IT DOES
+#   `cipfs`     -> cargo binstall (pulls the signed GitHub release tarballs
+#                  via the crate's binstall metadata; lands cipfs, cipfswatch,
+#                  cgnostr, git-remote-ipfs/-ipns in ~/.cargo/bin).
+#   `cipfs-sys` -> NOT installable by binstall or cargo-install (library
+#                  crate, no binaries). The action proves the consumer path
+#                  instead: a throwaway `cargo add cipfs-sys` project whose
+#                  build.rs downloads the pinned libipfs_<ver> release
+#                  archive, then calls ipfs_ffi_version() against it.
+#
+# PREREQUISITES
+#   - Rust toolchain on the runner (stock ubuntu/macos images have one; pin
+#     with dtolnay/rust-toolchain if reproducibility matters).
+#   - Linux: system curl/ssl headers for cipfs-sys' build.rs link step:
+#       sudo apt-get install -y libcurl4-openssl-dev libssl-dev pkg-config
+#     macOS images already carry them.
+#   - No secrets or variables needed.
+#
+# USAGE
+#   - uses: ./.github/actions/install-cipfs
+#     with:
+#       version: '0.4.1'   # highest PUBLISHED crate; empty = latest.
+#                          # Check: https://crates.io/crates/cipfs
+#       crates: both       # both | cipfs | cipfs-sys
+#
+# PIN DISCIPLINE (c-ipfs maintainers)
+#   rust.yml's binstall-consumer-smoke pins CIPFS_BINSTALL_PINNED. Bump it in
+#   the SAME commit that runs the release ritual's cargo-publish step, never
+#   before (binstall resolves versions from crates.io — a version that is
+#   tagged but not yet published fails the resolve).
+# =============================================================================
+
 name: Install cipfs via cargo
 
 description: |

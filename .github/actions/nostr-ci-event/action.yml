@@ -1,3 +1,113 @@
+# =============================================================================
+# nostr-ci-event — broadcast a nostr event FROM the c-ipfs binary
+# =============================================================================
+#
+# WHAT IT DOES
+#   Runs `ipfs nostr note --seckey <key> --content <text> [--kind N]
+#   [--tag k=v]... [--relay <url>]...` — the exact nostr event surface CI
+#   itself gates on (dogfood). kind-1 note by default; set `kind` for others.
+#
+#   The action NEVER fails a calling job:
+#     - no key configured          -> silent no-op (exit 0)
+#     - binary missing             -> silent no-op (exit 0)
+#     - relay rejects the event    -> logged, non-fatal
+#   A CI announcement must not break CI.
+#
+# -----------------------------------------------------------------------------
+# ONE-TIME REPO CONFIGURATION (do this before wiring the action)
+# -----------------------------------------------------------------------------
+#
+#   Repo Settings -> Secrets and variables -> Actions:
+#
+#     Secret: NOSTR_SECKEY
+#       64-char hex secret key (32 bytes) of the CI bot identity.
+#       Generate one with the project binary itself:
+#           ./main/ipfs nostr note --content keygen-probe >/dev/null 2>&1   # any nostr command creates <IPFS_PATH>/nostr.key if absent
+#           cat <IPFS_PATH>/nostr.key        # 64 hex chars — paste as the secret
+#       or with openssl:  openssl rand -hex 32
+#       TREAT IT LIKE ANY SIGNING KEY: rotation = publish the new pubkey to
+#       your followers; the old pubkey's events stay valid but orphaned.
+#
+#     Variable (optional): NOSTR_RELAYS
+#       Space-separated relay URLs, e.g.
+#           wss://offchain.pub wss://relay.damus.io wss://nos.lol
+#       Falls back to 'wss://offchain.pub wss://nos.lol' when unset.
+#       The release workflow uses its own NOSTR_RELEASE_KEY secret.
+#
+#   FORK SAFETY: secrets are only visible to jobs running in the base repo.
+#   Gate with `github.event_name == 'push'` (see recipes) so fork pull_request
+#   runs — which execute untrusted code — can never reach the key.
+#
+# -----------------------------------------------------------------------------
+# USAGE RECIPES
+# -----------------------------------------------------------------------------
+#
+#   A) Same job, binary you just built (cheapest — no artifact passing):
+#
+#        - name: Broadcast CI outcome (nostr)
+#          if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+#          uses: ./.github/actions/nostr-ci-event
+#          with:
+#            binary: main/ipfs          # built earlier in this job
+#            seckey: ${{ secrets.NOSTR_SECKEY }}
+#            relays: ${{ vars.NOSTR_RELAYS }}
+#            content: "c-ipfs CI green: ${{ github.sha }}"
+#            tags: |
+#              t=c-ipfs-ci
+#              c=${{ github.sha }}
+#
+#   B) Separate job, published binary (needs-based gating — the pattern
+#      ci.yml's nostr-ci-event job uses):
+#
+#        nostr-ci-event:
+#          needs: build
+#          if: ${{ needs.build.result == 'success'
+#                 && github.event_name == 'push'
+#                 && github.ref == 'refs/heads/master' }}
+#          runs-on: ubuntu-latest
+#          steps:
+#            - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+#            - uses: ./.github/actions/install-cipfs        # binstall published bins
+#              with:
+#                version: '0.4.1'
+#            - uses: ./.github/actions/nostr-ci-event
+#              with:
+#                binary: cipfs            # PATH-resolved (action checks command -v)
+#                seckey: ${{ secrets.NOSTR_SECKEY }}
+#                content: "c-ipfs CI green: master ${{ github.sha }}"
+#
+#   C) Release announcements: release.yml's `announce` job already broadcasts
+#      with the freshly released binary (bespoke multi-line body). Reuse this
+#      action only for single-line notes; multi-line content needs the
+#      announce job's file-based approach.
+#
+#   COMMON `if:` GATES
+#     master pushes only .... github.event_name == 'push' && github.ref == 'refs/heads/master'
+#     any branch push ....... github.event_name == 'push'
+#     green dependency ...... needs.<job>.result == 'success'  (job level)
+#     tags only ............. startsWith(github.ref, 'refs/tags/v')
+#
+# -----------------------------------------------------------------------------
+# INPUTS
+# -----------------------------------------------------------------------------
+#   binary   path or PATH name of the c-ipfs binary (default: main/ipfs)
+#   seckey   hex secret key; EMPTY -> the whole action is a no-op
+#   relays   space-separated relay URLs (default: offchain.pub + nos.lol)
+#   content  single-line event text (required)
+#   kind     event kind (default: 1; note kind is implied by the CLI)
+#   tags     extra tags, one "k=v" per line (optional)
+#
+# -----------------------------------------------------------------------------
+# TROUBLESHESHOOTING
+# -----------------------------------------------------------------------------
+#   * No event published, job is green  -> NOSTR_SECKEY unset or misspelled;
+#     the step is skipped by design. Run with the secret set to see output.
+#   * "relay rejected the event"        -> relay down or rejecting; the
+#     remaining relays were still tried. Check the relay list variable.
+#   * "binary missing; skipping"        -> wrong `binary` input or the build
+#     step that produces it was skipped/renamed.
+# =============================================================================
+
 name: nostr CI event
 
 description: |
@@ -8,11 +118,12 @@ description: |
   unconditionally; publishing failures never fail the calling job —
   a CI announcement must not break CI. The calling job must have checked
   out the repo (same-job `uses: ./.github/actions/nostr-ci-event`) and
-  built or otherwise provided the binary.
+  built or otherwise provided the binary. Configuration guide: see the
+  header comment in this file (secrets, variables, usage recipes, gates).
 
 inputs:
   binary:
-    description: 'Path to the c-ipfs binary'
+    description: 'Path to the c-ipfs binary (or a PATH-resolvable name)'
     required: false
     default: main/ipfs
   seckey:
@@ -54,6 +165,8 @@ runs:
           echo "nostr-ci-event: binary $BIN missing; skipping"; exit 0
         fi
         BIN=$(command -v "$BIN" 2>/dev/null || echo "$BIN")
+        # arg order matters: the CLI dispatcher rejects global-looking flags
+        # before the subcommand, so --seckey rides AFTER 'nostr note'.
         args=(nostr note --seckey "$SECKEY" --content "$CONTENT")
         if [ -n "$KIND" ] && [ "$KIND" != "1" ]; then
           args+=(--kind "$KIND")
@@ -68,5 +181,5 @@ runs:
         done
         # Announcements are best-effort: relay-side rejection must not
         # fail the calling CI job.
-        "$BIN" --seckey "$SECKEY" "${args[@]}" || {
+        "$BIN" "${args[@]}" || {
           echo "nostr-ci-event: publish failed (non-fatal)"; exit 0; }
