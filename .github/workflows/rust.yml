@@ -17,6 +17,10 @@ permissions:
 
 env:
   CIPFS_PINNED: '0.3.4'
+  # binstall resolves versions from crates.io — this must be the highest
+  # PUBLISHED crate (bump after each cargo-publish step of the release
+  # ritual), independent of CIPFS_PINNED above.
+  CIPFS_BINSTALL_PINNED: '0.4.1'
 
 jobs:
   test:
@@ -62,3 +66,35 @@ jobs:
       - name: cargo test (against the released archive)
         shell: bash
         run: make -f Cargo.mk test
+
+  # Dogfood the reusable installer: a crates.io consumer on a stock runner
+  # (no C toolchain, no repo build) gets the release bytes via binstall.
+  binstall-consumer-smoke:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: Install build deps (cipfs-sys build.rs links system curl/ssl)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev pkg-config
+
+      - name: Install cipfs (cargo binstall)
+        uses: ./.github/actions/install-cipfs
+        with:
+          version: ${{ env.CIPFS_BINSTALL_PINNED }}
+
+      - name: Consumer smoke — the installed bins run
+        shell: bash
+        run: |
+          set -e
+          cipfs version
+          tmp=$(mktemp -d)
+          IPFS_PATH="$tmp" cipfs init >/dev/null
+          IPFS_PATH="$tmp" cipfs id >/dev/null
+          echo "consumer smoke OK ($(uname -s))"

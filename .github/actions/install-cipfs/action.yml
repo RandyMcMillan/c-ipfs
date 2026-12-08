@@ -1,0 +1,75 @@
+name: Install cipfs via cargo
+
+description: |
+  Install the published c-ipfs rust crates with cargo-binstall: `cipfs`
+  (bins cipfs/cipfswatch/cgnostr — binstall pulls the signed release
+  tarballs via the crate's binstall metadata) and `cipfs-sys` (the FFI
+  archive; it has no binaries so binstall cannot serve it — the action
+  uses `cargo install`, whose build.rs downloads the pinned libipfs_<ver>
+  release archive). Consumers get the exact release bytes without a C
+  toolchain. The calling job must have the Rust toolchain installed
+  (dtolnay/rust-toolchain or similar).
+
+inputs:
+  version:
+    description: 'Crate version to install (e.g. 0.4.2); empty = latest'
+    required: false
+    default: ''
+  crates:
+    description: 'Which crates to install: cipfs, cipfs-sys, or both'
+    required: false
+    default: 'both'
+  github-token:
+    description: 'Token for binstall GitHub API calls (avoids rate limits)'
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install cargo-binstall (if missing)
+      shell: bash
+      run: |
+        if ! cargo binstall --version >/dev/null 2>&1; then
+          cargo install cargo-binstall --locked
+        fi
+
+    - name: cargo binstall cipfs
+      if: inputs.crates != 'cipfs-sys'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        BINSTALL_VERSION: ${{ inputs.version }}
+      run: |
+        set -e
+        ARGS="-y"
+        if [ -n "$BINSTALL_VERSION" ]; then
+          ARGS="$ARGS --version $BINSTALL_VERSION"
+        fi
+        # shellcheck disable=SC2086
+        cargo binstall $ARGS cipfs
+
+    - name: cargo install cipfs-sys
+      if: inputs.crates != 'cipfs'
+      shell: bash
+      env:
+        BINSTALL_VERSION: ${{ inputs.version }}
+      run: |
+        set -e
+        ARGS="--locked"
+        if [ -n "$BINSTALL_VERSION" ]; then
+          ARGS="$ARGS --version $BINSTALL_VERSION"
+        fi
+        # shellcheck disable=SC2086
+        cargo install $ARGS cipfs-sys
+
+    - name: Verify
+      if: inputs.crates != 'cipfs-sys'
+      shell: bash
+      run: |
+        set -e
+        cipfs version
+        for b in cipfs cipfswatch cgnostr; do
+          command -v "$b" >/dev/null || { echo "missing bin: $b" >&2; exit 1; }
+        done
+        echo "cipfs bins: $(command -v cipfs) $(command -v cipfswatch) $(command -v cgnostr)"
