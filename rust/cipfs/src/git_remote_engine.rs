@@ -31,8 +31,10 @@ fn repo_path() -> PathBuf {
     if let Ok(p) = std::env::var("IPFS_PATH") {
         return p.into();
     }
+    // match the C CLI default: ~/.c-ipfs (~/.ipfs usually belongs to a
+    // kubo install — repo/init.c)
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".ipfs")
+    PathBuf::from(home).join(".c-ipfs")
 }
 
 /// Read one LF-terminated command byte-at-a-time (no BufReader over-read;
