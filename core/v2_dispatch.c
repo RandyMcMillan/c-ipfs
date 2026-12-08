@@ -30,6 +30,10 @@ struct v2_dispatch_ctx {
     struct ConnectionContext* conn_ctx;
     struct SessionContext* session;
     pthread_mutex_t write_mutex;
+    /* pre-free liveness hook (bitswap arrival registry); fired at the top
+     * of dispatch_close, before v2/context frees, then cleared */
+    ipfs_v2_dispatch_on_close_cb on_close;
+    void* on_close_user;
 };
 
 static struct v2_dispatch_ctx* dispatch_ctx(void* stream_context) {
@@ -248,11 +252,31 @@ static int dispatch_write(void* stream_context, struct StreamMessage* msg) {
     return 1;
 }
 
+static int dispatch_close(struct Stream* stream);
+
+int ipfs_v2_dispatch_set_on_close(struct Stream* stream, ipfs_v2_dispatch_on_close_cb cb, void* user) {
+    if (stream == NULL || stream->close != dispatch_close)
+        return 0; /* not a dispatch stream — hook not applicable */
+    struct v2_dispatch_ctx* ctx = dispatch_ctx(stream->stream_context);
+    if (ctx == NULL)
+        return 0;
+    ctx->on_close = cb;
+    ctx->on_close_user = user;
+    return 1;
+}
+
 static int dispatch_close(struct Stream* stream) {
     if (stream == NULL)
         return 0;
     struct v2_dispatch_ctx* ctx = dispatch_ctx(stream->stream_context);
     if (ctx != NULL) {
+        /* liveness hook FIRST: retainers (bitswap arrival registry)
+         * invalidate their pointer while the stream is still fully valid */
+        if (ctx->on_close != NULL) {
+            ipfs_v2_dispatch_on_close_cb cb = ctx->on_close;
+            ctx->on_close = NULL;
+            cb(stream, ctx->on_close_user);
+        }
         if (ctx->v2 != NULL && ctx->v2->close != NULL)
             ctx->v2->close(ctx->v2);
         free(ctx->stash);

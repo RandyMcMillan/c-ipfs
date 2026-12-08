@@ -12,14 +12,34 @@
 #include "ipfs/exchange/bitswap/engine.h"
 #include "ipfs/exchange/bitswap/wantlist_queue.h"
 
+#include <pthread.h>
+
+struct Stream; /* arrival registry stores negotiated streams duck-typed */
+
 struct Libp2pProtocolHandler* ipfs_bitswap_build_protocol_handler(const struct IpfsNode* local_node);
 
+/* Cross-node answer path (2026-12-08 MM finding): wants arrive from v2
+ * sessions under an ephemeral session id the peerstore cannot resolve, so
+ * identity-based sends all fail. The stream the want CAME IN on is
+ * bidirectional and msgio-framed — record it per peer and, failing every
+ * identity path, answer on it. Entries are invalidated through the
+ * dispatch on_close hook (see ipfs_v2_dispatch_set_on_close), which fires
+ * BEFORE the stream is freed, and the registry mutex is held across the
+ * answer write so close cannot interleave with it. */
+#define BITSWAP_ARRIVAL_MAX 16
+struct BitswapArrival {
+    char peer_id[128];
+    struct Stream* stream;
+    int in_use;
+};
 
 struct BitswapContext {
 	struct IpfsNode* ipfsNode;
 	struct WantListQueue* localWantlist;
 	struct PeerRequestQueue* peerRequestQueue;
 	struct BitswapEngine* bitswap_engine;
+	struct BitswapArrival arrivals[BITSWAP_ARRIVAL_MAX];
+	pthread_mutex_t arrivals_mutex;
 };
 
 /**

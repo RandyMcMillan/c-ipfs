@@ -18,6 +18,15 @@
 #include "ipfs/exchange/bitswap/bitswap.h"
 #include "ipfs/exchange/bitswap/message.h"
 #include "ipfs/exchange/bitswap/network.h"
+
+/* ipfs_v2_dispatch_set_on_close, duck-typed: declaring the one symbol here
+ * (instead of including ipfs/core/v2_dispatch.h) keeps libp2p/net/tcp.h
+ * out of this TU — the exchange include paths carry the old libp2p tree
+ * and v2_dispatch.h assumes the v2 ones (network.c includes them by hand).
+ * Must match include/ipfs/core/v2_dispatch.h. */
+struct Stream;
+typedef void (*ipfs_v2_dispatch_on_close_cb)(struct Stream* stream, void* user);
+int ipfs_v2_dispatch_set_on_close(struct Stream* stream, ipfs_v2_dispatch_on_close_cb cb, void* user);
 #include "ipfs/exchange/bitswap/peer_request_queue.h"
 #include "ipfs/exchange/bitswap/want_manager.h"
 
@@ -47,9 +56,34 @@ int ipfs_bitswap_shutdown_handler(void* context) {
 	return 1;
 }
 
+/* dispatch on_close hook (fires BEFORE the stream is freed): drop every
+ * arrival-registry entry that points at the closing stream. */
+static void bitswap_arrival_stream_closing(struct Stream* stream, void* user) {
+	struct BitswapContext* bc = (struct BitswapContext*)user;
+	if (bc != NULL)
+		ipfs_bitswap_network_unregister_arrival_stream(bc, stream);
+}
+
+/* Remember the stream this peer's bitswap traffic arrives on: v2 sessions
+ * present an ephemeral peer id the send path cannot resolve through the
+ * peerstore, so answers must ride the arrival stream (registry + close
+ * hook; see bitswap.h). Only dispatch streams register — legacy streams
+ * resolve by identity. Called for EVERY message (first and read-loop), so
+ * the entry follows the stream the peer is actually using. */
+static void bitswap_maybe_register_arrival(const struct IpfsNode* local_node,
+                                           const struct SessionContext* session_context,
+                                           struct Stream* stream) {
+	if (stream == NULL || session_context == NULL ||
+	    session_context->remote_peer_id == NULL || session_context->remote_peer_id[0] == 0 ||
+	    local_node == NULL || local_node->exchange == NULL)
+		return;
+	struct BitswapContext* bc = (struct BitswapContext*)local_node->exchange->exchangeContext;
+	if (bc != NULL && ipfs_v2_dispatch_set_on_close(stream, bitswap_arrival_stream_closing, bc))
+		ipfs_bitswap_network_register_arrival(bc, session_context->remote_peer_id, stream);
+}
+
 /***
- * Handles the message
- * @param incoming the incoming data buffer
+ * Handles the message * @param incoming the incoming data buffer
  * @param incoming_size the size of the incoming data buffer
  * @param session_context the information about the incoming connection
  * @param protocol_context the protocol-dependent context
@@ -81,6 +115,7 @@ int ipfs_bitswap_handle_message(const struct StreamMessage* msg, struct Stream* 
 		ack.data_size = 20;
 		stream->write(stream->stream_context, &ack);
 	} else {
+		bitswap_maybe_register_arrival(local_node, session_context, stream);
 		ipfs_bitswap_network_handle_message(local_node, session_context, msg->data, msg->data_size);
 	}
 
@@ -94,6 +129,7 @@ int ipfs_bitswap_handle_message(const struct StreamMessage* msg, struct Stream* 
 			ack.data_size = 20;
 			stream->write(stream->stream_context, &ack);
 		} else {
+			bitswap_maybe_register_arrival(local_node, session_context, stream);
 			ipfs_bitswap_network_handle_message(local_node, session_context, next->data, next->data_size);
 		}
 		libp2p_stream_message_free(next);
@@ -136,6 +172,9 @@ struct Exchange* ipfs_bitswap_new(struct IpfsNode* ipfs_node) {
 		bitswapContext->localWantlist = ipfs_bitswap_wantlist_queue_new();
 		bitswapContext->peerRequestQueue = ipfs_bitswap_peer_request_queue_new();
 		bitswapContext->ipfsNode = ipfs_node;
+		/* arrival registry (cross-node answer fallback) — see bitswap.h */
+		memset(bitswapContext->arrivals, 0, sizeof(bitswapContext->arrivals));
+		pthread_mutex_init(&bitswapContext->arrivals_mutex, NULL);
 
 		exchange->exchangeContext = (void*) bitswapContext;
 		exchange->IsOnline = ipfs_bitswap_is_online;
@@ -171,6 +210,9 @@ int ipfs_bitswap_free(struct Exchange* exchange) {
 				ipfs_bitswap_peer_request_queue_free(bitswapContext->peerRequestQueue);
 				bitswapContext->peerRequestQueue = NULL;
 			}
+			/* engine + protocol threads are stopped above; no arrival writes
+			 * can be in flight once the engine is down */
+			pthread_mutex_destroy(&bitswapContext->arrivals_mutex);
 			free(exchange->exchangeContext);
 		}
 		free(exchange);

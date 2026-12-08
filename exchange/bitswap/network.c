@@ -76,6 +76,72 @@ static int bitswap_v2_send_on_session(struct YamuxSession* session, const struct
  * @param peer the peer that is the recipient
  * @param message the message to send
  */
+/***
+ * Arrival registry: wants frequently arrive from v2 sessions under an
+ * ephemeral session id that no peerstore lookup can resolve (2026-12-08
+ * multi-machine finding: provider logged "Unable to send Bitswap message
+ * ... over any address class" for exactly the id the wantlist came from).
+ * The stream the want arrived on is bidirectional and msgio-framed, so
+ * the last-resort answer path writes the response THERE.
+ */
+
+void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const char* peer_id, struct Stream* stream) {
+    if (context == NULL || peer_id == NULL || peer_id[0] == 0 || stream == NULL)
+        return;
+    pthread_mutex_lock(&context->arrivals_mutex);
+    struct BitswapArrival* slot = NULL;
+    for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
+        if (context->arrivals[i].in_use && strcmp(context->arrivals[i].peer_id, peer_id) == 0) {
+            slot = &context->arrivals[i]; /* refresh existing entry */
+            break;
+        }
+    }
+    if (slot == NULL) {
+        for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
+            if (!context->arrivals[i].in_use) {
+                slot = &context->arrivals[i];
+                break;
+            }
+        }
+    }
+    if (slot == NULL)
+        slot = &context->arrivals[0]; /* full: overwrite the oldest slot */
+    snprintf(slot->peer_id, sizeof(slot->peer_id), "%s", peer_id);
+    slot->stream = stream;
+    slot->in_use = 1;
+    pthread_mutex_unlock(&context->arrivals_mutex);
+}
+
+void ipfs_bitswap_network_unregister_arrival_stream(struct BitswapContext* context, struct Stream* stream) {
+    if (context == NULL || stream == NULL)
+        return;
+    pthread_mutex_lock(&context->arrivals_mutex);
+    for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
+        if (context->arrivals[i].in_use && context->arrivals[i].stream == stream)
+            context->arrivals[i].in_use = 0;
+    }
+    pthread_mutex_unlock(&context->arrivals_mutex);
+}
+
+static int bitswap_write_on_stream(struct Stream* stream, const struct BitswapMessage* message) {
+    size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
+    uint8_t* buf = (uint8_t*)malloc(buf_size);
+    if (buf == NULL)
+        return 0;
+    if (!ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
+        free(buf);
+        return 0;
+    }
+    struct StreamMessage outgoing;
+    outgoing.data = buf;
+    outgoing.data_size = buf_size;
+    /* duck-typed write: legacy multistream streams frame their own way,
+     * dispatch streams varint-prefix — both honor StreamMessage. */
+    int rc = stream->write(stream->stream_context, &outgoing) > 0;
+    free(buf);
+    return rc;
+}
+
 int ipfs_bitswap_network_send_message(const struct BitswapContext* context, struct Libp2pPeer* peer, const struct BitswapMessage* message) {
 	libp2p_logger_debug("bitswap_network", "Sending bitswap message to %s.\n", libp2p_peer_id_to_string(peer));
 
@@ -196,6 +262,29 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 			if (bitswap_v2_send_on_session(inbound, message))
 				return 1;
 		}
+	}
+
+	/* Arrival-stream fallback (2026-12-08 MM fix): the want for this peer
+	 * arrived ON a stream we still hold — answer on it. The registry mutex
+	 * is held across the write so a concurrent dispatch_close (which fires
+	 * the unregister hook BEFORE freeing) cannot interleave: either we
+	 * write on a stream that is still fully valid, or the entry is gone. */
+	{
+		char want_pid[128];
+		const char* pids = libp2p_peer_id_to_string(peer);
+		snprintf(want_pid, sizeof(want_pid), "%s", pids != NULL ? pids : "");
+		int answered = 0;
+		pthread_mutex_lock(&context->arrivals_mutex);
+		for (int i = 0; i < BITSWAP_ARRIVAL_MAX && !answered; i++) {
+			const struct BitswapArrival* a = &context->arrivals[i];
+			if (a->in_use && strcmp(a->peer_id, want_pid) == 0 && a->stream != NULL) {
+				DBG_SCOPE("bitswap_network", "send: answering %s on the arrival stream\n", want_pid);
+				answered = bitswap_write_on_stream(a->stream, message);
+			}
+		}
+		pthread_mutex_unlock(&context->arrivals_mutex);
+		if (answered)
+			return 1;
 	}
 
 	// get a connection to the peer

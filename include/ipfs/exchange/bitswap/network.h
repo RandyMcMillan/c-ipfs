@@ -73,6 +73,15 @@ struct BitswapNetwork {
  */
 int ipfs_bitswap_network_send_message(const struct BitswapContext* context, struct Libp2pPeer* peer, const struct BitswapMessage* message);
 
+/** Record the stream a peer's wants arrive on, so the send path can answer
+ * on it when the peerstore identity cannot be resolved. Overwrites any
+ * earlier entry for the same peer id. */
+void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const char* peer_id, struct Stream* stream);
+
+/** Drop every registry entry pointing at `stream` (dispatch on_close hook —
+ * runs before the stream is freed). */
+void ipfs_bitswap_network_unregister_arrival_stream(struct BitswapContext* context, struct Stream* stream);
+
 /***
  * Handle a raw incoming bitswap message from the network
  * @param node us

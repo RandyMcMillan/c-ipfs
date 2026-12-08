@@ -77,3 +77,13 @@ int ipfs_v2_dispatch_stream(struct Libp2pV2Stream* v2,
                             const char* protocol,
                             struct IpfsNode* node,
                             const struct Libp2pPeer* remote_peer);
+
+/** Pre-free liveness hook: callers that retain a dispatch Stream* (e.g.
+ * bitswap's arrival registry) register a callback that runs at the TOP of
+ * dispatch_close — before the underlying v2 stream and the context are
+ * freed — so the retained pointer is invalidated while still valid.
+ * @returns 1 when the stream is a dispatch stream and the hook was set, 0
+ *          otherwise (non-dispatch streams are untouched). Re-setting
+ *          overwrites the previous hook. cb == NULL clears. */
+typedef void (*ipfs_v2_dispatch_on_close_cb)(struct Stream* stream, void* user);
+int ipfs_v2_dispatch_set_on_close(struct Stream* stream, ipfs_v2_dispatch_on_close_cb cb, void* user);
