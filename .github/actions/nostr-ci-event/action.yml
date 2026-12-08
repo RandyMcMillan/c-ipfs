@@ -52,9 +52,8 @@
 #            seckey: ${{ secrets.NOSTR_SECKEY }}
 #            relays: ${{ vars.NOSTR_RELAYS }}
 #            content: "c-ipfs CI green: ${{ github.sha }}"
-#            tags: |
-#              t=c-ipfs-ci
-#              c=${{ github.sha }}
+#            (metadata tags — client/r/branch/c/u/workflow — are added by
+#             default; pass only project-specific extras like t=c-ipfs-ci)
 #
 #   B) Separate job, published binary (needs-based gating — the pattern
 #      ci.yml's nostr-ci-event job uses):
@@ -87,6 +86,23 @@
 #     green dependency ...... needs.<job>.result == 'success'  (job level)
 #     tags only ............. startsWith(github.ref, 'refs/tags/v')
 #
+# ART + METADATA (opinionated defaults, all overridable)
+#   Every event carries:
+#     image=<url>    ART: rendered by nostr clients as an attachment. Default
+#                    is the repo's GitHub OpenGraph card — set `image:` to
+#                    your project's logo/art URL to brand events (https or
+#                    ipfs:// both work; ipfs:// needs an image-capable
+#                    client/gateway).
+#     client=c-ipfs-ci          NIP-89-style publisher identity
+#     r=<repo url>              the repository
+#     branch=<ref name>         from the runner's GITHUB_REF_NAME
+#     c=<full sha>              from GITHUB_SHA
+#     u=<run url>               links back to the exact CI run
+#     workflow=<workflow name>  from GITHUB_WORKFLOW
+#   Disable with metadata: 'false'; replace individual keys via `tags`
+#   (the CLI tolerates duplicate tag keys — LAST value wins in most clients,
+#   so pass overrides after the defaults by listing them in `tags`).
+#
 # -----------------------------------------------------------------------------
 # INPUTS
 # -----------------------------------------------------------------------------
@@ -95,7 +111,11 @@
 #   relays   space-separated relay URLs (default: offchain.pub + nos.lol)
 #   content  single-line event text (required)
 #   kind     event kind (default: 1; note kind is implied by the CLI)
-#   tags     extra tags, one "k=v" per line (optional)
+#   tags     extra tags, one "k=v" per line (optional; see override note)
+#   image    art URL for the image tag (default: repo OpenGraph card;
+#            empty string disables the tag)
+#   metadata 'true' (default) emits the client/r/branch/c/u/workflow tag set;
+#            'false' emits only your explicit tags
 #
 # -----------------------------------------------------------------------------
 # TROUBLESHESHOOTING
@@ -145,6 +165,14 @@ inputs:
     description: 'Extra tags, one "k=v" per line'
     required: false
     default: ''
+  image:
+    description: 'Art URL for the image tag (empty disables; ipfs:// or https)'
+    required: false
+    default: 'https://opengraph.githubassets.com/1/RandyMcMillan/c-ipfs'
+  metadata:
+    description: "Emit client/r/branch/c/u/workflow tags ('true'/'false')"
+    required: false
+    default: 'true'
 
 runs:
   using: composite
@@ -159,6 +187,8 @@ runs:
         CONTENT: ${{ inputs.content }}
         KIND: ${{ inputs.kind }}
         TAGS: ${{ inputs.tags }}
+        IMAGE: ${{ inputs.image }}
+        WANT_META: ${{ inputs.metadata }}
       run: |
         set -e
         if ! command -v "$BIN" >/dev/null 2>&1 && [ ! -x "$BIN" ]; then
@@ -170,6 +200,24 @@ runs:
         args=(nostr note --seckey "$SECKEY" --content "$CONTENT")
         if [ -n "$KIND" ] && [ "$KIND" != "1" ]; then
           args+=(--kind "$KIND")
+        fi
+        # art: image tag (nostr clients render it as an attachment)
+        if [ -n "$IMAGE" ]; then
+          args+=(--tag "image=$IMAGE")
+        fi
+        # nostr metadata: publisher identity + provenance back to the run.
+        # GITHUB_* env vars are the runner's built-ins; empty outside Actions.
+        if [ "$WANT_META" != "false" ]; then
+          args+=(--tag "client=c-ipfs-ci")
+          [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] &&
+            args+=(--tag "r=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}")
+          [ -n "${GITHUB_REF_NAME:-}" ] && args+=(--tag "branch=${GITHUB_REF_NAME}")
+          [ -n "${GITHUB_SHA:-}" ] && args+=(--tag "c=${GITHUB_SHA}")
+          if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] &&
+             [ -n "${GITHUB_RUN_ID:-}" ]; then
+            args+=(--tag "u=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+          fi
+          [ -n "${GITHUB_WORKFLOW:-}" ] && args+=(--tag "workflow=${GITHUB_WORKFLOW}")
         fi
         while IFS= read -r kv; do
           [ -n "$kv" ] && args+=(--tag "$kv")

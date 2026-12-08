@@ -243,5 +243,3 @@ jobs:
           content: "c-ipfs CI green: master ${{ github.sha }} — run ${{ github.run_id }}"
           tags: |
             t=c-ipfs-ci
-            r=${{ github.repository }}
-            c=${{ github.sha }}
