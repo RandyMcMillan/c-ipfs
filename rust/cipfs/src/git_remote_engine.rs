@@ -218,7 +218,10 @@ fn main_entry() {
             refname.clone()
         };
 
-        // materialize the bundle through the in-process node
+        // materialize the bundle. Cross-node first fetches take ~1-2 min
+        // (want round-trip exceeds cat's timeout; the block does land in
+        // the blockstore eventually — see the C helper's comment), so
+        // retry with backoff.
         let tmp = std::env::temp_dir().join(format!("git-remote-ipfs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap_or_else(|e| die(&format!("tmpdir: {e}")));
@@ -226,15 +229,20 @@ fn main_entry() {
 
         let node = cipfs::Node::start(&repo_path(), true)
             .unwrap_or_else(|e| die(&format!("node start: {e}")));
-        let data = node
-            .cat(&cid)
-            .unwrap_or_else(|e| die(&format!("cat {cid}: {e}")));
-        let is_bundle = data.starts_with(b"# v") && data.windows(b"git bundle".len()).any(|w| w == b"git bundle");
-        let mut fetched = is_bundle;
-        if !is_bundle {
+        let mut have = false;
+        for attempt in 0..8 {
+            let data = node
+                .cat(&cid)
+                .unwrap_or_else(|e| die(&format!("cat {cid}: {e}")));
+            let is_bundle = data.starts_with(b"# v") && data.windows(b"git bundle".len()).any(|w| w == b"git bundle");
+            if is_bundle {
+                std::fs::write(&bundle, &data).unwrap();
+                have = true;
+                break;
+            }
             // root may be a unixfs dir: ls JSON -> repo.bundle entry hash -> cat
             let ls_out = run(&[&cipfs_c_cli(), "ls", &cid]).unwrap_or_default();
-            for entry in ["repo.bundle", "bundle"] {
+            'dir: for entry in ["repo.bundle", "bundle"] {
                 if let Some(pos) = ls_out.find(&format!("\"Name\":\"{entry}\"")) {
                     if let Some(hp) = ls_out[pos..].find("\"Hash\"") {
                         let rest = &ls_out[pos + hp..];
@@ -243,18 +251,22 @@ fn main_entry() {
                             if let Ok(d) = node.cat(hash) {
                                 if d.starts_with(b"# v") {
                                     std::fs::write(&bundle, &d).unwrap();
-                                    fetched = true;
-                                    break;
+                                    have = true;
+                                    break 'dir;
                                 }
                             }
                         }
                     }
                 }
             }
-        } else {
-            std::fs::write(&bundle, &data).unwrap();
+            if have {
+                break;
+            }
+            if attempt + 1 < 8 {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+            }
         }
-        if !fetched {
+        if !have {
             die("could not fetch a git bundle from that CID (want a bundle file or a dir with repo.bundle)");
         }
 

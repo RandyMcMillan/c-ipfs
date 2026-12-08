@@ -456,20 +456,33 @@ int main(int argc, char** argv) {
                 die("could not resolve ipns name (daemon running? name published?)");
         }
 
-        /* materialize the bundle */
+        /* materialize the bundle. Cross-node first fetches take ~1-2 min:
+         * the want eventually reaches the peer and the block lands in our
+         * blockstore (verified BPro<->M1), but the initial want round-trip
+         * is far slower than cat's timeout, so retry with backoff. */
         char dir[] = "/tmp/git-remote-ipfs-XXXXXX";
         if (mkdtemp(dir) == NULL)
             die("mkdtemp failed");
         char bundle[600];
         snprintf(bundle, sizeof(bundle), "%s/repo.bundle", dir);
-        if (!cat_to_file(cid, bundle) || !looks_like_bundle(bundle)) {
-            /* root is probably a unixfs dir: find repo.bundle inside */
-            if (!fetch_bundle_from_dir(cid, "repo.bundle", bundle) &&
-                !fetch_bundle_from_dir(cid, "bundle", bundle))
-                die("could not fetch a git bundle from that CID (want a bundle file or a dir with repo.bundle)");
-            if (!looks_like_bundle(bundle))
-                die("fetched repo.bundle does not look like a git bundle");
+        int have = 0;
+        for (int attempt = 0; attempt < 8 && !have; attempt++) {
+            if (cat_to_file(cid, bundle) && looks_like_bundle(bundle)) {
+                have = 1;
+                break;
+            }
+            /* root may be a unixfs dir: find repo.bundle inside */
+            if ((fetch_bundle_from_dir(cid, "repo.bundle", bundle) ||
+                 fetch_bundle_from_dir(cid, "bundle", bundle)) &&
+                looks_like_bundle(bundle)) {
+                have = 1;
+                break;
+            }
+            if (attempt + 1 < 8)
+                sleep(15);
         }
+        if (!have)
+            die("could not fetch a git bundle from that CID (want a bundle file or a dir with repo.bundle)");
 
         char repodir[600];
         snprintf(repodir, sizeof(repodir), "%s/repo", dir);
