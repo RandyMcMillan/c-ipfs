@@ -144,7 +144,11 @@ int ipfs_exporter_get_node(struct IpfsNode* local_node, const unsigned char* has
 
 	// 3. Fall back to the legacy routing/DHT value path (used for IPNS names, etc.).
 	if (!retVal && local_node->routing != NULL && local_node->routing->GetValue != NULL) {
-		if (local_node->routing->GetValue(local_node->routing, hash, hash_size, (void**)&buffer, &buffer_size)) {
+		/* A zero-length value cannot be a dag-pb node: protobuf-decode of
+		 * empty input false-positives into an "empty" node that the cat
+		 * walker emits as a bogus empty 200 (MM 2026-12-08: cat of a
+		 * remote-only CID closed 200/0-bytes at the GetBlock timeout). */
+		if (local_node->routing->GetValue(local_node->routing, hash, hash_size, (void**)&buffer, &buffer_size) && buffer_size > 0) {
 			if (ipfs_hashtable_node_protobuf_decode(buffer, buffer_size, result)) {
 				(*result)->hash_size = hash_size;
 				(*result)->hash = (unsigned char*)malloc(hash_size);
@@ -344,6 +348,12 @@ int ipfs_exporter_cat_node(struct HashtableNode* node, struct IpfsNode* local_no
 	// leaf blocks.
 	struct UnixFS* unix_fs;
 	if (!ipfs_unixfs_protobuf_decode(node->data, node->data_size, &unix_fs)) {
+		/* Links but no decodable Data and nothing to raw-emit: a directory
+		 * or undecodable structure, not file content — kubo errors on
+		 * `cat` of a directory. Returning 1 here made the HTTP cat handler
+		 * answer 200 with an empty body (MM 2026-12-08). */
+		if (node->data_size == 0 && node->head_link != NULL)
+			return 0;
 		if (node->data_size > 0)
 			fwrite(node->data, 1, node->data_size, file);
 		return 1;
