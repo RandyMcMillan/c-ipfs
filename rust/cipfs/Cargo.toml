@@ -64,7 +64,7 @@ nostr = "0.44"
 # pin) driven against an in-process cipfs node — noise/yamux/tcp transport,
 # identify, ping, gossipsub (/meshsub/1.1.0 on our side).
 libp2p = { version = "0.54", features = ["tokio", "tcp", "noise", "yamux", "gossipsub", "identify", "ping", "macros"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 futures = "0.3"
 # BUD-protocol oracle: blossom-rs's async client drives OUR core/blossom.c
 # BUD endpoints (PUT /upload, GET/HEAD/DELETE /<sha256>, kind-24242 auth)

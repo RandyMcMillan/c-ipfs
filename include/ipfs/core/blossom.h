@@ -21,7 +21,9 @@ struct IpfsNode;
  * Try to serve a Blossom request on an accepted gateway connection.
  * @param fd socket (response is written here; caller closes)
  * @param method GET / PUT / DELETE
- * @param target request path (query already split off)
+ * @param target request path (query already split off) — used for routing
+ * @param full_target original request target INCLUDING the query string —
+ *        the auth event's `u` tag is bound against scheme://host+this
  * @param head the raw request head (headers, NUL-terminated)
  * @param body_start offset of the body within head, or -1 if the head has
  *        no body bytes yet (PUT reads Content-Length from head + fd)
@@ -31,5 +33,6 @@ struct IpfsNode;
  *          the normal gateway path handle it
  */
 int ipfs_blossom_try_handle(int fd, const char* method, const char* target,
+                            const char* full_target,
                             const char* head, long body_start, size_t head_len,
                             struct IpfsNode* node);

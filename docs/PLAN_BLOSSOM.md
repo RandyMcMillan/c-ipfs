@@ -39,22 +39,34 @@ rejected, DNS-resolved with EVERY address checked against blocked ranges
 
 ## Phases (C, no new deps — curl already linked)
 
-1. **BUD-06 + ops + auth hardening**
-   - `GET /upload-requirements`: `{max_size, allowed_types: [], require_auth: true}` with the real ceiling.
-   - `GET /health` → 200; `GET /status` → blob count + total bytes from the descriptor map.
-   - `auth_verify` gains method + u/server unique-tag binding matching
-     verify_unique_tag semantics (missing/duplicate/malformed reject).
-     Strict is safe: spec clients and the blossom-rs oracle already send
-     full tag sets.
-2. **BUD-04 mirror** — `PUT /mirror`, body `{"url":...}`, auth t=mirror
-   (no x binding, mirroring blossom-rs). SSRF guards ported 1:1 (scheme
-   allowlist, userinfo reject, getaddrinfo + per-address blocked-range
-   check, curl with redirect cap + size bound), store via existing
-   store_blob, return standard BlobDescriptor.
-3. **Oracle tests** — extend the `blossom-rs = "0.6"` dev-dep harness in
-   `rust/cipfs/tests` (already drives our BUD endpoints through the FFI
-   gateway): mirror round-trip, upload-requirements shape, negative SSRF
-   cases. Register accommodations in docs/INTEROP.md.
+1. ✅ **BUD-06 + ops + auth hardening** (done)
+   - `GET /upload-requirements`: `{max_size: 67108864, allowed_types: [],
+      require_auth: true}` (empty allowed_types = all, per blossom-rs
+      `mime_allowed`).
+   - `GET /health` → 200 `{}`; `GET /status` → `{blobs,total_bytes,uploads,users}`
+     from the descriptor map (map_stats).
+   - `auth_verify` enforces blossom-rs `verify_blossom_auth_bound`:
+     unique-once 2-element tags for t/x(when bound)/expiration/server/u/
+     method, bound to Host + X-Forwarded-Proto + full target (query
+     included); validity window created_at∈[now−60s,now+30s],
+     expiration≤created_at+120s. Fixtures updated (generator emits
+     server/u/method; expiration now+110).
+2. ✅ **BUD-04 mirror** (done) — `PUT /mirror`, body `{"url":...}`, auth
+   t=mirror (no x binding, mirroring blossom-rs). SSRF guards ported 1:1:
+   per-hop scheme allowlist (http/https) + userinfo reject, getaddrinfo
+   with EVERY address checked against the blossom-rs blocklist, manual
+   redirect loop (cap 4) re-validating each hop, connect 5s / total 60s,
+   size ceiling (write-callback abort). Stores via store_blob, returns
+   standard BlobDescriptor. NOTE: every local address is in the blocklist
+   by design — positive round-trip needs a public origin
+   (MIRROR_ORIGIN_URL / CIPFS_MIRROR_ORIGIN_URL); registered as INTEROP
+   shim #8.
+3. ✅ **Oracle tests** (done) — `rust/cipfs/tests/bud_oracle.rs` gains
+   `blossom_ops_and_mirror_guards`: upload-requirements shape, health,
+   status keys, strict-binding negative (wrong-x upload → 401), mirror
+   guard negatives (loopback/userinfo/scheme/private-range → 400,
+   unauthenticated → 401), env-gated positive. Shims #7/#8 registered in
+   docs/INTEROP.md.
 
 ## Deferred (documented, not planned yet)
 

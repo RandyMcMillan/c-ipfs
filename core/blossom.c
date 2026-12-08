@@ -7,6 +7,10 @@
 #include <time.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+
+#include <curl/curl.h>
 
 #include "ipfs/core/blossom.h"
 #include "ipfs/core/ipfs_node.h"
@@ -93,14 +97,8 @@ static int token_subtree(const jsmntok_t* t, int ntok, int idx) {
 	return used;
 }
 
-static int tok_string(const char* json, const jsmntok_t* tok, char* out, int cap) {
-	int len = tok->end - tok->start;
-	if (tok->type != JSMN_STRING || len >= cap)
-		return 0;
-	memcpy(out, json + tok->start, (size_t)len);
-	out[len] = 0;
-	return 1;
-}
+/* (tok_string removed with the old auth parser — auth_count_tag captures
+ * tag values now.) */
 
 /* ---------- map file: <repo>/nostr/blossom-map.jsonl ---------- */
 
@@ -240,10 +238,54 @@ struct auth_info {
 	char pubkey[65];
 	char x_digest[65]; /* x tag */
 	char t_verb[32];   /* t tag */
+	char server[160];  /* server tag (bound to our base URL) */
+	char url[768];     /* u tag (bound to the full request URL) */
+	char method[16];   /* method tag (bound to the HTTP method) */
 	long long expiration;
+	long long created_at;
+	/* blossom-rs verify_unique_tag semantics: every bound tag must appear
+	 * EXACTLY ONCE as a 2-element array — count occurrences so duplicates
+	 * and missing tags both reject. */
+	int t_count;
+	int x_count;
+	int expiration_count;
+	int server_count;
+	int u_count;
+	int method_count;
 };
 
-/* pull kind + t/x/expiration tags out of the (already verified) auth event */
+/* count every tag named `name` (any shape); capture the value when it is a
+ * 2-element string array. Returns the count, fills value (first match). */
+static int auth_count_tag(const char* json, const jsmntok_t* tags, int ntok, int idx,
+                          const char* name, char* val, size_t val_cap) {
+	int count = 0;
+	val[0] = 0;
+	if (idx >= ntok || tags[idx].type != JSMN_ARRAY)
+		return 0;
+	int e = idx + 1;
+	for (int i = 0; i < tags[idx].size && e < ntok; i++) {
+		if (tags[e].type == JSMN_ARRAY && tags[e].size >= 1 && e + 1 < ntok &&
+		    tags[e + 1].type == JSMN_STRING) {
+			int nlen = tags[e + 1].end - tags[e + 1].start;
+			if (nlen == (int)strlen(name) &&
+			    memcmp(json + tags[e + 1].start, name, (size_t)nlen) == 0) {
+				count++;
+				if (tags[e].size == 2 && tags[e + 2].type == JSMN_STRING && val[0] == 0) {
+					int vlen = tags[e + 2].end - tags[e + 2].start;
+					if (vlen < (int)val_cap) {
+						memcpy(val, json + tags[e + 2].start, (size_t)vlen);
+						val[vlen] = 0;
+					}
+				}
+			}
+		}
+		e += token_subtree(tags, ntok, e);
+	}
+	return count;
+}
+
+/* pull kind + created_at + the bound tags out of the (already verified)
+ * auth event. Returns 1 when the event is a structurally usable 24242. */
 static int auth_parse_tags(const char* json, struct auth_info* ai) {
 	jsmn_parser parser;
 	jsmn_init(&parser);
@@ -259,6 +301,7 @@ static int auth_parse_tags(const char* json, struct auth_info* ai) {
 		return 0;
 	}
 	int kind_seen = 0;
+	ai->created_at = 0;
 	int j = 1;
 	for (int pair = 0; pair < t[0].size && j + 1 < ntok; pair++) {
 		int klen = t[j].end - t[j].start;
@@ -272,32 +315,42 @@ static int auth_parse_tags(const char* json, struct auth_info* ai) {
 				num[nlen] = 0;
 				kind_seen = (atoi(num) == 24242);
 			}
-		} else if (klen == 4 && memcmp(k, "tags", 4) == 0 && t[v].type == JSMN_ARRAY) {
-			int e = v + 1;
-			for (int i = 0; i < t[v].size && e < ntok; i++) {
-				if (t[e].type == JSMN_ARRAY && t[e].size >= 2) {
-					char name[16], val[80];
-					if (tok_string(json, &t[e + 1], name, sizeof(name)) &&
-					    tok_string(json, &t[e + 2], val, sizeof(val))) {
-						if (strcmp(name, "t") == 0)
-							snprintf(ai->t_verb, sizeof(ai->t_verb), "%s", val);
-						else if (strcmp(name, "x") == 0 && strlen(val) == BLOSSOM_DIGEST_HEX)
-							snprintf(ai->x_digest, sizeof(ai->x_digest), "%s", val);
-						else if (strcmp(name, "expiration") == 0)
-							ai->expiration = strtoll(val, NULL, 10);
-					}
-				}
-				e += token_subtree(t, ntok, e);
+		} else if (klen == 10 && memcmp(k, "created_at", 10) == 0 && t[v].type == JSMN_PRIMITIVE) {
+			char num[24];
+			int nlen = t[v].end - t[v].start;
+			if (nlen > 0 && nlen < (int)sizeof(num)) {
+				memcpy(num, json + t[v].start, (size_t)nlen);
+				num[nlen] = 0;
+				ai->created_at = strtoll(num, NULL, 10);
 			}
+		} else if (klen == 4 && memcmp(k, "tags", 4) == 0 && t[v].type == JSMN_ARRAY) {
+			char val[768];
+			ai->t_count = auth_count_tag(json, t, ntok, v, "t", ai->t_verb, sizeof(ai->t_verb));
+			ai->x_count = auth_count_tag(json, t, ntok, v, "x", val, sizeof(val));
+			if (ai->x_count == 1)
+				snprintf(ai->x_digest, sizeof(ai->x_digest), "%s", val);
+			char expbuf[24] = "";
+			ai->expiration_count = auth_count_tag(json, t, ntok, v, "expiration", expbuf, sizeof(expbuf));
+			if (ai->expiration_count == 1)
+				ai->expiration = strtoll(expbuf, NULL, 10);
+			ai->server_count = auth_count_tag(json, t, ntok, v, "server", ai->server, sizeof(ai->server));
+			ai->u_count = auth_count_tag(json, t, ntok, v, "u", ai->url, sizeof(ai->url));
+			ai->method_count = auth_count_tag(json, t, ntok, v, "method", ai->method, sizeof(ai->method));
 		}
 		j = v + token_subtree(t, ntok, v);
 	}
 	free(t);
-	return kind_seen && ai->t_verb[0] != 0 && ai->x_digest[0] != 0 && ai->expiration != 0;
+	return kind_seen;
 }
 
-/* verify the Authorization header; fills ai. Returns 1 on success. */
-static int auth_verify(const char* head, const char* want_verb, const char* want_digest,
+/* verify the Authorization header; fills ai. Returns 1 on success.
+ *
+ * Binding matches blossom-rs verify_blossom_auth_bound: the event must be
+ * kind 24242 with a tight validity window (created_at within [-60s,+30s],
+ * expiration <= created_at+120s), and each of t/x(when want_digest)/expiration/
+ * server/u/method must appear EXACTLY once with the expected value. */
+static int auth_verify(const char* head, const char* want_verb, const char* want_method,
+                       const char* want_digest, const char* want_server, const char* want_url,
                        struct auth_info* ai) {
 	char auth[8192];
 	if (find_header(head, "Authorization", auth, sizeof(auth)) == NULL)
@@ -343,13 +396,23 @@ static int auth_verify(const char* head, const char* want_verb, const char* want
 	int ok = ipfs_nostr_event_verify_only((const char*)json, ai->pubkey) &&
 	         auth_parse_tags((const char*)json, ai);
 	free(json);
-	if (!ok)
+	if (!ok || ai->t_count != 1 || strcmp(ai->t_verb, want_verb) != 0)
 		return 0;
-	if (strcmp(ai->t_verb, want_verb) != 0)
+	if (want_digest != NULL && (ai->x_count != 1 || strcmp(ai->x_digest, want_digest) != 0))
 		return 0;
-	if (want_digest != NULL && strcmp(ai->x_digest, want_digest) != 0)
+	if (ai->expiration_count != 1 || ai->expiration == 0)
 		return 0;
-	if (ai->expiration < (long long)time(NULL))
+	if (ai->server_count != 1 || strcmp(ai->server, want_server) != 0)
+		return 0;
+	if (ai->u_count != 1 || strcmp(ai->url, want_url) != 0)
+		return 0;
+	if (ai->method_count != 1 || strcmp(ai->method, want_method) != 0)
+		return 0;
+
+	long long now = (long long)time(NULL);
+	if (ai->created_at > now + 30 || ai->created_at < now - 60)
+		return 0; /* future-dated or stale event (blossom-rs window) */
+	if (ai->expiration < now || ai->expiration > ai->created_at + 120)
 		return 0;
 	return 1;
 }
@@ -500,7 +563,7 @@ static int serve_blob(int fd, const struct IpfsNode* node, const char* sha_hex,
 /* ---------- request handlers ---------- */
 
 static int handle_upload(int fd, const char* head, long body_start, size_t head_len,
-                         struct IpfsNode* node) {
+                         struct IpfsNode* node, const char* want_server, const char* want_url) {
 	char cl[32];
 	if (find_header(head, "Content-Length", cl, sizeof(cl)) == NULL) {
 		http_error(fd, 411, "Length Required", "Content-Length required");
@@ -543,7 +606,7 @@ static int handle_upload(int fd, const char* head, long body_start, size_t head_
 	hex_encode(d.u.u8, 32, digest_hex, sizeof(digest_hex));
 
 	struct auth_info ai;
-	if (!auth_verify(head, "upload", digest_hex, &ai)) {
+	if (!auth_verify(head, "upload", "PUT", digest_hex, want_server, want_url, &ai)) {
 		free(body);
 		http_error(fd, 401, "Unauthorized", "bad or missing Nostr auth event");
 		return 1;
@@ -580,9 +643,10 @@ static int handle_upload(int fd, const char* head, long body_start, size_t head_
 	return 1;
 }
 
-static int handle_delete(int fd, const char* head, struct IpfsNode* node, const char* sha_hex) {
+static int handle_delete(int fd, const char* head, struct IpfsNode* node, const char* sha_hex,
+                         const char* want_server, const char* want_url) {
 	struct auth_info ai;
-	if (!auth_verify(head, "delete", sha_hex, &ai)) {
+	if (!auth_verify(head, "delete", "DELETE", sha_hex, want_server, want_url, &ai)) {
 		http_error(fd, 401, "Unauthorized", "bad or missing Nostr auth event");
 		return 1;
 	}
@@ -632,7 +696,481 @@ static int handle_list(int fd, struct IpfsNode* node, const char* pubkey_hex) {
 	return 1;
 }
 
+/* ---------- ops endpoints (BUD-06, status, health) ---------- */
+
+/* one scan of the map: live blobs/bytes/users + lifetime upload appends */
+static void map_stats(const struct IpfsNode* node, size_t* blobs, long long* total_bytes,
+                      size_t* users, size_t* uploads) {
+	*blobs = 0;
+	*total_bytes = 0;
+	*users = 0;
+	*uploads = 0;
+	size_t n = 0;
+	struct blossom_entry* items = map_live_entries(node, NULL, NULL, &n);
+	if (items != NULL) {
+		*blobs = n;
+		for (size_t i = 0; i < n; i++) {
+			*total_bytes += items[i].size;
+			int seen = 0;
+			for (size_t j = 0; j < i; j++)
+				if (strcmp(items[j].pubkey, items[i].pubkey) == 0) {
+					seen = 1;
+					break;
+				}
+			if (!seen)
+				(*users)++;
+		}
+		free(items);
+	}
+	char path[600];
+	map_path(node, path, sizeof(path));
+	FILE* f = fopen(path, "rb");
+	if (f == NULL)
+		return;
+	char line[1024];
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (strstr(line, "\"deleted\":true") == NULL && strstr(line, "\"sha256\":\"") != NULL)
+			(*uploads)++;
+	}
+	fclose(f);
+}
+
+static int handle_status(int fd, struct IpfsNode* node) {
+	size_t blobs, users, uploads;
+	long long total_bytes;
+	map_stats(node, &blobs, &total_bytes, &users, &uploads);
+	char body[256];
+	int n = snprintf(body, sizeof(body),
+	                 "{\"blobs\":%zu,\"total_bytes\":%lld,\"uploads\":%zu,\"users\":%zu}",
+	                 blobs, total_bytes, uploads, users);
+	http_reply(fd, 200, "OK", "application/json", body, (size_t)n, 0);
+	return 1;
+}
+
+/* ---------- BUD-04 mirror (SSRF-guarded fetch, 1:1 with blossom-rs) ---------- */
+
+static int is_blocked_mirror_ip(const struct sockaddr_storage* ss) {
+	if (ss->ss_family == AF_INET) {
+		const unsigned char* o = (const unsigned char*)&((const struct sockaddr_in*)ss)->sin_addr;
+		unsigned char a = o[0], b = o[1], c = o[2];
+		return a == 0 || a == 10 || a == 127 || a >= 224 ||
+		       (a == 100 && b >= 64 && b <= 127) ||
+		       (a == 169 && b == 254) ||
+		       (a == 172 && b >= 16 && b <= 31) ||
+		       (a == 192 && b == 168) ||
+		       (a == 192 && b == 0) ||
+		       (a == 192 && b == 88 && c == 99) ||
+		       (a == 198 && (b == 18 || b == 19)) ||
+		       (a == 198 && b == 51 && c == 100) ||
+		       (a == 203 && b == 0 && c == 113);
+	}
+	if (ss->ss_family == AF_INET6) {
+		const struct in6_addr* in6 = &((const struct sockaddr_in6*)ss)->sin6_addr;
+		const unsigned char* s = in6->s6_addr;
+		/* v4-mapped / v4-compat: defer to the v4 rules */
+		if ((s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 &&
+		     s[6] == 0 && s[7] == 0 && s[8] == 0 && s[9] == 0 && s[10] == 0xff && s[11] == 0xff) ||
+		    (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 &&
+		     s[6] == 0 && s[7] == 0 && s[8] == 0 && s[9] == 0 && s[10] == 0 && s[11] == 0)) {
+			unsigned char a = s[12], b = s[13], c = s[14];
+			struct sockaddr_in v4;
+			memset(&v4, 0, sizeof(v4));
+			v4.sin_family = AF_INET;
+			v4.sin_addr.s_addr = htonl(((uint32_t)a << 24) | ((uint32_t)b << 16) | ((uint32_t)c << 8) | s[15]);
+			struct sockaddr_storage ss4;
+			memcpy(&ss4, &v4, sizeof(v4));
+			return is_blocked_mirror_ip(&ss4);
+		}
+		unsigned short first = (unsigned short)((s[0] << 8) | s[1]);
+		return (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 &&
+		        s[6] == 0 && s[7] == 0 && s[8] == 0 && s[9] == 0 && s[10] == 0 && s[11] == 0 &&
+		        s[12] == 0 && s[13] == 0 && s[14] == 0 && (s[15] == 0 || s[15] == 1)) || /* ::/::1 */
+		       (s[0] == 0xff) ||                                                        /* multicast */
+		       (first & 0xfe00) == 0xfc00 ||                                          /* fc00::/7 */
+		       (first & 0xffc0) == 0xfe80 ||                                          /* fe80::/10 */
+		       (first & 0xffc0) == 0xfec0 ||                                          /* fec0::/10 */
+		       (s[0] == 0x20 && s[1] == 0x01 && s[2] == 0x0d && s[3] == 0xb8);       /* 2001:db8::/32 */
+	}
+	return 1; /* unknown families are not mirrorable */
+}
+
+struct mirror_buf {
+	unsigned char* data;
+	size_t len;
+	size_t cap;
+	int too_big;
+};
+
+static size_t mirror_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+	struct mirror_buf* b = (struct mirror_buf*)userdata;
+	size_t n = size * nmemb;
+	if (b->len + n > BLOSSOM_MAX_UPLOAD) {
+		b->too_big = 1;
+		return 0; /* abort: over the upload ceiling */
+	}
+	if (b->len + n > b->cap) {
+		size_t ncap = b->cap == 0 ? 65536 : b->cap * 2;
+		while (ncap < b->len + n)
+			ncap *= 2;
+		unsigned char* nd = (unsigned char*)realloc(b->data, ncap);
+		if (nd == NULL) {
+			b->too_big = 1;
+			return 0;
+		}
+		b->data = nd;
+		b->cap = ncap;
+	}
+	memcpy(b->data + b->len, ptr, n);
+	b->len += n;
+	return n;
+}
+
+struct mirror_head {
+	char content_type[128];
+	char location[768];
+	long status;
+};
+
+static size_t mirror_header_cb(char* buffer, size_t size, size_t nitems, void* userdata) {
+	struct mirror_head* h = (struct mirror_head*)userdata;
+	size_t n = size * nitems;
+	if (n > 8 && strncasecmp(buffer, "Content-Type:", 13) == 0) {
+		size_t i = 13, o = 0;
+		while (i < n && (buffer[i] == ' ' || buffer[i] == '\t'))
+			i++;
+		while (i < n && buffer[i] != '\r' && buffer[i] != '\n' && o < sizeof(h->content_type) - 1)
+			h->content_type[o++] = buffer[i++];
+		h->content_type[o] = 0;
+	} else if (n > 10 && strncasecmp(buffer, "Location:", 9) == 0) {
+		size_t i = 9, o = 0;
+		while (i < n && (buffer[i] == ' ' || buffer[i] == '\t'))
+			i++;
+		while (i < n && buffer[i] != '\r' && buffer[i] != '\n' && o < sizeof(h->location) - 1)
+			h->location[o++] = buffer[i++];
+		h->location[o] = 0;
+	}
+	return n;
+}
+
+/* minimal absolute-URL resolution for redirect Location headers */
+static int mirror_resolve_url(const char* loc, const char* base,
+                              char* out, size_t out_cap) {
+	if (strncmp(loc, "http://", 7) == 0 || strncmp(loc, "https://", 8) == 0) {
+		snprintf(out, out_cap, "%s", loc);
+		return 1;
+	}
+	const char* sep = strstr(base, "://");
+	if (sep == NULL)
+		return 0;
+	sep += 3;
+	const char* path = strchr(sep, '/');
+	if (loc[0] == '/') {
+		if (path != NULL)
+			snprintf(out, out_cap, "%.*s%s", (int)(path - base), base, loc);
+		else
+			snprintf(out, out_cap, "%s%s", base, loc);
+		return 1;
+	}
+	if (path == NULL)
+		return 0;
+	char dir[512];
+	snprintf(dir, sizeof(dir), "%.*s", (int)(path - base), base);
+	char* slash = strrchr(dir, '/');
+	if (slash != NULL)
+		*slash = 0;
+	snprintf(out, out_cap, "%s/%s", dir, loc);
+	return 1;
+}
+
+/* split an http(s) URL into scheme/host/port/path; rejects userinfo and
+ * non-http(s) schemes. host is lowercased? no — DNS is case-insensitive and
+ * the Host header comparison in auth is case-sensitive; keep as-is. */
+static int mirror_parse_url(const char* url, char* scheme, size_t scheme_cap,
+                            char* host, size_t host_cap, char* port, size_t port_cap,
+                            const char** path_out) {
+	const char* sep = strstr(url, "://");
+	if (sep == NULL)
+		return 0;
+	size_t sl = (size_t)(sep - url);
+	if (sl >= scheme_cap)
+		return 0;
+	memcpy(scheme, url, sl);
+	scheme[sl] = 0;
+	for (size_t i = 0; i < sl; i++)
+		if (scheme[i] >= 'A' && scheme[i] <= 'Z')
+			scheme[i] = (char)(scheme[i] - 'A' + 'a');
+	if (strcmp(scheme, "http") != 0 && strcmp(scheme, "https") != 0)
+		return 0;
+	const char* rest = sep + 3;
+	/* userinfo: anything up to '@' before the first '/' */
+	const char* at = strchr(rest, '@');
+	const char* slash = strchr(rest, '/');
+	if (at != NULL && (slash == NULL || at < slash))
+		return 0;
+	size_t hl = slash ? (size_t)(slash - rest) : strlen(rest);
+	/* strip :port */
+	const char* colon = memchr(rest, ':', hl);
+	size_t hlen = colon ? (size_t)(colon - rest) : hl;
+	if (hlen == 0 || hlen >= host_cap)
+		return 0;
+	memcpy(host, rest, hlen);
+	host[hlen] = 0;
+	if (colon != NULL) {
+		size_t pl = hl - hlen - 1;
+		if (pl == 0 || pl >= port_cap)
+			return 0;
+		memcpy(port, colon + 1, pl);
+		port[pl] = 0;
+		for (size_t i = 0; i < pl; i++)
+			if (port[i] < '0' || port[i] > '9')
+				return 0;
+	} else {
+		snprintf(port, port_cap, "%s", strcmp(scheme, "https") == 0 ? "443" : "80");
+	}
+	*path_out = slash ? slash : "/";
+	return 1;
+}
+
+/* fetch a remote blob with blossom-rs's SSRF guards: per-hop scheme +
+ * userinfo validation, getaddrinfo with EVERY resolved address checked
+ * against the blocked ranges, redirect cap (4), connect 5s / total 60s,
+ * size ceiling. Returns malloc'd body or 0 with a short error message. */
+static unsigned char* mirror_fetch(const char* url_in, size_t* out_len, char* ctype, size_t ctype_cap,
+                                   char* err, size_t err_cap) {
+	char cur[768];
+	snprintf(cur, sizeof(cur), "%s", url_in);
+	for (int hop = 0; hop <= 4; hop++) {
+		char scheme[8], host[256], port[8];
+		const char* path;
+		if (!mirror_parse_url(cur, scheme, sizeof(scheme), host, sizeof(host), port, sizeof(port), &path)) {
+			snprintf(err, err_cap, "invalid or disallowed mirror URL");
+			return NULL;
+		}
+		struct addrinfo hints, *res = NULL;
+		memset(&hints, 0, sizeof(hints));
+		hints.ai_socktype = SOCK_STREAM;
+		hints.ai_family = AF_UNSPEC;
+		if (getaddrinfo(host, port, &hints, &res) != 0 || res == NULL) {
+			snprintf(err, err_cap, "mirror DNS lookup failed");
+			return NULL;
+		}
+		int blocked = 0, any = 0;
+		for (struct addrinfo* ai = res; ai != NULL; ai = ai->ai_next) {
+			if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6)
+				continue;
+			any = 1;
+			struct sockaddr_storage ss;
+			memset(&ss, 0, sizeof(ss));
+			memcpy(&ss, ai->ai_addr, ai->ai_addrlen < sizeof(ss) ? ai->ai_addrlen : sizeof(ss));
+			if (is_blocked_mirror_ip(&ss)) {
+				blocked = 1;
+				break;
+			}
+		}
+		freeaddrinfo(res);
+		if (!any) {
+			snprintf(err, err_cap, "mirror DNS lookup returned no addresses");
+			return NULL;
+		}
+		if (blocked) {
+			snprintf(err, err_cap, "mirror destination resolves to a blocked network");
+			return NULL;
+		}
+
+		char full[900];
+		snprintf(full, sizeof(full), "%s://%s:%s%s", scheme, host, port, path);
+		CURL* c = curl_easy_init();
+		if (c == NULL) {
+			snprintf(err, err_cap, "out of memory");
+			return NULL;
+		}
+		struct mirror_buf buf = {0, 0, 0, 0};
+		struct mirror_head mh;
+		memset(&mh, 0, sizeof(mh));
+		curl_easy_setopt(c, CURLOPT_URL, full);
+		curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, mirror_write_cb);
+		curl_easy_setopt(c, CURLOPT_WRITEDATA, &buf);
+		curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, mirror_header_cb);
+		curl_easy_setopt(c, CURLOPT_HEADERDATA, &mh);
+		curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
+		curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 5L);
+		curl_easy_setopt(c, CURLOPT_TIMEOUT, 60L);
+		curl_easy_setopt(c, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)BLOSSOM_MAX_UPLOAD);
+		curl_easy_setopt(c, CURLOPT_USERAGENT, "c-ipfs-blossom/1.0");
+		curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+		CURLcode rc = curl_easy_perform(c);
+		curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &mh.status);
+		curl_easy_cleanup(c);
+		if (rc != CURLE_OK) {
+			free(buf.data);
+			if (buf.too_big) {
+				snprintf(err, err_cap, "mirror body exceeds upload ceiling");
+				return NULL;
+			}
+			snprintf(err, err_cap, "mirror fetch failed");
+			return NULL;
+		}
+		if (mh.status >= 300 && mh.status < 400) {
+			/* redirect: every hop re-runs the full guard set */
+			free(buf.data);
+			if (mh.location[0] == 0) {
+				snprintf(err, err_cap, "mirror redirect missing Location");
+				return NULL;
+			}
+			if (!mirror_resolve_url(mh.location, cur, cur, sizeof(cur))) {
+				snprintf(err, err_cap, "invalid redirect URL");
+				return NULL;
+			}
+			continue;
+		}
+		if (mh.status < 200 || mh.status >= 300) {
+			free(buf.data);
+			snprintf(err, err_cap, "remote returned status %ld", mh.status);
+			return NULL;
+		}
+		if (ctype != NULL && ctype_cap > 0) {
+			if (mh.content_type[0])
+				snprintf(ctype, ctype_cap, "%s", mh.content_type);
+			else
+				snprintf(ctype, ctype_cap, "application/octet-stream");
+		}
+		*out_len = buf.len;
+		return buf.data;
+	}
+	snprintf(err, err_cap, "too many mirror redirects");
+	return NULL;
+}
+
+static int handle_mirror(int fd, const char* head, long body_start, size_t head_len,
+                         struct IpfsNode* node, const char* want_server, const char* want_url) {
+	char cl[32];
+	if (find_header(head, "Content-Length", cl, sizeof(cl)) == NULL) {
+		http_error(fd, 411, "Length Required", "Content-Length required");
+		return 1;
+	}
+	long long body_len = strtoll(cl, NULL, 10);
+	if (body_len <= 0 || body_len > 4096) {
+		http_error(fd, 413, "Payload Too Large", "mirror request body too large");
+		return 1;
+	}
+	unsigned char* body = (unsigned char*)malloc((size_t)body_len + 1);
+	if (body == NULL) {
+		http_error(fd, 500, "Internal Server Error", "out of memory");
+		return 1;
+	}
+	size_t have = 0;
+	if (body_start >= 0 && (size_t)body_start < head_len) {
+		size_t buffered = head_len - (size_t)body_start;
+		if (buffered > (size_t)body_len)
+			buffered = (size_t)body_len;
+		memcpy(body, head + body_start, buffered);
+		have = buffered;
+	}
+	while (have < (size_t)body_len) {
+		ssize_t r = recv(fd, body + have, (size_t)body_len - have, 0);
+		if (r <= 0)
+			break;
+		have += (size_t)r;
+	}
+	if (have != (size_t)body_len) {
+		free(body);
+		http_error(fd, 400, "Bad Request", "short body");
+		return 1;
+	}
+	body[body_len] = 0;
+
+	/* {"url":"..."} */
+	jsmn_parser parser;
+	jsmn_init(&parser);
+	int ntok = jsmn_parse(&parser, (const char*)body, (size_t)body_len, NULL, 0);
+	if (ntok <= 0 || ntok > 64) {
+		free(body);
+		http_error(fd, 400, "Bad Request", "body is not a JSON object");
+		return 1;
+	}
+	jsmntok_t* t = (jsmntok_t*)malloc((size_t)ntok * sizeof(jsmntok_t));
+	if (t == NULL) {
+		free(body);
+		http_error(fd, 500, "Internal Server Error", "out of memory");
+		return 1;
+	}
+	jsmn_init(&parser);
+	if (jsmn_parse(&parser, (const char*)body, (size_t)body_len, t, (size_t)ntok) <= 0 ||
+	    t[0].type != JSMN_OBJECT) {
+		free(t);
+		free(body);
+		http_error(fd, 400, "Bad Request", "body is not a JSON object");
+		return 1;
+	}
+	char mirror_url[700];
+	mirror_url[0] = 0;
+	for (int pair = 0; pair < t[0].size * 2 && pair + 1 < ntok; pair += 2) {
+		if (t[1 + pair].type == JSMN_STRING &&
+		    t[1 + pair].end - t[1 + pair].start == 3 &&
+		    memcmp(body + t[1 + pair].start, "url", 3) == 0 &&
+		    t[2 + pair].type == JSMN_STRING) {
+			int vl = t[2 + pair].end - t[2 + pair].start;
+			if (vl < (int)sizeof(mirror_url)) {
+				memcpy(mirror_url, body + t[2 + pair].start, (size_t)vl);
+				mirror_url[vl] = 0;
+			}
+		}
+	}
+	free(t);
+	free(body);
+	if (mirror_url[0] == 0) {
+		http_error(fd, 400, "Bad Request", "missing url");
+		return 1;
+	}
+
+	struct auth_info ai;
+	if (!auth_verify(head, "mirror", "PUT", NULL, want_server, want_url, &ai)) {
+		http_error(fd, 401, "Unauthorized", "bad or missing Nostr auth event");
+		return 1;
+	}
+
+	size_t blob_len = 0;
+	char ctype[128] = "application/octet-stream";
+	char err[160];
+	unsigned char* blob = mirror_fetch(mirror_url, &blob_len, ctype, sizeof(ctype), err, sizeof(err));
+	if (blob == NULL) {
+		http_error(fd, 400, "Bad Request", err);
+		return 1;
+	}
+
+	struct sha256 d;
+	sha256(&d, blob, blob_len);
+	char digest_hex[65];
+	hex_encode(d.u.u8, 32, digest_hex, sizeof(digest_hex));
+
+	char cid[128] = {0};
+	if (!store_blob(node, blob, blob_len, d.u.u8, cid, sizeof(cid))) {
+		free(blob);
+		http_error(fd, 500, "Internal Server Error", "could not store blob");
+		return 1;
+	}
+
+	struct blossom_entry e;
+	memset(&e, 0, sizeof(e));
+	snprintf(e.sha256, sizeof(e.sha256), "%s", digest_hex);
+	snprintf(e.cid, sizeof(e.cid), "%s", cid);
+	e.size = (long long)blob_len;
+	snprintf(e.pubkey, sizeof(e.pubkey), "%s", ai.pubkey);
+	snprintf(e.type, sizeof(e.type), "%s", ctype);
+	e.uploaded = (long long)time(NULL);
+	map_append(node, &e, 0);
+	free(blob);
+
+	char resp[640];
+	int n = snprintf(resp, sizeof(resp),
+	                 "{\"url\":\"/%s\",\"sha256\":\"%s\",\"size\":%lld,\"type\":\"%s\",\"uploaded\":%lld}",
+	                 e.sha256, e.sha256, e.size, e.type, e.uploaded);
+	http_reply(fd, 200, "OK", "application/json", resp, (size_t)n, 0);
+	return 1;
+}
+
 int ipfs_blossom_try_handle(int fd, const char* method, const char* target,
+                            const char* full_target,
                             const char* head, long body_start, size_t head_len,
                             struct IpfsNode* node) {
 	if (node == NULL || node->repo == NULL || node->blockstore == NULL)
@@ -643,8 +1181,42 @@ int ipfs_blossom_try_handle(int fd, const char* method, const char* target,
 	int is_put = strcmp(method, "PUT") == 0;
 	int is_del = strcmp(method, "DELETE") == 0;
 
+	/* bound-tag expectations: the auth event's server/u/method tags must
+	 * match this request's origin, full URL (with query), and method.
+	 * Scheme comes from X-Forwarded-Proto when a proxy fronts us. */
+	char host[160] = "";
+	find_header(head, "Host", host, sizeof(host));
+	char xproto[16] = "";
+	find_header(head, "X-Forwarded-Proto", xproto, sizeof(xproto));
+	const char* scheme = (strcmp(xproto, "https") == 0) ? "https" : "http";
+	char want_server[200];
+	snprintf(want_server, sizeof(want_server), "%s://%s", scheme, host);
+	char want_url[1024];
+	snprintf(want_url, sizeof(want_url), "%s%s", want_server,
+	         full_target[0] ? full_target : "/");
+
 	if (is_put && strcmp(target, "/upload") == 0)
-		return handle_upload(fd, head, body_start, head_len, node);
+		return handle_upload(fd, head, body_start, head_len, node, want_server, want_url);
+
+	if (is_put && strcmp(target, "/mirror") == 0)
+		return handle_mirror(fd, head, body_start, head_len, node, want_server, want_url);
+
+	if (is_get && strcmp(target, "/upload-requirements") == 0) {
+		char body[160];
+		int n = snprintf(body, sizeof(body),
+		                 "{\"max_size\":%ld,\"allowed_types\":[],\"require_auth\":true}",
+		                 (long)BLOSSOM_MAX_UPLOAD);
+		http_reply(fd, 200, "OK", "application/json", body, (size_t)n, 0);
+		return 1;
+	}
+
+	if (is_get && strcmp(target, "/status") == 0)
+		return handle_status(fd, node);
+
+	if (is_get && strcmp(target, "/health") == 0) {
+		http_reply(fd, 200, "OK", "application/json", "{}", 2, 0);
+		return 1;
+	}
 
 	if ((is_get || is_head) && strncmp(target, "/list/", 6) == 0) {
 		const char* pk = target + 6;
@@ -665,7 +1237,7 @@ int ipfs_blossom_try_handle(int fd, const char* method, const char* target,
 			return 0;
 	}
 	if (is_del)
-		return handle_delete(fd, head, node, p);
+		return handle_delete(fd, head, node, p, want_server, want_url);
 	if (is_get || is_head) {
 		struct blossom_entry e;
 		int have_map = map_find(node, p, NULL, &e);

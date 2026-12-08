@@ -108,6 +108,43 @@ delete the entry.
   the phase-2 differential gate).
 - **Removal criteria:** keep; harmless to kubo-shaped consumers.
 
+### 7. Strict BUD auth binding (blossom-rs `verify_blossom_auth_bound` parity)
+
+- **Where:** `core/blossom.c` `auth_verify`/`auth_parse_tags`; base64url
+  normalization lives in `auth_verify` (`-`/`_` → `+/`, padding restored).
+- **What:** kind-24242 auth events must carry each of `t`, `x` (upload/
+  delete), `expiration`, `server`, `u`, `method` EXACTLY ONCE as 2-element
+  tags with values bound to this request: `server` = `scheme://Host`,
+  `u` = `scheme://Host` + full request target (query included), `method` =
+  uppercase HTTP method; scheme comes from `X-Forwarded-Proto` when
+  present. Tight validity window: `created_at` in [now−60s, now+30s],
+  `expiration` in [now, created_at+120s].
+- **Why:** blossom-rs rejects anything looser (missing/duplicate/malformed
+  tags per `verify_unique_tag`); loose binding made auth events replayable
+  across methods/URLs. The base64url normalization predates this entry:
+  BUD-01 events ride base64url-unpadded and our decoder wants padded
+  standard alphabet (found when the rust BUD oracle's uploads 401'd).
+- **Cost:** spec clients (blossom-rs client among them, verified in
+  `rust/cipfs/tests/bud_oracle.rs`) already send the full tag set; legacy
+  minimal-tag clients get 401.
+- **Removal criteria:** keep; matches the reference implementation.
+
+### 8. Blossom mirror (BUD-04) positive round-trip needs a public origin
+
+- **Where:** `core/blossom.c` `is_blocked_mirror_ip` / `mirror_fetch`.
+- **What:** the mirror SSRF blocklist covers loopback, RFC-1918, CGNAT
+  (100.64/10), link-local, multicast/reserved, and the documentation
+  ranges — 1:1 with blossom-rs `is_blocked_mirror_ip` — so EVERY local
+  address is rejected. A positive mirror round-trip can only run against a
+  non-blocked (public) http origin: `MIRROR_ORIGIN_URL` in
+  `test/scripts/test_blossom.sh`, `CIPFS_MIRROR_ORIGIN_URL` in
+  `rust/cipfs/tests/bud_oracle.rs`.
+- **Why:** single-machine tests can only exercise the guards (loopback,
+  userinfo, scheme, private range — same surface blossom-rs itself
+  tests); multi-machine/droplet runs cover the positive path.
+- **Removal criteria:** keep; identical constraint in the reference
+  implementation.
+
 ## Known cross-implementation limitations
 
 ### kubo registers /libp2p/dcutr only with a public address

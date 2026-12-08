@@ -80,7 +80,7 @@ static void *gateway_connection_thread(void *arg) {
 			*q = 0;
 		const char* hdr_end = strstr(head, "\r\n\r\n");
 		long body_start = hdr_end != NULL ? (long)(hdr_end - head) + 4 : -1;
-		if (ipfs_blossom_try_handle(fd, method, btarget, head, body_start, got, node)) {
+		if (ipfs_blossom_try_handle(fd, method, btarget, target, head, body_start, got, node)) {
 			close(fd);
 			return NULL;
 		}

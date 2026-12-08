@@ -3,9 +3,10 @@
 # UA disguise gets 403d by kubo's CSRF guard; observed on the M1)
 export CURL_HOME=${CURL_HOME:-/nonexistent}
 curl() { command curl --disable "$@"; }
-# Blossom (BUD-01/02/05/06) gate (#39): PUT/GET/list/DELETE against a live
+# Blossom (BUD-01/02/03/04/06) gate (#39): PUT/GET/list/DELETE against a live
 # daemon's gateway port, small blob (raw block path) + large blob (unixfs
-# path), kubo-style /ipfs/<cid> fetch of the same blob, and auth negatives.
+# path), kubo-style /ipfs/<cid> fetch of the same blob, upload-requirements/
+# status/health, mirror guards (positive via MIRROR_ORIGIN_URL), and auth negatives.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -57,7 +58,7 @@ upload_one() { # $1=file -> echoes the sha256 on success
     local sha
     sha=$(shasum -a 256 "$f" | cut -d' ' -f1)
     local auth b64 code
-    auth=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom upload "$sha") || return 1
+    auth=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom upload "$sha" "$GW" "$GW/upload" PUT) || return 1
     b64=$(printf %s "$auth" | base64 | tr -d '\n')
     code=$(curl -s -o /tmp/blossom_resp.json -w '%{http_code}' -X PUT \
         -H "Authorization: Nostr $b64" -H "Content-Type: application/octet-stream" \
@@ -73,7 +74,7 @@ assert d['size'] == $(stat -f %z "$f"), 'descriptor size mismatch'
 }
 
 SK=$(python3 -c "import secrets; print(secrets.token_hex(32))")
-PUBKEY=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom upload 0000000000000000000000000000000000000000000000000000000000000000 | \
+PUBKEY=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom upload 0000000000000000000000000000000000000000000000000000000000000000 "$GW" "$GW/upload" PUT | \
          python3 -c "import json,sys; print(json.load(sys.stdin)['pubkey'])")
 
 echo "== small blob (raw block path) =="
@@ -119,20 +120,90 @@ echo "$LIST" | grep -q "$LARGE_SHA" || fail "list missing large blob: $LIST"
 echo "PASS: GET /list/<pubkey> (both blobs)"
 
 # delete by a DIFFERENT key -> 404 (not the uploader)
-OTHER_AUTH=$(test/test_nostr_event_gen blossom delete "$SMALL_SHA")
+OTHER_AUTH=$(test/test_nostr_event_gen blossom delete "$SMALL_SHA" "$GW" "$GW/$SMALL_SHA" DELETE)
 B64=$(printf %s "$OTHER_AUTH" | base64 | tr -d '\n')
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Nostr $B64" "$GW/$SMALL_SHA")
 [ "$code" = "404" ] || fail "delete by non-uploader should 404, got $code"
 echo "PASS: DELETE by non-uploader rejected (404)"
 
 # delete by the uploader -> 200, then GET -> 404
-DEL_AUTH=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom delete "$SMALL_SHA")
+DEL_AUTH=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom delete "$SMALL_SHA" "$GW" "$GW/$SMALL_SHA" DELETE)
 B64=$(printf %s "$DEL_AUTH" | base64 | tr -d '\n')
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Nostr $B64" "$GW/$SMALL_SHA")
 [ "$code" = "200" ] || fail "delete by uploader should 200, got $code"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$GW/$SMALL_SHA")
 [ "$code" = "404" ] || fail "deleted blob should 404, got $code"
 echo "PASS: DELETE by uploader -> GET 404"
+
+echo "== ops endpoints (BUD-06 / status / health) =="
+REQS=$(curl -s "$GW/upload-requirements") || fail "upload-requirements GET"
+echo "$REQS" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d['max_size'] == 64 * 1024 * 1024, 'max_size: %r' % d
+assert d['allowed_types'] == [], 'allowed_types: %r' % d
+assert d['require_auth'] is True, 'require_auth: %r' % d
+" || fail "upload-requirements shape: $REQS"
+echo "PASS: GET /upload-requirements shape"
+
+code=$(curl -s -o /dev/null -w '%{http_code}' "$GW/health")
+[ "$code" = "200" ] || fail "/health should 200, got $code"
+echo "PASS: GET /health -> 200"
+
+STATUS=$(curl -s "$GW/status") || fail "status GET"
+echo "$STATUS" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d['blobs'] >= 1, 'blobs: %r' % d
+assert d['total_bytes'] > 0, 'total_bytes: %r' % d
+assert d['uploads'] >= 1, 'uploads: %r' % d
+assert d['users'] >= 1, 'users: %r' % d
+" || fail "status shape: $STATUS"
+echo "PASS: GET /status shape"
+
+echo "== mirror (BUD-04) =="
+# Guard negatives (these are also blossom-rs's own mirror test surface:
+# denial before outbound, auth required, bad URL, private source). A
+# positive round-trip needs a NON-blocked origin — every local address is
+# in the blocked ranges by design — so it runs only when MIRROR_ORIGIN_URL
+# points at a public http origin (see the droplet seeding step).
+NEG_AUTH=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom mirror - "$GW" "$GW/mirror" PUT)
+NEG_B64=$(printf %s "$NEG_AUTH" | base64 | tr -d '\n')
+code=$(curl -s -o /tmp/blossom_mirror_neg.json -w '%{http_code}' -X PUT \
+    -H "Authorization: Nostr $NEG_B64" \
+    -d '{"url":"http://127.0.0.1:18099/blob.bin"}' "$GW/mirror")
+[ "$code" = "400" ] || fail "loopback mirror should 400 (SSRF guard), got $code: $(cat /tmp/blossom_mirror_neg.json)"
+echo "PASS: mirror loopback rejected (SSRF guard)"
+code=$(curl -s -o /tmp/blossom_mirror_neg.json -w '%{http_code}' -X PUT \
+    -H "Authorization: Nostr $NEG_B64" \
+    -d '{"url":"http://user:pass@203.0.113.7/blob.bin"}' "$GW/mirror")
+[ "$code" = "400" ] || fail "credentials mirror should 400, got $code: $(cat /tmp/blossom_mirror_neg.json)"
+echo "PASS: mirror credentials rejected"
+code=$(curl -s -o /tmp/blossom_mirror_neg.json -w '%{http_code}' -X PUT \
+    -H "Authorization: Nostr $NEG_B64" \
+    -d '{"url":"ftp://203.0.113.7/blob.bin"}' "$GW/mirror")
+[ "$code" = "400" ] || fail "non-http(s) mirror should 400, got $code: $(cat /tmp/blossom_mirror_neg.json)"
+echo "PASS: mirror non-http(s) scheme rejected"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+    -d '{"url":"http://203.0.113.7/blob.bin"}' "$GW/mirror")
+[ "$code" = "401" ] || fail "unauthenticated mirror should 401, got $code"
+echo "PASS: mirror requires auth"
+
+if [ -n "${MIRROR_ORIGIN_URL:-}" ]; then
+    MIR_AUTH=$(NOSTR_SK=$SK test/test_nostr_event_gen blossom mirror - "$GW" "$GW/mirror" PUT)
+    MIR_B64=$(printf %s "$MIR_AUTH" | base64 | tr -d '\n')
+    code=$(curl -s -o /tmp/blossom_mirror.json -w '%{http_code}' -X PUT \
+        -H "Authorization: Nostr $MIR_B64" \
+        -d "{\"url\":\"$MIRROR_ORIGIN_URL\"}" "$GW/mirror")
+    [ "$code" = "200" ] || fail "mirror should 200, got $code: $(cat /tmp/blossom_mirror.json)"
+    MIRROR_SHA=$(python3 -c "import json; print(json.load(open('/tmp/blossom_mirror.json'))['sha256'])")
+    curl -s -o /tmp/blossom_mirror.out "$GW/$MIRROR_SHA" || fail "mirror GET"
+    curl -s -o /tmp/blossom_mirror.orig "$MIRROR_ORIGIN_URL" || fail "origin GET"
+    cmp -s /tmp/blossom_mirror.orig /tmp/blossom_mirror.out || fail "mirror round-trip bytes"
+    echo "PASS: PUT /mirror round-trip from $MIRROR_ORIGIN_URL ($MIRROR_SHA)"
+else
+    echo "SKIP: mirror positive round-trip (set MIRROR_ORIGIN_URL to a public http origin; local addresses are SSRF-blocked by design)"
+fi
 
 # bogus auth negative
 code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Nostr aGVsbG8=" \
