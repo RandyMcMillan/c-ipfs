@@ -53,7 +53,11 @@ growing (bugfixes only, noted in its header).
    repo-size widgets (the phase-2 counters become time series in-app),
    `~/.cipfs-tui.toml` config (refresh rate, relay set, theme), and CI
    screenshots (`cargo run --features tui -- --screenshot` headless
-   renders committed to docs/ for release notes).
+   renders committed to docs/ for release notes). From the tuibox demos
+   (github.com/RandyMcMillan/tuibox/demos): a truecolor gradient-filled
+   bandwidth area-chart (per-cell `Color::Rgb`, the demos' signature
+   look), mouse-drag resizing of the pubsub/logs split column, and a
+   dirty-flag so unchanged ticks skip both FFI polls and frame redraws.
 
 ## Explicit non-goals (v1 of this plan)
 
