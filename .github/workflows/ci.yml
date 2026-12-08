@@ -142,11 +142,11 @@ jobs:
           make clean all CC=clang CXX=clang++
           cd test && make clean all CC=clang CXX=clang++
 
-      - name: Cache upstream nostril (differential reference)
+      - name: Cache reference nostril (differential, RandyMcMillan/nostril fork)
         uses: actions/cache@v4
         with:
           path: .cache/nostril-upstream
-          key: nostril-upstream-${{ vars.NOSTRIL_UPSTREAM_PIN || 'c8e67cd6411d73ce42c321a238be09acfec9b257' }}
+          key: nostril-upstream-${{ vars.NOSTRIL_UPSTREAM_PIN || 'a4e740f66b4f93218be69317f9c1131ad010e8c7' }}
 
       - name: Build upstream nostril for the differential gates
         shell: bash

@@ -5,7 +5,8 @@ mirrors the nostril(1) interface flag-for-flag on top of our own `nostr/`
 + `crypto/` + root `secp256k1/` stack, ships in the release tarballs, and
 the `./nostril` submodule is removed entirely. The differential-testing
 value the fork provided is preserved — improved, actually — by testing
-against TRUE upstream jb55/nostril instead of our own aging fork.
+against RandyMcMillan/nostril — the maintained fork of jb55/nostril
+that carries our build fixes.
 
 State after c88c174: zero c-ipfs code includes anything from `nostril/`;
 the only couplings left are the `make nostril` root target, the two
@@ -60,10 +61,10 @@ cache-factory.yml reference.
 ## The differential gate after removal (the load-bearing design point)
 
 The gates' worth is INDEPENDENCE, so the reference becomes upstream
-jb55/nostril, not our fork and not ourselves:
+RandyMcMillan/nostril (the reference fork), not c-gnostr itself:
 
 - `test/scripts/nostril_upstream.sh` (sourced by both gates): clones
-  jb55/nostril at a pinned commit into a temp dir, builds it
+  RandyMcMillan/nostril at a pinned commit into a temp dir, builds it
   (self-contained: configurator + its own deps), caches the binary
   (CI: actions/cache keyed on the pin).
 - Gates run the same inputs through `c-gnostr` and upstream nostril and
@@ -84,13 +85,13 @@ jb55/nostril, not our fork and not ourselves:
   `c-gnostr`/`ipfs nostr` — nostril's last role in releases replaced by
   our own binary.
 - Docs: `doc/c-gnostr.1` adapted from nostril(1) with attribution
-  (nostril is MIT, jb55); README/nostr/README.md CLI sections updated.
+  (nostril is MIT, jb55; fork RandyMcMillan/nostril); README/nostr/README.md CLI sections updated.
 
 ## Phases — each independently committable, gates green
 
 Status 2026-12-06: phases 1, 3, and 5 are DONE (1: crypto absorbed,
 1b9f422; 3+5 pulled ahead of 2 by owner order: gates now differential-test
-against pinned UPSTREAM jb55/nostril via test/scripts/nostril_upstream.sh,
+against pinned RandyMcMillan/nostril via test/scripts/nostril_upstream.sh,
 the submodule is removed). Phase 2a DONE 2026-12-06: cmd/c-gnostr ships the full upstream surface
 (13 flags; --hash was a fork addition, dropped) with byte-identical
 event ids vs pinned upstream across kinds/tags/--tags JSON, DM
