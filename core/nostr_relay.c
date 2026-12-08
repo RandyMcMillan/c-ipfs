@@ -164,6 +164,40 @@ static int nip11_info_document(char* buf, int cap, void* ctx) {
 	return n;
 }
 
+/* Browser landing page for the relay's HTTP surface: plain GETs with
+ * Accept: text/html get a human-readable summary + client connection
+ * hint instead of the NIP-11 JSON document (served to
+ * application/nostr+json probes by the listener's info hook). */
+static int relay_landing_page(char* buf, int cap, void* ctx) {
+	(void)ctx;
+	int n = snprintf(buf, (size_t)cap,
+	    "<!doctype html><html><head><meta charset=utf-8>"
+	    "<title>c-ipfs nostr relay</title>"
+	    "<style>body{font-family:monospace;background:#111;color:#ddd;"
+	    "display:flex;min-height:100vh;margin:0;align-items:center;"
+	    "justify-content:center}"
+	    "main{max-width:38em;padding:2em}h1{font-size:1.4em}"
+	    "a{color:#7fd4ff}dt{color:#999}dd{margin:0 0 .8em 1em}</style>"
+	    "</head><body><main>"
+	    "<h1>c-ipfs nostr relay</h1>"
+	    "<p>A NIP-01 relay embedded in the "
+	    "<a href=\"https://github.com/RandyMcMillan/c-ipfs\">c-ipfs</a> daemon."
+	    " This page is the relay's HTTP surface; relay traffic is WebSocket.</p>"
+	    "<dl>"
+	    "<dt>software</dt><dd>https://github.com/RandyMcMillan/c-ipfs</dd>"
+	    "<dt>version</dt><dd>" C_IPFS_VERSION "</dd>"
+	    "<dt>supported NIPs</dt><dd>1 (events), 11 (relay info), 15 (EOSE), 20 (processed)</dd>"
+	    "<dt>max message</dt><dd>%d bytes</dd>"
+	    "</dl>"
+	    "<p>To use this relay, point a nostr client at its WebSocket URL"
+	    " (the address you fetched this page from, ws:// or wss:// scheme).</p>"
+	    "</main></body></html>",
+	    NOSTR_NIP01_MAX_MSG);
+	if (n < 0 || n >= cap)
+		return 0;
+	return n;
+}
+
 struct NostrStore* ipfs_node_nostr_store(struct IpfsNode* node) {
 	if (node == NULL)
 		return NULL;
@@ -198,6 +232,7 @@ int ipfs_nostr_relay_start(struct IpfsNode* node) {
 	}
 	g_relay_store = store;
 	libp2p_net_ws_listener_set_http_info_cb(listener, nip11_info_document, node);
+	libp2p_net_ws_listener_set_http_page_cb(listener, relay_landing_page, node);
 
 	pthread_t tid;
 	if (pthread_create(&tid, NULL, relay_accept_loop, listener) != 0) {
