@@ -94,7 +94,7 @@ git init -q "$WORK/src" && cd "$WORK/src"
 git config user.email t@t && git config user.name T
 git -c commit.gpgsign=false commit -q --allow-empty -m init
 git bundle create "$WORK/repo.bundle" --all >/dev/null 2>&1 || fail "bundle create"
-CID=$("$CIPFS" add "$WORK/repo.bundle" 2>/dev/null | tail -1 | awk '{print $2}')
+CID=$("$CIPFS" add "$WORK/repo.bundle" 2>/dev/null | awk '$1=="added"{print $2; exit}')
 [ -n "$CID" ] || fail "add bundle"
 
 git -c protocol.ipfs.allow=always clone "ipfs://$CID" "$WORK/clone1" >/dev/null 2>&1 \

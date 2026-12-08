@@ -645,13 +645,20 @@ int ipfs_import_print_node_results(const struct HashtableNode* node, const char*
 		return 0;
 	}
 	printf("added %s %s\n", buffer, file_name);
-	// If this node is a directory, traverse and report child links
+	/* Kubo prints one line per added file. Child links are enumerated only
+	 * for DIRECTORIES (named entries); a multi-chunk file's chunk links are
+	 * unnamed and were previously echoed as "added <leaf> <file>/(null)"
+	 * lines, which fooled tail-based parsers into treating the LAST CHUNK
+	 * as the file's CID (2026-12-08: cross-node cats of multi-chunk files
+	 * fetched a leaf and returned 189280 of 1500000 bytes). */
 	if (node->head_link != NULL) {
 		struct NodeLink* link = node->head_link;
 		while (link != NULL) {
-			unsigned char link_buffer[buffer_len];
-			if (ipfs_cid_hash_to_base58((unsigned char*)link->hash, link->hash_size, link_buffer, buffer_len) != 0) {
-				printf("added %s %s/%s\n", link_buffer, file_name, link->name);
+			if (link->name != NULL) {
+				unsigned char link_buffer[buffer_len];
+				if (ipfs_cid_hash_to_base58((unsigned char*)link->hash, link->hash_size, link_buffer, buffer_len) != 0) {
+					printf("added %s %s/%s\n", link_buffer, file_name, link->name);
+				}
 			}
 			link = link->next;
 		}
