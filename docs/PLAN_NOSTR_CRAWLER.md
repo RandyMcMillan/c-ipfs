@@ -179,3 +179,18 @@ Integration shape (low-coupling, no Rust-in-C):
    maximizes ASN spread and decays scores when the artifact's epoch is
    stale or a relay's ASN changed between epochs (a moved relay is a
    signal worth surfacing, not silently re-bucketing).
+
+## Companion idea: daemon debug logs over nostr DM (2026-12-08)
+
+Pipe daemon debug output to the repo's nostr identity as NIP-04/44 DMs;
+operators fetch them locally with `ipfs nostr req -k 4`. Turns any relay
+the daemon can reach into a debug channel for headless/multi-machine runs
+(no ssh needed for logs). Requires the `nostr dm` CLI surface first:
+kind-4 send/recv over the existing nip04/nip44 primitives (both already
+unit-tested; no composed DM flow exists today — no `dm` subcommand, no
+DM gate). DM work, in order:
+1. `ipfs nostr dm send --to <pubkey> --text <msg> [--nip44] [--relay ...]`
+2. `ipfs nostr dm recv [--nip44] [--relay ...]` (decrypt kinds 4/1059 addressed to us)
+3. cross-machine gate in test_git_remote_ipfs_mm.sh (BPro -> droplet relay -> M1, readback + decrypt)
+4. `c-ipfs nostr logs-pipe [--level debug]` debug-mode companion that DM-s
+   the daemon's ring-buffer log lines to a configured pubkey.
