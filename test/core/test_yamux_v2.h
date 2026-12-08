@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <time.h>
 
 #include "libp2p/net/tcp.h"
 #include "libp2p/conn/yamux.h"
@@ -382,4 +383,174 @@ int test_yamux_v2_window_update(void)
     free(data);
     pthread_join(tid, NULL);
     return ok && server_ctx.ok;
+}
+
+/* Regression: local teardown must wake blocked readers.
+ *
+ * The pre-fix stack had two related hangs (daemon shutdown wedged behind
+ * topic_assoc's pass_lock when a kad query read a stream on a superseded
+ * session):
+ *   A. libp2p_yamux_session_goaway() closed the underlying fd with close()
+ *      only; on macOS a reader blocked in recv() is NOT woken by close(),
+ *      so the session reader never exited and never broadcast buf_cond —
+ *      stream readers slept forever.
+ *   B. yamux_stream_close() set ctx->closed without broadcasting buf_cond,
+ *      so a read parked on a locally-closed (but peer-silent) stream never
+ *      returned (dispatch_close of an in-flight kad query).
+ * Both scenarios are exercised here with a silent peer and no frames in
+ * flight; the blocked read must return < 0 promptly in each. */
+struct yamux_blocked_reader_ctx {
+    struct Libp2pV2Stream* stream;
+    ssize_t result;
+    int done;
+    pthread_mutex_t m;
+    pthread_cond_t c;
+};
+
+static void* yamux_blocked_reader(void* arg)
+{
+    struct yamux_blocked_reader_ctx* br = (struct yamux_blocked_reader_ctx*)arg;
+    char buf[64];
+    ssize_t n = br->stream->read(br->stream, (unsigned char*)buf, sizeof(buf));
+    pthread_mutex_lock(&br->m);
+    br->result = n;
+    br->done = 1;
+    pthread_cond_signal(&br->c);
+    pthread_mutex_unlock(&br->m);
+    return NULL;
+}
+
+/* Accept the client's stream, then block in a read: the client never sends
+ * a frame, so the read only returns when the client tears the session down
+ * (goaway closes the fd with shutdown, waking this recv). Exits promptly on
+ * teardown instead of sleeping a fixed budget. */
+static void* yamux_silent_server(void* arg)
+{
+    struct yamux_server_ctx* ctx = (struct yamux_server_ctx*)arg;
+    struct Libp2pV2Stream* raw = libp2p_net_tcp_wrap_fd(ctx->fd);
+    if (!raw) return NULL;
+
+    struct YamuxSession* session = libp2p_yamux_session_new(raw, 1);
+    if (!session) {
+        raw->close(raw);
+        return NULL;
+    }
+
+    struct Libp2pV2Stream* stream = libp2p_yamux_stream_accept(session);
+    if (stream) {
+        char buf[64];
+        ssize_t n = stream->read(stream, (unsigned char*)buf, sizeof(buf));
+        (void)n; /* EOF/RST expected once the client goes away */
+        stream->close(stream);
+    }
+    libp2p_yamux_session_free(session);
+    ctx->ok = 1;
+    return NULL;
+}
+
+static int yamux_blocked_read_result(struct yamux_blocked_reader_ctx* br, pthread_t rtid)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += 3;
+    pthread_mutex_lock(&br->m);
+    while (!br->done) {
+        if (pthread_cond_timedwait(&br->c, &br->m, &ts) != 0)
+            break; /* timeout: the reader is still parked (regression) */
+    }
+    int woke = br->done;
+    ssize_t result = br->result;
+    pthread_mutex_unlock(&br->m);
+    pthread_join(rtid, NULL);
+    return woke && result < 0;
+}
+
+int test_yamux_v2_teardown_wakes_blocked_readers(void)
+{
+    yamux_test_ignore_sigpipe();
+    int variant_a = 0, variant_b = 0;
+
+    /* Variant A: session goaway (supersede/teardown shape). */
+    {
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0) {
+            struct yamux_server_ctx server_ctx = { fds[1], 0 };
+            pthread_t tid;
+            if (pthread_create(&tid, NULL, yamux_silent_server, &server_ctx) == 0) {
+                struct Libp2pV2Stream* raw = libp2p_net_tcp_wrap_fd(fds[0]);
+                if (raw) {
+                    struct YamuxSession* session = libp2p_yamux_session_new(raw, 0);
+                    if (session) {
+                        struct Libp2pV2Stream* stream = libp2p_yamux_stream_open(session);
+                        if (stream) {
+                            struct yamux_blocked_reader_ctx br;
+                            memset(&br, 0, sizeof(br));
+                            br.stream = stream;
+                            pthread_mutex_init(&br.m, NULL);
+                            pthread_cond_init(&br.c, NULL);
+                            pthread_t rtid;
+                            if (pthread_create(&rtid, NULL, yamux_blocked_reader, &br) == 0) {
+                                usleep(300 * 1000); /* let the read actually block */
+                                libp2p_yamux_session_goaway(session, 0);
+                                variant_a = yamux_blocked_read_result(&br, rtid);
+                            }
+                            pthread_mutex_destroy(&br.m);
+                            pthread_cond_destroy(&br.c);
+                            stream->close(stream);
+                        }
+                        libp2p_yamux_session_free(session);
+                    }
+                }
+                pthread_join(tid, NULL);
+            } else {
+                close(fds[0]);
+                close(fds[1]);
+            }
+        }
+    }
+
+    /* Variant B: local stream close while a read is parked (dispatch_close
+     * of an in-flight query stream with a silent peer). */
+    {
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0) {
+            struct yamux_server_ctx server_ctx = { fds[1], 0 };
+            pthread_t tid;
+            if (pthread_create(&tid, NULL, yamux_silent_server, &server_ctx) == 0) {
+                struct Libp2pV2Stream* raw = libp2p_net_tcp_wrap_fd(fds[0]);
+                if (raw) {
+                    struct YamuxSession* session = libp2p_yamux_session_new(raw, 0);
+                    if (session) {
+                        struct Libp2pV2Stream* stream = libp2p_yamux_stream_open(session);
+                        if (stream) {
+                            struct yamux_blocked_reader_ctx br;
+                            memset(&br, 0, sizeof(br));
+                            br.stream = stream;
+                            pthread_mutex_init(&br.m, NULL);
+                            pthread_cond_init(&br.c, NULL);
+                            pthread_t rtid;
+                            if (pthread_create(&rtid, NULL, yamux_blocked_reader, &br) == 0) {
+                                usleep(300 * 1000); /* let the read actually block */
+                                stream->close(stream); /* single-winner: NULLs stream_context */
+                                variant_b = yamux_blocked_read_result(&br, rtid);
+                            }
+                            pthread_mutex_destroy(&br.m);
+                            pthread_cond_destroy(&br.c);
+                        }
+                        /* The session itself must goaway before free or its
+                         * reader stays parked on the silent peer and the
+                         * join below eats the whole server budget. */
+                        libp2p_yamux_session_goaway(session, 0);
+                        libp2p_yamux_session_free(session);
+                    }
+                }
+                pthread_join(tid, NULL);
+            } else {
+                close(fds[0]);
+                close(fds[1]);
+            }
+        }
+    }
+
+    return variant_a && variant_b;
 }

@@ -320,6 +320,7 @@ int build_test_collection() {
 	add_test("test_yamux_v2_stream_roundtrip", test_yamux_v2_stream_roundtrip, 3);
 	add_test("test_yamux_v2_ping", test_yamux_v2_ping, 1);
 	add_test("test_yamux_v2_goaway", test_yamux_v2_goaway, 1);
+	add_test("test_yamux_v2_teardown_wakes_blocked_readers", test_yamux_v2_teardown_wakes_blocked_readers, 1);
 	add_test("test_yamux_v2_window_update", test_yamux_v2_window_update, 1);
 	add_test("test_identify_v2_roundtrip", test_identify_v2_roundtrip, 1);
 	add_test("test_repo_lock_create_free", test_repo_lock_create_free, 1);
