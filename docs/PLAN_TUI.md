@@ -40,10 +40,20 @@ growing (bugfixes only, noted in its header).
    Pubsub: subscribe input, publish composer, per-topic message list with
    follow/pause. Logs: level filter, source filter, follow. Files/pins tab:
    `add` by path, pin ls/add/rm, cid inspector (block links, unixfs type).
-3. **Polish.** Theming (dark default + a light), sparkline bandwidth +
-   repo-size widgets, `~/.cipfs-tui.toml` config (refresh rate, relay set,
-   theme), and CI screenshots (`cargo run --features tui -- --screenshot`
-   headless renders committed to docs/ for release notes).
+   Data widgets: repo/disk usage (kubo `stats repo`-shaped), block + event
+   store counts, network I/O counters (wire bytes in/out — the yamux layer
+   already keeps global counters; expose via FFI), each on the Node tab.
+3. **Relay (nostr) tab + admin.** Relay status block: enabled/port from
+   repo config, the NIP-11 document we serve (name, software, supported
+   NIPs, max message), stored event count (`ipfs_nostr_store_count`),
+   connection count when available. Admin actions behind a confirm
+   keystroke: enable/disable relay, change relay port, open the crawl
+   catalog (`ipfs nostr crawl --report` data) as a read-only sub-view.
+4. **Polish.** Theming (dark default + a light), sparkline bandwidth +
+   repo-size widgets (the phase-2 counters become time series in-app),
+   `~/.cipfs-tui.toml` config (refresh rate, relay set, theme), and CI
+   screenshots (`cargo run --features tui -- --screenshot` headless
+   renders committed to docs/ for release notes).
 
 ## Explicit non-goals (v1 of this plan)
 
@@ -53,6 +63,9 @@ growing (bugfixes only, noted in its header).
 
 ## Sequencing note
 
-Phase 1 lands before anything else; phases 2-3 are each independently
+Phase 1 lands before anything else; phases 2-4 are each independently
 shippable behind the same `tui` feature flag. Screenshot CI is cheap and
-early-docs-friendly — consider pulling it forward into phase 1.
+early-docs-friendly — consider pulling it forward into phase 1. The phase-2
+data widgets need a small C-side FFI addition first: expose the yamux wire
+byte counters (`g_yamux_bytes_in/out`), repo/blockstore size, and nostr
+event-store count through `ipfs_ffi_*` so the rust Client can poll them.
