@@ -59,6 +59,26 @@ growing (bugfixes only, noted in its header).
    look), mouse-drag resizing of the pubsub/logs split column, and a
    dirty-flag so unchanged ticks skip both FFI polls and frame redraws.
 
+## Reference architectures mined for ideas
+
+- **tuibox demos** (github.com/RandyMcMillan/tuibox/demos): truecolor
+  gradient area-chart for the bandwidth widget (per-cell `Color::Rgb`),
+  mouse-drag resizing of the pubsub/logs split column, dirty-flag redraw
+  discipline. `demo_bdfedit` proves the C fallback hosts a full editor.
+- **nostui** (../nostui, akiomik's ratatui nostr client — read 2026-12-08):
+  the mature shape phase 2/3 should follow. Four adoptions, in order:
+  1. Action-based update loop (`application/message.rs`): keys decode to
+     an `Action` enum; `update(action)` mutates state — key handling
+     unit-tests without a terminal (evolves our `App::on_key`).
+  2. Config-as-data: keybindings `HashMap<String, Action>` and styles
+     parsed from "cyan bold on black" strings, serde-deserialized from a
+     config file — one mechanism covering customizable keys AND theming.
+  3. Components + reusable widgets (`status_bar`, `editor`, `tab_bar`,
+     `shrink_text`): the status footer and pubsub composer become tested
+     library widgets.
+  4. Model-per-view state machines (`timeline/{selection,pagination,tab}`):
+    peer/message lists get isolated, testable selection/pagination logic.
+
 ## Explicit non-goals (v1 of this plan)
 
 - Mouse support beyond scroll (crossterm makes it cheap later).
