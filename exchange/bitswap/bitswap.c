@@ -311,8 +311,15 @@ int ipfs_bitswap_get_block(struct Exchange* exchange, struct Cid* cid, struct Bl
 		if (bitswapContext->ipfsNode->blockstore->Get(bitswapContext->ipfsNode->blockstore->blockstoreContext, cid, block))
 			return 1;
 		// now ask the network
-		//NOTE: this timeout should be configurable
+		/* Per-want round budget. 60s covers kubo-class provider latency;
+		 * multi-leaf DAG cats need every leaf inside this budget, so MM
+		 * runs with a slow engine can raise it via the env override. */
 		int timeout = 60;
+		{
+			const char* tenv = getenv("CIPFS_BITSWAP_GETBLOCK_TIMEOUT");
+			if (tenv != NULL && atoi(tenv) > 0)
+				timeout = atoi(tenv);
+		}
 		int waitSecs = 1;
 		int timeTaken = 0;
 		struct WantListSession *wantlist_session = ipfs_bitswap_wantlist_session_new();
