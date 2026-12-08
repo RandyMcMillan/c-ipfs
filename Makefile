@@ -111,6 +111,8 @@ install: all
 		exit 1; }
 	install -m 755 main/ipfs $(DESTDIR)$(PREFIX)/bin/$(BIN_NAME)
 	install -m 755 cmd/c-gnostr/c-gnostr $(DESTDIR)$(PREFIX)/bin/c-gnostr
+	install -m 755 cmd/git-remote-ipfs/git-remote-ipfs $(DESTDIR)$(PREFIX)/bin/git-remote-ipfs
+	ln -f $(DESTDIR)$(PREFIX)/bin/git-remote-ipfs $(DESTDIR)$(PREFIX)/bin/git-remote-ipns
 	@# Rust bins (cipfs/cipfswatch/cgnostr): installed when cargo is
 	@# available; the release pipeline builds them unconditionally.
 	@if command -v cargo >/dev/null 2>&1; then \

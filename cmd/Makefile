@@ -18,10 +18,12 @@ ipfs: $(OBJS)
 	
 all: $(OBJS)
 	$(MAKE) -C c-gnostr
+	$(MAKE) -C git-remote-ipfs
 	cd ipfs; make all;
 
 clean:
 	-$(MAKE) -C c-gnostr clean
+	-$(MAKE) -C git-remote-ipfs clean
 	rm -f *.o
 	cd ipfs; make clean;
 
