@@ -85,7 +85,10 @@ websocket and crawls/probes relays per NIP-11. The following are
 planned or adjacent:
 
 - **NIP-11** — the relay SHALL answer `Accept: application/nostr+json`
-  on its HTTP port (currently the documented missing inch).
+  on its HTTP port. Served since v0.4.1 (`nip11_info_document` in
+  `core/nostr_relay.c`; `supported_nips` [1,11,15,20],
+  `limitation.max_message_length` = 262144). Non-probe plain HTTP gets an
+  empty 404 so sockets never hang.
 - **NIP-50 (Search)** — `search` filter field, extended for IPFS
   objects in the section below; advertise `50` in `supported_nips` when
   live. Clients MUST tolerate relays that ignore `search`.

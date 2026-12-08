@@ -143,6 +143,27 @@ static void* relay_accept_loop(void* arg) {
 	return NULL;
 }
 
+/* NIP-11 relay information document. Served on the relay's HTTP surface for
+ * GET requests carrying Accept: application/nostr+json — exactly the probe
+ * our own crawler (nostr/crawl.c) sends. Fields we cannot populate yet
+ * (operator pubkey/contact) are omitted per the NIP-11 optionality rules. */
+static int nip11_info_document(char* buf, int cap, void* ctx) {
+	(void)ctx;
+	int n = snprintf(buf, (size_t)cap,
+	    "{"
+	    "\"name\":\"c-ipfs nostr relay\","
+	    "\"description\":\"NIP-01 relay embedded in the c-ipfs daemon\","
+	    "\"software\":\"https://github.com/RandyMcMillan/c-ipfs\","
+	    "\"version\":\"" C_IPFS_VERSION "\","
+	    "\"supported_nips\":[1,11,15,20],"
+	    "\"limitation\":{\"max_message_length\":%d}"
+	    "}",
+	    NOSTR_NIP01_MAX_MSG);
+	if (n < 0 || n >= cap)
+		return 0;
+	return n;
+}
+
 struct NostrStore* ipfs_node_nostr_store(struct IpfsNode* node) {
 	if (node == NULL)
 		return NULL;
@@ -176,6 +197,7 @@ int ipfs_nostr_relay_start(struct IpfsNode* node) {
 		return 0;
 	}
 	g_relay_store = store;
+	libp2p_net_ws_listener_set_http_info_cb(listener, nip11_info_document, node);
 
 	pthread_t tid;
 	if (pthread_create(&tid, NULL, relay_accept_loop, listener) != 0) {
@@ -183,6 +205,6 @@ int ipfs_nostr_relay_start(struct IpfsNode* node) {
 		return 0;
 	}
 	pthread_detach(tid);
-	libp2p_logger_info("nostr-relay", "NIP-01 relay listening on port %d\n", port);
+	libp2p_logger_info("nostr-relay", "NIP-01 relay listening on port %d (NIP-11 info document on HTTP)\n", port);
 	return 1;
 }
