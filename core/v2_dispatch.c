@@ -223,29 +223,49 @@ static int dispatch_write(void* stream_context, struct StreamMessage* msg) {
 
     if (ctx->raw_mode) {
         pthread_mutex_lock(&ctx->write_mutex);
-        ssize_t n = ctx->v2->write(ctx->v2, msg->data, msg->data_size);
-        pthread_mutex_unlock(&ctx->write_mutex);
-        if (n != (ssize_t)msg->data_size) {
-            libp2p_logger_error("v2_dispatch", "write: short raw write (%zd/%zu)\n",
-                                n, msg->data_size);
-            return 0;
+        /* Write-all: the underlying yamux stream caps a single write at
+         * 65535 bytes, and Noise caps each record below that — a single-call
+         * write silently truncated messages larger than the cap
+         * (2026-12-08: cross-node cat answers corrupted mid-frame). */
+        size_t raw_off = 0;
+        while (raw_off < msg->data_size) {
+            ssize_t n = ctx->v2->write(ctx->v2, msg->data + raw_off, msg->data_size - raw_off);
+            if (n <= 0) {
+                pthread_mutex_unlock(&ctx->write_mutex);
+                libp2p_logger_error("v2_dispatch", "write: raw write failed at %zu/%zu\n",
+                                    raw_off, msg->data_size);
+                return 0;
+            }
+            raw_off += (size_t)n;
         }
+        pthread_mutex_unlock(&ctx->write_mutex);
         DBG_SCOPE("v2_dispatch", "write: raw chunk (%zu bytes)\n", msg->data_size);
         return 1;
     }
 
     varint_encode((unsigned long long)msg->data_size, prefix, sizeof(prefix), &prefix_len);
 
+    /* Write-all both frames — same cap rationale as raw_mode above. */
     pthread_mutex_lock(&ctx->write_mutex);
-    ssize_t n1 = ctx->v2->write(ctx->v2, prefix, prefix_len);
-    ssize_t n2 = (n1 == (ssize_t)prefix_len)
-                     ? ctx->v2->write(ctx->v2, msg->data, msg->data_size)
-                     : -1;
+    size_t prefix_off = 0;
+    while (prefix_off < prefix_len) {
+        ssize_t n = ctx->v2->write(ctx->v2, prefix + prefix_off, prefix_len - prefix_off);
+        if (n <= 0)
+            break;
+        prefix_off += (size_t)n;
+    }
+    size_t body_off = 0;
+    while (prefix_off == prefix_len && body_off < msg->data_size) {
+        ssize_t n = ctx->v2->write(ctx->v2, msg->data + body_off, msg->data_size - body_off);
+        if (n <= 0)
+            break;
+        body_off += (size_t)n;
+    }
     pthread_mutex_unlock(&ctx->write_mutex);
 
-    if (n1 != (ssize_t)prefix_len || n2 != (ssize_t)msg->data_size) {
-        libp2p_logger_error("v2_dispatch", "write: short write (%zd/%zu, %zd/%zu)\n",
-                            n1, prefix_len, n2, msg->data_size);
+    if (prefix_off != prefix_len || body_off != msg->data_size) {
+        libp2p_logger_error("v2_dispatch", "write: short write (%zu/%zu, %zu/%zu)\n",
+                            prefix_off, prefix_len, body_off, msg->data_size);
         return 0;
     }
     DBG_SCOPE("v2_dispatch", "write: varint-framed message (%zu bytes)\n", msg->data_size);

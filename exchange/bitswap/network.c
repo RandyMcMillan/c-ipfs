@@ -60,9 +60,25 @@ static int bitswap_v2_send_on_session(struct YamuxSession* session, const struct
 			uint8_t prefix[12];
 			size_t prefix_len = 0;
 			varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
-			ssize_t w1 = s->write(s, prefix, prefix_len);
-			ssize_t w2 = (w1 == (ssize_t)prefix_len) ? s->write(s, buf, buf_size) : -1;
-			ok = (w2 == (ssize_t)buf_size);
+			/* Write-all: the yamux stream caps a single write at 65535 bytes
+			 * and Noise caps each record at 65519 — single-call writes used
+			 * to truncate large answers mid-frame (2026-12-08 loopback repro:
+			 * the 189312-byte cat answer corrupted to 65538 bytes). */
+			size_t prefix_off = 0;
+			while (prefix_off < prefix_len) {
+				ssize_t w = s->write(s, prefix + prefix_off, prefix_len - prefix_off);
+				if (w <= 0)
+					break;
+				prefix_off += (size_t)w;
+			}
+			size_t body_off = 0;
+			while (prefix_off == prefix_len && body_off < buf_size) {
+				ssize_t w = s->write(s, buf + body_off, buf_size - body_off);
+				if (w <= 0)
+					break;
+				body_off += (size_t)w;
+			}
+			ok = (prefix_off == prefix_len && body_off == buf_size);
 		}
 		free(buf);
 	}
