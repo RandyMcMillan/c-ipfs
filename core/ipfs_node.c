@@ -230,7 +230,11 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node) {
 	}
 
 	// fire up the API
-	api_start(local_node, 10, 5);
+	/* 128: the old cap of 10 wedged any node with a browser dashboard
+	 * (webui keep-alives hold slots indefinitely) plus CLI/helper traffic —
+	 * git-remote-ipfs materialization alone burns 3+ connections per fetch
+	 * and hit "Limit of connections reached (10)" within one clone+push. */
+	api_start(local_node, 128, 5);
 
 	return 1;
 }
