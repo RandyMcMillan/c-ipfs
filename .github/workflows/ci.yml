@@ -146,7 +146,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/nostril-upstream
-          key: nostril-upstream-${{ vars.NOSTRIL_UPSTREAM_PIN || 'a4e740f66b4f93218be69317f9c1131ad010e8c7' }}
+          # runner.os in the key: without it a Linux build restored onto the
+          # macOS job is an un-executable ELF ("cannot execute binary file",
+          # 2026-12-08) — the reference binary is built per-OS below.
+          key: ${{ runner.os }}-nostril-upstream-${{ vars.NOSTRIL_UPSTREAM_PIN || 'a4e740f66b4f93218be69317f9c1131ad010e8c7' }}
 
       - name: Build upstream nostril for the differential gates
         shell: bash
