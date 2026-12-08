@@ -12,3 +12,7 @@ struct IpfsNode;
 
 /* join a topic association (idempotent). Returns 1 on success. */
 int ipfs_topic_assoc_join(struct IpfsNode* node, const char* topic);
+
+/* remove all associations registered for `node`; ipfs_node_free calls this
+ * so the eternal assoc loop never touches a freed node (UAF/SEGV). */
+void ipfs_topic_assoc_leave_node(struct IpfsNode* node);

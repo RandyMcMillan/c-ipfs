@@ -17,6 +17,7 @@
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/relay.h"
 #include "ipfs/core/autonat.h"
+#include "ipfs/core/topic_assoc.h"
 #include "ipfs/core/dcutr.h"
 #include "ipfs/core/nostr_stream.h"
 #include "ipfs/exchange/bitswap/bitswap.h"
@@ -316,6 +317,9 @@ int ipfs_node_offline_new(const char* repo_path, struct IpfsNode** node) {
  */
 int ipfs_node_free(struct IpfsNode* node) {
 	if (node != NULL) {
+		/* detach topic associations first: the assoc loop thread
+		 * dereferences node->routing every 60s (UAF SEGV otherwise) */
+		ipfs_topic_assoc_leave_node(node);
 		if (node->api_context != NULL && node->api_context->api_thread != 0)
 			api_stop(node);
 		if (node->exchange != NULL) {
