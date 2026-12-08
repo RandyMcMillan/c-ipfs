@@ -676,6 +676,10 @@ jobs:
   # via the NOSTR_RELAYS repo variable (space-separated wss:// list).
   announce:
     needs: [verify, build]
+    # Explicit gate (default needs-behavior would cover it, but the intent
+    # should be readable): only a fully green release run announces, and the
+    # broadcast step below still no-ops when NOSTR_RELEASE_KEY is unset.
+    if: ${{ needs.verify.result == 'success' && needs.build.result == 'success' }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

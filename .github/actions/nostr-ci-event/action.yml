@@ -1,0 +1,72 @@
+name: nostr CI event
+
+description: |
+  Broadcast a nostr event USING the c-ipfs binary (dogfood: the event
+  surface CI itself gates on). Emits a kind-N note via
+  `ipfs nostr note --seckey ... --content ... --tag k=v --relay ...`.
+  No-op (success) when no key is configured, so callers can be wired
+  unconditionally; publishing failures never fail the calling job —
+  a CI announcement must not break CI. The calling job must have checked
+  out the repo (same-job `uses: ./.github/actions/nostr-ci-event`) and
+  built or otherwise provided the binary.
+
+inputs:
+  binary:
+    description: 'Path to the c-ipfs binary'
+    required: false
+    default: main/ipfs
+  seckey:
+    description: 'nostr secret key (hex). Empty = skip silently.'
+    required: false
+    default: ''
+  relays:
+    description: 'Space-separated relay URLs'
+    required: false
+    default: 'wss://offchain.pub wss://nos.lol'
+  content:
+    description: 'Event content (keep single-line)'
+    required: true
+  kind:
+    description: 'Event kind'
+    required: false
+    default: '1'
+  tags:
+    description: 'Extra tags, one "k=v" per line'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Broadcast nostr event
+      if: ${{ inputs.seckey != '' }}
+      shell: bash
+      env:
+        BIN: ${{ inputs.binary }}
+        SECKEY: ${{ inputs.seckey }}
+        RELAYS: ${{ inputs.relays }}
+        CONTENT: ${{ inputs.content }}
+        KIND: ${{ inputs.kind }}
+        TAGS: ${{ inputs.tags }}
+      run: |
+        set -e
+        if ! command -v "$BIN" >/dev/null 2>&1 && [ ! -x "$BIN" ]; then
+          echo "nostr-ci-event: binary $BIN missing; skipping"; exit 0
+        fi
+        BIN=$(command -v "$BIN" 2>/dev/null || echo "$BIN")
+        args=(nostr note --seckey "$SECKEY" --content "$CONTENT")
+        if [ -n "$KIND" ] && [ "$KIND" != "1" ]; then
+          args+=(--kind "$KIND")
+        fi
+        while IFS= read -r kv; do
+          [ -n "$kv" ] && args+=(--tag "$kv")
+        done <<< "$TAGS"
+        # SC2086: RELAYS is an intentional space-separated list.
+        # shellcheck disable=SC2086
+        for r in $RELAYS; do
+          args+=(--relay "$r")
+        done
+        # Announcements are best-effort: relay-side rejection must not
+        # fail the calling CI job.
+        "$BIN" --seckey "$SECKEY" "${args[@]}" || {
+          echo "nostr-ci-event: publish failed (non-fatal)"; exit 0; }

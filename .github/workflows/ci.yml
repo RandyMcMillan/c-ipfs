@@ -212,3 +212,36 @@ jobs:
           else
             echo "Skipping git server push/pull outside Linux and act-ci"
           fi
+
+  # CI-outcome nostr event: master pushes only (fork PRs must never reach
+  # the key), only when the build job is green, and only when the secret is
+  # configured. Dogfoods BOTH reusable actions: install-cipfs (binstall the
+  # published bins) + nostr-ci-event (announce with the binary).
+  nostr-ci-event:
+    needs: build
+    if: ${{ needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: Install build deps (cipfs-sys build.rs links system curl/ssl)
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libssl-dev pkg-config
+
+      - name: Install cipfs (cargo binstall)
+        uses: ./.github/actions/install-cipfs
+        with:
+          version: '0.4.1'
+
+      - name: Broadcast CI outcome (nostr)
+        uses: ./.github/actions/nostr-ci-event
+        with:
+          binary: cipfs
+          seckey: ${{ secrets.NOSTR_SECKEY }}
+          relays: ${{ vars.NOSTR_RELAYS || 'wss://offchain.pub wss://nos.lol' }}
+          content: "c-ipfs CI green: master ${{ github.sha }} — run ${{ github.run_id }}"
+          tags: |
+            t=c-ipfs-ci
+            r=${{ github.repository }}
+            c=${{ github.sha }}
