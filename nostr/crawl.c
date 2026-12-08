@@ -1,5 +1,7 @@
 /*
- * crawl.c — nostr relay crawler, PHASE 1: relay-set + NIP-11 harvest.
+ * crawl.c — nostr relay crawler: phase-1 NIP-11 harvest, phase-2 r-tag
+ * discovery, phase-3 scoring (probe history / latency / event counts) +
+ * CAR/IPNS directory export.
  *
  * See docs/PLAN_NOSTR_CRAWLER.md. Fetches NIP-11 relay-information
  * documents over HTTP(S) with curl (thread pool for concurrency), parses
@@ -172,6 +174,7 @@ struct crawl_fetch {
 	char url[CRAWL_MAX_URL];
 	long http_status;
 	long timeout_ms;
+	long latency_ms; /* CURLINFO_TOTAL_TIME of the fetch (probe latency) */
 	char* body;
 	size_t body_len;
 	size_t body_cap;
@@ -223,10 +226,14 @@ static void crawl_fetch_one(void* arg)
 	curl_easy_setopt(curl, CURLOPT_USERAGENT, "c-ipfs-nostr-crawl/1.0");
 	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, f->timeout_ms);
 	CURLcode res = curl_easy_perform(curl);
-	if (res == CURLE_OK)
+	if (res == CURLE_OK) {
+		double total_secs = 0;
 		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &f->http_status);
-	else
+		curl_easy_getinfo(curl, CURLINFO_TOTAL_TIME, &total_secs);
+		f->latency_ms = (long)(total_secs * 1000.0);
+	} else {
 		f->http_status = 0;
+	}
 	curl_easy_cleanup(curl);
 	curl_slist_free_all(headers);
 
@@ -256,6 +263,12 @@ struct crawl_meta {
 	char url[CRAWL_MAX_URL];
 	char discovered_from[CRAWL_MAX_URL]; /* seed relays: empty */
 	int64_t fetched_at;
+	/* phase-3 scoring: probe history + latency + harvest volume. Upserts
+	 * (re-crawls, failed probes) carry the previous values forward. */
+	long probes_ok;
+	long probes_fail;
+	long latency_ms;   /* last successful NIP-11 fetch, -1 = never */
+	long events_seen;  /* events harvested from this relay (discover) */
 	nostr_relay_info_t info; /* c-libnostr NIP-11 document */
 	char name[CRAWL_MAX_FIELD];
 	char description[1024];
@@ -474,11 +487,16 @@ static char* crawl_record_build(const struct crawl_meta* m, size_t* out_len)
 
 	size_t o = 0;
 	o += snprintf(rec + o, cap - o,
-	              "{\"url\":\"%s\",\"fetched_at\":%lld,\"discovered_from\":\"%s\","
+	              "{\"url\":\"%s\",\"fetched_at\":%lld,"
+	              "\"probes_ok\":%ld,\"probes_fail\":%ld,"
+	              "\"latency_ms\":%ld,\"events_seen\":%ld,"
+	              "\"discovered_from\":\"%s\","
 	              "\"name\":\"%s\",\"pubkey\":\"%s\",\"contact\":\"%s\","
 	              "\"software\":\"%s\",\"version\":\"%s\","
 	              "\"supported_nips\":[",
-	              e_url, (long long)m->fetched_at, e_from, e_name, e_pubkey,
+	              e_url, (long long)m->fetched_at,
+	              m->probes_ok, m->probes_fail, m->latency_ms, m->events_seen,
+	              e_from, e_name, e_pubkey,
 	              e_contact, e_software, e_version);
 	for (size_t i = 0; i < m->info.supported_nips_count && o < cap; i++)
 		o += snprintf(rec + o, cap - o, "%s%d", i ? "," : "",
@@ -576,6 +594,146 @@ static int crawl_db_put_key(struct crawl_db* db, const char* key, size_t key_len
 	return 1;
 }
 
+/* defined below (record parsing lives after the db layer) */
+static void crawl_record_field(const char* rec, const jsmntok_t* toks, int ntok,
+                               int obj, const char* field, char* out, size_t out_size);
+static int crawl_record_fetched_at(const char* rec, const jsmntok_t* toks, int ntok, int obj);
+static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len);
+
+/* direct get of one catalog record (malloc'd, NUL-terminated) */
+static int crawl_db_get(struct crawl_db* db, const char* url, char** out, size_t* out_len)
+{
+	char key[sizeof(CRAWL_KEY_PREFIX) + CRAWL_MAX_URL];
+	snprintf(key, sizeof(key), "%s%s", CRAWL_KEY_PREFIX, url);
+	MDB_txn* txn = NULL;
+	if (mdb_txn_begin(db->env, NULL, MDB_RDONLY, &txn) != MDB_SUCCESS)
+		return 0;
+	MDB_val k = { strlen(key), key }, v;
+	int rc = mdb_get(txn, db->dbi, &k, &v);
+	if (rc != MDB_SUCCESS) {
+		mdb_txn_abort(txn);
+		return 0;
+	}
+	char* rec = malloc(v.mv_size + 1);
+	if (!rec) {
+		mdb_txn_abort(txn);
+		return 0;
+	}
+	memcpy(rec, v.mv_data, v.mv_size);
+	rec[v.mv_size] = '\0';
+	mdb_txn_abort(txn);
+	*out = rec;
+	*out_len = v.mv_size;
+	return 1;
+}
+
+/* numeric record field, 0 when absent (records are machine-written) */
+static long crawl_record_long(const char* rec, const jsmntok_t* toks, int ntok,
+                              int obj, const char* field)
+{
+	int i = obj + 1;
+	while (i < ntok) {
+		if (toks[i].type != JSMN_STRING)
+			break;
+		char key[64];
+		crawl_tok_str(rec, toks, i, key, sizeof(key));
+		int v = i + 1;
+		if (v >= ntok)
+			break;
+		if (strcmp(key, field) == 0 && toks[v].type == JSMN_PRIMITIVE) {
+			char num[24];
+			crawl_tok_str(rec, toks, v, num, sizeof(num));
+			return strtol(num, NULL, 10);
+		}
+		i = v + crawl_tok_skip(toks, v, ntok);
+	}
+	return 0;
+}
+
+/* extract the raw embedded NIP-11 document (any JSON value) */
+static char* crawl_record_raw(const char* rec, const jsmntok_t* toks, int ntok, int obj)
+{
+	int i = obj + 1;
+	while (i < ntok) {
+		if (toks[i].type != JSMN_STRING)
+			break;
+		char key[64];
+		crawl_tok_str(rec, toks, i, key, sizeof(key));
+		int v = i + 1;
+		if (v >= ntok)
+			break;
+		if (strcmp(key, "raw") == 0) {
+			int len = toks[v].end - toks[v].start;
+			char* out = malloc((size_t)len + 1);
+			if (!out)
+				return NULL;
+			memcpy(out, rec + toks[v].start, (size_t)len);
+			out[len] = '\0';
+			return out;
+		}
+		i = v + crawl_tok_skip(toks, v, ntok);
+	}
+	return NULL;
+}
+
+/* load a record back into meta (document fields + scores + raw) so
+ * re-crawls and failed probes can upsert without losing history */
+static int crawl_db_load_meta(struct crawl_db* db, const char* url, struct crawl_meta* m)
+{
+	char* rec = NULL;
+	size_t len = 0;
+	if (!crawl_db_get(db, url, &rec, &len))
+		return 0;
+	jsmntok_t* toks = NULL;
+	int ntok = 0;
+	int ok = crawl_json_parse(rec, len, &toks, &ntok) && ntok >= 1 &&
+	         toks[0].type == JSMN_OBJECT;
+	if (!ok) {
+		free(toks);
+		free(rec);
+		return 0;
+	}
+	crawl_record_field(rec, toks, ntok, 0, "url", m->url, sizeof(m->url));
+	crawl_record_field(rec, toks, ntok, 0, "discovered_from",
+	                   m->discovered_from, sizeof(m->discovered_from));
+	crawl_record_field(rec, toks, ntok, 0, "name", m->name, sizeof(m->name));
+	crawl_record_field(rec, toks, ntok, 0, "pubkey", m->pubkey, sizeof(m->pubkey));
+	crawl_record_field(rec, toks, ntok, 0, "contact", m->contact, sizeof(m->contact));
+	crawl_record_field(rec, toks, ntok, 0, "software", m->software, sizeof(m->software));
+	crawl_record_field(rec, toks, ntok, 0, "version", m->version, sizeof(m->version));
+	m->fetched_at = crawl_record_fetched_at(rec, toks, ntok, 0);
+	m->probes_ok = crawl_record_long(rec, toks, ntok, 0, "probes_ok");
+	m->probes_fail = crawl_record_long(rec, toks, ntok, 0, "probes_fail");
+	m->latency_ms = crawl_record_long(rec, toks, ntok, 0, "latency_ms");
+	m->events_seen = crawl_record_long(rec, toks, ntok, 0, "events_seen");
+	m->raw = crawl_record_raw(rec, toks, ntok, 0);
+	free(toks);
+	free(rec);
+	return 1;
+}
+
+/* upsert a failed probe: bump probes_fail, stamp the attempt, keep the
+ * last good document; creates a minimal record when the relay is new */
+static void crawl_score_probe_fail(struct crawl_db* db, const char* url)
+{
+	struct crawl_meta m;
+	crawl_meta_init(&m);
+	if (!crawl_db_load_meta(db, url, &m)) {
+		snprintf(m.url, sizeof(m.url), "%s", url);
+		m.raw = strdup("{}");
+		m.latency_ms = -1;
+	}
+	m.probes_fail++;
+	m.fetched_at = time(NULL);
+	size_t rec_len = 0;
+	char* rec = crawl_record_build(&m, &rec_len);
+	if (rec) {
+		crawl_db_put(db, url, rec, rec_len);
+		free(rec);
+	}
+	crawl_meta_free(&m);
+}
+
 /* catalog record put under the crawl/relay/ keyspace */
 static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len)
 {
@@ -628,6 +786,10 @@ struct crawl_rows {
 	char** name;
 	char** from; /* DISCOVERED-FROM column; empty for seed relays */
 	int64_t* fetched_at;
+	long* probes_ok;
+	long* probes_fail;
+	long* latency_ms;
+	long* events_seen;
 	size_t count;
 	size_t cap;
 };
@@ -645,12 +807,18 @@ static void crawl_rows_free(struct crawl_rows* r)
 	free(r->name);
 	free(r->from);
 	free(r->fetched_at);
+	free(r->probes_ok);
+	free(r->probes_fail);
+	free(r->latency_ms);
+	free(r->events_seen);
 	memset(r, 0, sizeof(*r));
 }
 
 static int crawl_rows_add(struct crawl_rows* r, const char* url,
                           const char* software, const char* name,
-                          const char* from, int64_t fetched_at)
+                          const char* from, int64_t fetched_at,
+                          long probes_ok, long probes_fail, long latency_ms,
+                          long events_seen)
 {
 	if (r->count == r->cap) {
 		size_t ncap = r->cap ? r->cap * 2 : 16;
@@ -669,6 +837,18 @@ static int crawl_rows_add(struct crawl_rows* r, const char* url,
 		int64_t* nft = realloc(r->fetched_at, ncap * sizeof(int64_t));
 		if (!nft) return 0;
 		r->fetched_at = nft;
+		long* npo = realloc(r->probes_ok, ncap * sizeof(long));
+		if (!npo) return 0;
+		r->probes_ok = npo;
+		long* npf = realloc(r->probes_fail, ncap * sizeof(long));
+		if (!npf) return 0;
+		r->probes_fail = npf;
+		long* nlat = realloc(r->latency_ms, ncap * sizeof(long));
+		if (!nlat) return 0;
+		r->latency_ms = nlat;
+		long* nev = realloc(r->events_seen, ncap * sizeof(long));
+		if (!nev) return 0;
+		r->events_seen = nev;
 		r->cap = ncap;
 	}
 	r->url[r->count] = strdup(url);
@@ -679,6 +859,10 @@ static int crawl_rows_add(struct crawl_rows* r, const char* url,
 	    !r->name[r->count] || !r->from[r->count])
 		return 0;
 	r->fetched_at[r->count] = fetched_at;
+	r->probes_ok[r->count] = probes_ok;
+	r->probes_fail[r->count] = probes_fail;
+	r->latency_ms[r->count] = latency_ms;
+	r->events_seen[r->count] = events_seen;
 	r->count++;
 	return 1;
 }
@@ -758,8 +942,13 @@ static int crawl_db_load_rows(struct crawl_db* db, struct crawl_rows* rows)
 			crawl_record_field(rec, toks, ntok, 0, "name", name, sizeof(name));
 			crawl_record_field(rec, toks, ntok, 0, "discovered_from", from, sizeof(from));
 			int64_t ft = crawl_record_fetched_at(rec, toks, ntok, 0);
+			long po = crawl_record_long(rec, toks, ntok, 0, "probes_ok");
+			long pf = crawl_record_long(rec, toks, ntok, 0, "probes_fail");
+			long lat = crawl_record_long(rec, toks, ntok, 0, "latency_ms");
+			long ev = crawl_record_long(rec, toks, ntok, 0, "events_seen");
 			const char* disp_url = url[0] ? url : (const char*)k.mv_data + prefix_len;
-			if (!crawl_rows_add(rows, disp_url, software, name, from, ft)) {
+			if (!crawl_rows_add(rows, disp_url, software, name, from, ft,
+			                    po, pf, lat, ev)) {
 				free(toks);
 				free(rec);
 				break;
@@ -804,17 +993,29 @@ static void crawl_rows_render(const struct crawl_rows* rows)
 		l = strlen(rows->name[i]); if (l > w_name) w_name = l;
 		l = strlen(rows->from[i]); if (l > w_from) w_from = l;
 	}
-	printf("%-4s %-*s %-*s %-*s %-*s %s\n", "NR",
+	printf("%-4s %-*s %-*s %-*s %-*s %-5s %-6s %-6s %-5s %s\n", "NR",
 	       (int)w_url, "RELAY", (int)w_sw, "SOFTWARE",
-	       (int)w_name, "NAME", (int)w_from, "DISCOVERED-FROM", "AGE");
+	       (int)w_name, "NAME", (int)w_from, "DISCOVERED-FROM",
+	       "UP%", "LAT(ms)", "EVTS", "PROBE", "AGE");
 	for (size_t i = 0; i < rows->count; i++) {
-		char age[16];
+		char age[16], up[8], lat[12];
 		crawl_age_str(rows->fetched_at[i], time(NULL), age, sizeof(age));
-		printf("%-4zu %-*s %-*s %-*s %-*s %s\n", i + 1,
+		long attempts = rows->probes_ok[i] + rows->probes_fail[i];
+		if (attempts > 0)
+			snprintf(up, sizeof(up), "%ld%%", rows->probes_ok[i] * 100 / attempts);
+		else
+			snprintf(up, sizeof(up), "-");
+		if (rows->latency_ms[i] >= 0)
+			snprintf(lat, sizeof(lat), "%ld", rows->latency_ms[i]);
+		else
+			snprintf(lat, sizeof(lat), "-");
+		printf("%-4zu %-*s %-*s %-*s %-*s %-5s %-6s %-6ld %-5s %s\n", i + 1,
 		       (int)w_url, rows->url[i][0] ? rows->url[i] : "-",
 		       (int)w_sw, rows->software[i][0] ? rows->software[i] : "-",
 		       (int)w_name, rows->name[i][0] ? rows->name[i] : "-",
-		       (int)w_from, rows->from[i][0] ? rows->from[i] : "-", age);
+		       (int)w_from, rows->from[i][0] ? rows->from[i] : "-",
+		       up, lat, rows->events_seen[i],
+		       rows->probes_ok[i] > 0 ? "ok" : "fail", age);
 	}
 }
 
@@ -1217,14 +1418,20 @@ int ipfs_nostr_crawl_run(const char* repo_path,
 	crawl_urls_free(&targets);
 
 	/* parse each fetched document and overwrite the catalog entry (LMDB put
-	 * on the same key = idempotent re-crawl, no duplicate rows) */
+	 * on the same key = idempotent re-crawl, no duplicate rows). Scores are
+	 * upserted: a successful probe bumps probes_ok and records the fetch
+	 * latency; a failed probe bumps probes_fail and keeps the last good
+	 * document so uptime history survives bad runs (phase 3). */
 	for (size_t i = 0; i < total; i++) {
-		if (!fetches[i].ok)
+		if (!fetches[i].ok) {
+			crawl_score_probe_fail(&db, fetches[i].url);
 			continue;
+		}
 		struct crawl_meta m;
 		crawl_meta_init(&m);
 		snprintf(m.url, sizeof(m.url), "%s", fetches[i].url);
 		m.fetched_at = time(NULL);
+		m.latency_ms = fetches[i].latency_ms;
 		m.raw = strndup(fetches[i].body, fetches[i].body_len);
 		if (!m.raw) {
 			crawl_meta_free(&m);
@@ -1233,8 +1440,23 @@ int ipfs_nostr_crawl_run(const char* repo_path,
 		if (!crawl_parse_nip11(&m)) {
 			fprintf(stderr, "%s: unparseable NIP-11 document\n", fetches[i].url);
 			crawl_meta_free(&m);
+			crawl_score_probe_fail(&db, fetches[i].url);
 			continue;
 		}
+		/* carry probe history / event counts / provenance forward */
+		struct crawl_meta prev;
+		crawl_meta_init(&prev);
+		if (crawl_db_load_meta(&db, m.url, &prev)) {
+			m.probes_ok = prev.probes_ok + 1;
+			m.probes_fail = prev.probes_fail;
+			m.events_seen = prev.events_seen;
+			if (prev.discovered_from[0])
+				snprintf(m.discovered_from, sizeof(m.discovered_from), "%s",
+				         prev.discovered_from);
+		} else {
+			m.probes_ok = 1;
+		}
+		crawl_meta_free(&prev);
 		size_t rec_len = 0;
 		char* rec = crawl_record_build(&m, &rec_len);
 		if (!rec || !crawl_db_put(&db, m.url, rec, rec_len)) {
@@ -1421,6 +1643,29 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 			fprintf(stderr, "%s: %d event(s)\n", jobs[i].url, jobs[i].result);
 		}
 	}
+
+	/* phase-3 scoring: fold the per-relay harvest volume into the catalog.
+	 * Relays with no NIP-11 record yet get a minimal one — a relay we can
+	 * REQ is worth listing even before its document is harvested. */
+	for (size_t i = 0; i < query_set.count; i++) {
+		if (jobs[i].result < 0)
+			continue;
+		struct crawl_meta m;
+		crawl_meta_init(&m);
+		if (!crawl_db_load_meta(&db, jobs[i].url, &m)) {
+			snprintf(m.url, sizeof(m.url), "%s", jobs[i].url);
+			m.raw = strdup("{}");
+			m.latency_ms = -1;
+		}
+		m.events_seen += jobs[i].result;
+		size_t rec_len = 0;
+		char* rec = crawl_record_build(&m, &rec_len);
+		if (rec) {
+			crawl_db_put(&db, jobs[i].url, rec, rec_len);
+			free(rec);
+		}
+		crawl_meta_free(&m);
+	}
 	free(jobs);
 	crawl_urls_free(&query_set);
 
@@ -1481,6 +1726,7 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 
 		for (size_t i = 0; i < candidates.count; i++) {
 			if (!fetches[i].ok) {
+				crawl_score_probe_fail(&db, candidates.url[i]);
 				probes_fail++;
 				continue;
 			}
@@ -1490,14 +1736,30 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 			snprintf(m.discovered_from, sizeof(m.discovered_from), "%s",
 			         candidates.from[i]);
 			m.fetched_at = time(NULL);
+			m.latency_ms = fetches[i].latency_ms;
 			m.raw = strndup(fetches[i].body, fetches[i].body_len);
 			if (!m.raw || !crawl_parse_nip11(&m)) {
 				fprintf(stderr, "%s: probe fetched but no NIP-11 document\n",
 				        candidates.url[i]);
 				crawl_meta_free(&m);
+				crawl_score_probe_fail(&db, candidates.url[i]);
 				probes_fail++;
 				continue;
 			}
+			/* earlier runs may have probed this candidate already */
+			struct crawl_meta prev;
+			crawl_meta_init(&prev);
+			if (crawl_db_load_meta(&db, m.url, &prev)) {
+				m.probes_ok = prev.probes_ok + 1;
+				m.probes_fail = prev.probes_fail;
+				m.events_seen = prev.events_seen;
+				if (prev.discovered_from[0])
+					snprintf(m.discovered_from, sizeof(m.discovered_from), "%s",
+					         prev.discovered_from);
+			} else {
+				m.probes_ok = 1;
+			}
+			crawl_meta_free(&prev);
 			size_t rec_len = 0;
 			char* rec = crawl_record_build(&m, &rec_len);
 			if (!rec || !crawl_db_put(&db, m.url, rec, rec_len)) {
@@ -1536,4 +1798,62 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 	crawl_urls_free(&current);
 	crawl_urls_free(&catalog);
 	return (stored > 0 || (probes_fail == 0 && probes_ok == 0)) && rendered;
+}
+
+/* ------------------------------------------------------------------ */
+/* PHASE 3 — scored catalog export                                    */
+/* ------------------------------------------------------------------ */
+
+/* render the persisted catalog (scores included) as the relay-directory
+ * JSON document: {"generated_at":...,"relays":[...]}. The import/CAR/IPNS
+ * machinery lives in the CLI (cmd/ipfs/crawl_export.c) where the node-side
+ * headers compile without the c-libnostr include collision. Caller frees. */
+char* ipfs_nostr_crawl_catalog_json(const char* repo_path)
+{
+	struct crawl_db db;
+	if (!crawl_db_open(repo_path, 0, &db))
+		return NULL;
+	struct crawl_rows rows = {0};
+	if (!crawl_db_load_rows(&db, &rows)) {
+		crawl_db_close(&db);
+		return NULL;
+	}
+	crawl_db_close(&db);
+	if (rows.count == 0) {
+		crawl_rows_free(&rows);
+		return NULL;
+	}
+
+	size_t cap = 256 + rows.count * (CRAWL_MAX_URL * 2 + CRAWL_MAX_FIELD * 4 + 256);
+	char* out = malloc(cap);
+	if (!out) {
+		crawl_rows_free(&rows);
+		return NULL;
+	}
+	size_t o = 0;
+	o += snprintf(out + o, cap - o, "{\"generated_at\":%lld,\"relays\":[",
+	              (long long)time(NULL));
+	for (size_t i = 0; i < rows.count; i++) {
+		char e_url[CRAWL_MAX_URL * 2], e_sw[CRAWL_MAX_FIELD * 2], e_name[CRAWL_MAX_FIELD * 2];
+		char e_from[CRAWL_MAX_URL * 2];
+		crawl_json_escape(rows.url[i], e_url, sizeof(e_url));
+		crawl_json_escape(rows.software[i], e_sw, sizeof(e_sw));
+		crawl_json_escape(rows.name[i], e_name, sizeof(e_name));
+		crawl_json_escape(rows.from[i], e_from, sizeof(e_from));
+		long attempts = rows.probes_ok[i] + rows.probes_fail[i];
+		long up = attempts > 0 ? rows.probes_ok[i] * 100 / attempts : -1;
+		o += snprintf(out + o, cap - o,
+		              "%s{\"url\":\"%s\",\"software\":\"%s\",\"name\":\"%s\","
+		              "\"discovered_from\":\"%s\","
+		              "\"probes_ok\":%ld,\"probes_fail\":%ld,\"uptime_pct\":%ld,"
+		              "\"latency_ms\":%ld,\"events_seen\":%ld,"
+		              "\"last_seen\":%lld}",
+		              i ? "," : "", e_url, e_sw, e_name, e_from,
+		              rows.probes_ok[i], rows.probes_fail[i], up,
+		              rows.latency_ms[i], rows.events_seen[i],
+		              (long long)rows.fetched_at[i]);
+	}
+	o += snprintf(out + o, cap - o, "]}");
+	crawl_rows_free(&rows);
+	return out;
 }

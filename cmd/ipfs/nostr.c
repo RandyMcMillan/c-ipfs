@@ -114,13 +114,18 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "                                   one event JSON per line on stdout\n");
     fprintf(out, "  crawl [--relays <file>] [--shitlist <file>] [--workers N]\n");
     fprintf(out, "        [--timeout <ms>] [--limit N] [--discover] [--no-ingest]\n");
-    fprintf(out, "        [--report]\n");
+    fprintf(out, "        [--report] [--export] [--publish]\n");
     fprintf(out, "                                   Harvest NIP-11 docs into the LMDB\n");
     fprintf(out, "                                   catalog; --discover streams per-relay\n");
     fprintf(out, "                                   REQ (NIP-65/r-tags), probes new relays\n");
     fprintf(out, "                                   and ingests events into the local\n");
     fprintf(out, "                                   store; --no-ingest skips the store;\n");
-    fprintf(out, "                                   --report prints the catalog\n");
+    fprintf(out, "                                   --report prints the scored catalog\n");
+    fprintf(out, "                                   (uptime %% / latency / events); --export\n");
+    fprintf(out, "                                   renders the directory (relays.json +\n");
+    fprintf(out, "                                   index.html), imports it, writes\n");
+    fprintf(out, "                                   nostr/relay-directory.car; --publish\n");
+    fprintf(out, "                                   also points /ipns/self at the root\n");
     fprintf(out, "\nOPTIONS:\n");
     fprintf(out, "  --seckey <hex>    Use existing 32-byte secret key (instead of generating)\n");
 }
@@ -677,7 +682,12 @@ int ipfs_nostr(int argc, char** argv) {
         if (timeout_ms < 250) timeout_ms = 250;
         if (limit < 1) limit = 1;
         char *home = ipfs_repo_get_home_directory(argc, argv);
-        if (has_flag(argc, argv, "--report"))
+        if (has_flag(argc, argv, "--export")) {
+            char root_cid[128] = {0};
+            ret = ipfs_cli_crawl_export(home, has_flag(argc, argv, "--publish"),
+                                        root_cid, sizeof(root_cid));
+        }
+        else if (has_flag(argc, argv, "--report"))
             ret = ipfs_nostr_crawl_report(home);
         else if (has_flag(argc, argv, "--discover"))
             ret = ipfs_nostr_crawl_discover(home, relays_file, shitlist_file,

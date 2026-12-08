@@ -76,6 +76,24 @@ thing the Rust crawler cannot do: anchor crawl output in IPFS.
    directory feeds self-healing relay-set selection (release announces
    and comms prefer alive, NIP-11-verified relays from OUR catalog
    instead of the hardcoded default set).
+   **STATUS 2026-12-08 (scoring + export landed):** records carry
+   `probes_ok`/`probes_fail`/`latency_ms` (CURLINFO_TOTAL_TIME of the
+   NIP-11 fetch)/`events_seen` (per-relay harvest volume, folded in
+   after the discover REQ loop); failed probes upsert minimal records
+   keeping the last good document, so uptime history survives bad runs.
+   `--report` prints UP%/LAT/EVTS/PROBE columns. `ipfs nostr crawl
+   --export [--publish]` renders relays.json + index.html into
+   <repo>/nostr/crawl-export/, imports the directory through an offline
+   node (root CID printed), writes <repo>/nostr/relay-directory.car,
+   and optionally publishes /ipns/self at the root (daemon API +
+   DHT announce when up, local record otherwise). The export lives in
+   cmd/ipfs/crawl_export.c — a separate TU because the node-side headers
+   cannot share a unit with crawl.c's c-libnostr headers (duplicate
+   struct MultiAddress); the catalog crosses as JSON via
+   `ipfs_nostr_crawl_catalog_json()`. CAR round-trip verified: fresh
+   repo `dag import` reproduces the root CID.
+   Still open: kind-1064 announce on refresh; self-healing relay-set
+   selection consumer.
 4. **Surface**: `/api/v0/nostr/crawl*` endpoints (status, relay table),
    a TUI tab (tui work is queued separately), and the static HTML
    render (mirrors relays_html.rs) into the gh-pages overlay.

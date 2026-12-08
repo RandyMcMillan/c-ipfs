@@ -69,3 +69,14 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
                               int ingest,
                               int* out_new,
                               int* out_candidates);
+
+/**
+ * Render the persisted catalog (scores included) as the relay-directory
+ * JSON document: {"generated_at":...,"relays":[...]}. Import/CAR/IPNS
+ * machinery consumes this from the CLI (cmd/ipfs/crawl_export.c) where the
+ * node-side headers compile without the c-libnostr include collision.
+ * @param repo_path repo home (IPFS_PATH)
+ * @returns malloc'd JSON (caller frees), NULL when the catalog is missing
+ *          or empty
+ */
+char* ipfs_nostr_crawl_catalog_json(const char* repo_path);
