@@ -152,6 +152,9 @@ pub fn get_logs() -> String {
 }
 
 /// A running in-process c-ipfs node. Stops on `Drop`.
+#[cfg(feature = "tui")]
+pub mod tui;
+
 pub struct Node {
     handle: u64,
 }
