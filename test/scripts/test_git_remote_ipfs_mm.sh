@@ -22,6 +22,27 @@
 #   3. cross-node bitswap: want for a remote-only CID does not resolve over
 #      an established v2 session (multistream negotiates /ipfs/bitswap/1.2.0
 #      both ways, block never arrives).
+#
+# Status (2026-12-08, re-run on current master BPro<->M1 LAN): daemons are
+# STABLE through the whole exchange (start them detached — nohup + output
+# redirect; ssh-session reaping killed earlier test daemons and masqueraded
+# as crashes). The bitswap block from 2026-12-07 is confirmed with detail:
+#   - the wantlist arrives at the provider tagged with the v2 session's
+#     EPHEMERAL peer id (12D3KooWQ85a... != the requester's node identity
+#     12D3KooWRZa...), so the provider's peerstore lookup finds no dialable
+#     identity and every address-class send fails ("Unable to send Bitswap
+#     message ... over any address class", exchange/bitswap/network.c:180)
+#     INCLUDING the inbound-listener-session fallback
+#     (ipfs_v2_listen_session_find misses — session registry keys do not
+#     match the ephemeral wantlist id either).
+#   - the requester's /api/v0/cat closes with an EMPTY 200 (or empty reply,
+#     curl 52) after ~60s; no block bytes ever flow.
+#   - want for the same CID retried minutes later can still succeed via a
+#     fresh dial path — hence the git helper's 8x/15s retry layer being
+#     load-bearing for cross-node clones.
+#   Next fix target: answer wants on the live session regardless of the
+#   id the want arrived under (match by remote multiaddr/session, not
+#   peerstore identity).
 set -u
 
 CIPFS=${CIPFS:-c-ipfs}
