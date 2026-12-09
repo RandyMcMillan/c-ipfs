@@ -18,6 +18,22 @@ delete the entry.
 
 ## Active shims
 
+### 0. gossipsub strict signatures vs pre-0.4.5 c-ipfs senders
+
+- **Where:** `core/pubsub.c` `ipfs_pubsub_handle_message` (the #17
+  strict-signature drop), interacting with the 0.4.5 identity-key fix
+  (`core/ipfs_node.c`, the dialer/box correction).
+- **What:** a c-ipfs daemon older than 0.4.5 publishing to a ≥0.4.5 peer
+  has its messages **dropped: "signature invalid"**. New→old and
+  new→new verify cleanly (MM-verified both directions, ~2 s delivery).
+- **Why:** pre-0.4.5 builds signed gossipsub envelopes through the broken
+  `&box.rsa` key path (empty on ed25519 nodes); old verifiers accepted
+  the same wrong bytes symmetrically, the corrected verifier rejects
+  them. The rejection is correct behavior — the fix is on the sender.
+- **Status:** intentional boundary, not a code shim: upgrade senders to
+  ≥0.4.5. Registered here so the dropped-message log line is not
+  mistaken for a live bug in current code.
+
 ### 1. yamux `stream_open` SYN-ACK deadline (JS-yamux)
 
 - **Where:** `c-libp2p/v2/src/conn/yamux.c`, `libp2p_yamux_stream_open` (c-libp2p `9291c19`).
