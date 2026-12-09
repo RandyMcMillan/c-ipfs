@@ -22,10 +22,18 @@ fn usage() -> ! {
          \x20 cipfs id <repo-path>\n\
          \x20 cipfs add <repo-path> <file>\n\
          \x20 cipfs cat <repo-path> <cid>\n\
-         \x20 cipfs run <repo-path> <command> [args...]",
+         \x20 cipfs run <repo-path> <command> [args...]\n\n         repo-path falls back to the IPFS_PATH env var (kubo convention);\n\n         \x20 cipfs nostr note --seckey <hex> --content <text> [--kind N]\n\n         \x20 [--tag k=v]... [--relay ws(s)://..]...\n\n\n         signs and prints a nostr event; publishes to each --relay",
         cipfs::version()
     );
     std::process::exit(2)
+}
+
+/// Repo path for verbs that take it: explicit argv first, then the
+/// kubo-standard IPFS_PATH env (CI smoke and embedders rely on it).
+fn repo_path(args: &[String], idx: usize) -> Option<String> {
+    args.get(idx)
+        .cloned()
+        .or_else(|| std::env::var("IPFS_PATH").ok())
 }
 
 fn main() -> ExitCode {
@@ -39,15 +47,15 @@ fn main() -> ExitCode {
             Ok(0)
         }
         "init" => {
-            let Some(path) = args.get(1) else { usage() };
-            cipfs::init_repo(std::path::Path::new(path)).map(|_| {
+            let Some(path) = repo_path(&args, 1) else { usage() };
+            cipfs::init_repo(std::path::Path::new(&path)).map(|_| {
                 println!("initializing ipfs node at {path}");
                 0
             })
         }
         "id" => {
-            let Some(path) = args.get(1) else { usage() };
-            cipfs::Node::start(std::path::Path::new(path), false).and_then(|n| {
+            let Some(path) = repo_path(&args, 1) else { usage() };
+            cipfs::Node::start(std::path::Path::new(&path), false).and_then(|n| {
                 let id = n.peer_id();
                 let _ = n.stop();
                 id.map(|id| {
@@ -57,7 +65,7 @@ fn main() -> ExitCode {
             })
         }
         "add" => {
-            let (Some(path), Some(file)) = (args.get(1), args.get(2)) else {
+            let (Some(path), Some(file)) = (repo_path(&args, 1), args.get(2)) else {
                 usage()
             };
             let data = match std::fs::read(file) {
@@ -67,7 +75,7 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            cipfs::Node::start(std::path::Path::new(path), false).and_then(|n| {
+            cipfs::Node::start(std::path::Path::new(&path), false).and_then(|n| {
                 let cid = n.add_bytes(&data);
                 let _ = n.stop();
                 cid.map(|cid| {
@@ -77,10 +85,10 @@ fn main() -> ExitCode {
             })
         }
         "cat" => {
-            let (Some(path), Some(cid)) = (args.get(1), args.get(2)) else {
+            let (Some(path), Some(cid)) = (repo_path(&args, 1), args.get(2)) else {
                 usage()
             };
-            cipfs::Node::start(std::path::Path::new(path), false).and_then(|n| {
+            cipfs::Node::start(std::path::Path::new(&path), false).and_then(|n| {
                 let data = n.cat(cid);
                 let _ = n.stop();
                 data.map(|d| {
@@ -91,13 +99,29 @@ fn main() -> ExitCode {
             })
         }
         "run" => {
-            let Some(path) = args.get(1) else { usage() };
-            let rest: Vec<&str> = args[2..].iter().map(|s| s.as_str()).collect();
+            // explicit repo path argv wins; with IPFS_PATH the command
+            // starts at argv[1] instead of argv[2]
+            let env_path = std::env::var("IPFS_PATH").ok();
+            let (path, rest_idx): (String, usize) = match (args.get(1), env_path) {
+                (Some(p), None) => (p.clone(), 2),
+                (Some(p), Some(e)) => {
+                    // ambiguous: a real directory argv is an explicit repo
+                    // path; anything else is the command (env provides path)
+                    if std::path::Path::new(p).is_dir() {
+                        (p.clone(), 2)
+                    } else {
+                        (e, 1)
+                    }
+                }
+                (None, Some(e)) => (e, 1),
+                (None, None) => usage(),
+            };
+            let rest: Vec<&str> = args[rest_idx..].iter().map(|s| s.as_str()).collect();
             if rest.is_empty() {
                 usage();
             }
-            cipfs::Node::start(std::path::Path::new(path), false).and_then(|n| {
-                let out = n.run_command(std::path::Path::new(path), &rest);
+            cipfs::Node::start(std::path::Path::new(&path), false).and_then(|n| {
+                let out = n.run_command(std::path::Path::new(&path), &rest);
                 let _ = n.stop();
                 out.map(|o| {
                     print!("{o}");
