@@ -43,12 +43,16 @@ growing (bugfixes only, noted in its header).
    Data widgets: repo/disk usage (kubo `stats repo`-shaped), block + event
    store counts, network I/O counters (wire bytes in/out — the yamux layer
    already keeps global counters; expose via FFI), each on the Node tab.
-3. **Relay (nostr) tab + admin.** Relay status block: enabled/port from
+3. **Relay (nostr) tab + admin + chat.** Relay status block: enabled/port from
    repo config, the NIP-11 document we serve (name, software, supported
    NIPs, max message), stored event count (`ipfs_nostr_store_count`),
    connection count when available. Admin actions behind a confirm
    keystroke: enable/disable relay, change relay port, open the crawl
    catalog (`ipfs nostr crawl --report` data) as a read-only sub-view.
+   Chat tab (nostui-style layout, see docs/PLAN_HYBRID_CHAT.md):
+   room sidebar, timeline with follow/pause, composer widget (shared
+   with the phase-2 pubsub composer), per-relay status footer; the
+   gossipsub↔nostr hybrid bridge is the daemon-side dependency.
 4. **Polish.** Theming (dark default + a light), sparkline bandwidth +
    repo-size widgets (the phase-2 counters become time series in-app),
    `~/.cipfs-tui.toml` config (refresh rate, relay set, theme), and CI
