@@ -42,7 +42,8 @@ static void print_help(FILE* out) {
 	fprintf(out, "  log <dir|cid> Walk the commit history (oneline)\n");
 	fprintf(out, "  checkout <cid|/ipns/name> <dir>  Recreate a committed tree\n");
 	fprintf(out, "  dag           CAR import/export; dag put/get (dag-cbor, kubo-parity)\n");
-	fprintf(out, "  tui           Live node dashboard\n");
+	/* "tui" verb disabled — see the dispatch in parse_args */
+	/* fprintf(out, "  tui           Live node dashboard\n"); */
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
 	fprintf(out, "  id            Show IPFS node identity\n");
 	fprintf(out, "  object get    Get a dag object\n");
@@ -190,7 +191,7 @@ static int print_verb_help(const char* verb) {
 "  identify/ping/bitswap/kad/gossipsub/relay/autonat/dcutr handlers,\n"
 "  legacy API (Addresses.API) + kubo RPC (:5011), gateway\n"
 "  (Addresses.Gateway), mDNS, autorelay, and the nostr relay when\n"
-"  Nostr.Relay.Enabled. Stop with 'c-ipfs shutdown' or the TUI's x key.\n" },
+"  Nostr.Relay.Enabled. Stop with 'c-ipfs shutdown'.\n" },
 		{ "add",
 "USAGE\n  c-ipfs add [-r] [--ignore-rules-path <file>] <path>\n\n"
 "  Add a file or directory; prints kubo-identical CIDs. Honors\n"
@@ -331,9 +332,15 @@ int parse_arguments(int argc, char** argv) {
 	if (strcmp("dag", argv[index]) == 0) {
 		return DAG;
 	}
+	/* 'tui' verb disabled (designer, 2026-12-09): the C tuibox dashboard
+	 * stays in the tree — FROZEN, unreachable from the CLI. The ratatui
+	 * TUI (cipfs-tui) is the supported dashboard. Re-enable by restoring
+	 * this block (and the case below). */
+	/*
 	if (strcmp("tui", argv[index]) == 0) {
 		return TUI;
 	}
+	*/
 	if (strcmp("version", argv[index]) == 0) {
 		return VERSION;
 	}
@@ -473,9 +480,11 @@ int main(int argc, char** argv) {
 			case (DAG):
 				retVal = ipfs_dag(argc, argv);
 				break;
+			/*
 			case (TUI):
 				retVal = ipfs_tui(argc, argv);
 				break;
+			*/
 			case (VERSION):
 				printf("c-ipfs version %s\n", C_IPFS_VERSION);
 #ifndef C_IPFS_COMMIT
