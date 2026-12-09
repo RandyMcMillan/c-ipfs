@@ -68,6 +68,22 @@
 #   empty-value + directory guards, CIPFS_BITSWAP_GETBLOCK_TIMEOUT, add
 #   output kubo parity. Gate: test_cross_node_cat_loopback.sh (1.5MB
 #   cross-node cat sha256-verified in ~14s).
+#
+#   LAN follow-up RESOLVED 2026-12-09 (c-libp2p 8843c9d). Two stacked
+#   artifacts confounded the first MM runs: (a) TWO daemons ended up
+#   bound to the same swarm/API ports (SO_REUSEADDR lets the duplicate
+#   bind "succeed") — wants landed on one process, answers came from the
+#   other process's stale repo; ALWAYS `pgrep -f "main/ipfs"` and kill
+#   by pid before starting a test daemon, and assert exactly one process
+#   after start. (b) with one daemon per side, answers just over the 256
+#   KiB yamux initial window arrived with a zero-filled ~40-byte tail:
+#   the stream writer returned "would block" instead of waiting for
+#   WINDOW_UPDATE, the sender truncated + closed, and the receiver's
+#   framed-read fallback delivered the partial body as complete
+#   (rehash mismatch -> has_block want_match=MISS). yamux_stream_write
+#   now blocks on a per-stream window_cond for credit. Verified
+#   BPro<->M1 both directions: 1.5MB cat sha256-match in 17s, reverse
+#   1.2MB in 10s.
 set -u
 
 CIPFS=${CIPFS:-c-ipfs}
