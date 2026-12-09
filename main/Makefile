@@ -91,6 +91,7 @@ OBJS = main.o \
 	../util/weeble.o \
 	../bitcoin/btc_cadence.o ../bitcoin/btc_relay.o \
 	../nostr/event.o ../nostr/tag.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o ../nostr/crawl.o \
+	../nostr/nip04.o \
 	../rbsr/rbsr.o \
 	../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o
 

@@ -16,6 +16,8 @@
 #include "ipfs/nostr/kind.h"
 #include "ipfs/nostr/pip.h"
 #include "ipfs/nostr/nostr_client.h"
+#include "ipfs/nostr/nip04.h"
+#include "ipfs/nostr/nip44.h"
 #include "ipfs/rbsr.h"
 #include "ipfs/crypto/hex.h"
 #include "ipfs/crypto/sha256.h"
@@ -112,6 +114,16 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "  req [--author <hex>] [--kind <n>]... [--since <ts>] [--limit <n>]\n");
     fprintf(out, "          [--relay <url>]...       Stream events (NIP-01 REQ) until EOSE;\n");
     fprintf(out, "                                   one event JSON per line on stdout\n");
+    fprintf(out, "  dm send --to <hex pubkey> (--text <msg>|--file <path>)\n");
+    fprintf(out, "          [--kind 4|44] [--relay <url>]...\n");
+    fprintf(out, "                                   Encrypted DM (NIP-04 default; 44 =\n");
+    fprintf(out, "                                   NIP-44); signed JSON on stdout, then\n");
+    fprintf(out, "                                   published to each --relay\n");
+    fprintf(out, "  dm recv [--with <hex pubkey>] [--limit <n>] [--relay <url>]...\n");
+    fprintf(out, "                                   Fetch + decrypt DMs addressed to this\n");
+    fprintf(out, "                                   identity (kinds 4 + 44): one\n");
+    fprintf(out, "                                   \"<sender-pubkey> <kind> <plaintext>\"\n");
+    fprintf(out, "                                   line per decrypted DM on stdout\n");
     fprintf(out, "  crawl [--relays <file>] [--shitlist <file>] [--workers N]\n");
     fprintf(out, "        [--timeout <ms>] [--limit N] [--discover] [--no-ingest]\n");
     fprintf(out, "        [--report] [--export] [--publish]\n");
@@ -210,6 +222,106 @@ static int weak_verify_json(void *ctx, const char *json)
     secp256k1_xonly_pubkey xonly;
     if (!secp256k1_xonly_pubkey_parse((secp256k1_context*)ctx, &xonly, pubkey)) return 0;
     return secp256k1_schnorrsig_verify((secp256k1_context*)ctx, sig, id, 32, &xonly);
+}
+
+/* ---- `dm recv` support ---------------------------------------------------
+ * Extract a JSON string field ("key":"value") and unescape it in place
+ * (\" \\ \n — enough for DM text; other escapes pass through verbatim). */
+static int json_extract_string(const char *json, const char *key, char *out, size_t out_cap)
+{
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    size_t o = 0;
+    while (*p && *p != '"' && o + 1 < out_cap) {
+        if (*p == '\\' && p[1]) {
+            if (p[1] == 'n') { out[o++] = '\n'; p += 2; continue; }
+            out[o++] = p[1];
+            p += 2;
+            continue;
+        }
+        out[o++] = *p++;
+    }
+    out[o] = 0;
+    return 1;
+}
+
+static int json_extract_int(const char *json, const char *key, int *out)
+{
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\":", key);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    *out = atoi(p);
+    return 1;
+}
+
+struct DmRecvCtx {
+    void *secp;
+    const unsigned char *seckey;
+    const unsigned char *with; /* optional sender filter (32B) */
+    int ok;
+    int fail;
+};
+
+/* One event JSON per call from ipfs_nostr_relay_query: decrypt and print. */
+static void dm_recv_cb(const char *event_json, void *vctx)
+{
+    struct DmRecvCtx *rctx = (struct DmRecvCtx *)vctx;
+    char sender_hex[65] = {0};
+    char content[60001] = {0};
+    int kind = 0;
+    if (!json_extract_string(event_json, "pubkey", sender_hex, sizeof(sender_hex)) ||
+        !json_extract_string(event_json, "content", content, sizeof(content)) ||
+        !json_extract_int(event_json, "kind", &kind))
+        return;
+    if (kind != 4 && kind != 44)
+        return;
+    unsigned char sender_pk[32];
+    if (!hex_decode(sender_hex, 64, sender_pk, 32))
+        return;
+    if (rctx->with && memcmp(sender_pk, rctx->with, 32) != 0)
+        return;
+
+    char *plain = NULL;
+    int ok = 0;
+    if (kind == 4) {
+        ok = ipfs_nostr_nip04_decrypt(rctx->secp, rctx->seckey, sender_pk, content, &plain);
+    } else {
+        static unsigned char decbuf[60000];
+        unsigned char *dec = NULL;
+        uint16_t dlen = 0;
+        if (nip44_decrypt(rctx->secp, sender_pk, rctx->seckey,
+                          content, (int)strlen(content),
+                          decbuf, sizeof(decbuf), &dec, &dlen) == NIP44_OK && dec != NULL) {
+            plain = (char*)malloc((size_t)dlen + 1);
+            if (plain) {
+                memcpy(plain, dec, dlen);
+                plain[dlen] = 0;
+                ok = 1;
+            }
+        }
+    }
+    if (ok && plain != NULL) {
+        /* one logical line per DM: newlines in the body are escaped so the
+         * output stays pipeable (one DM = one line for jq/log drains) */
+        printf("%s %d ", sender_hex, kind);
+        for (char *s = plain; *s; s++)
+            putchar(*s == '\n' ? ' ' : *s);
+        putchar('\n');
+        rctx->ok++;
+    } else {
+        fprintf(stderr, "undecryptable DM kind=%d from %s (content %zu chars)\n",
+                kind, sender_hex, strlen(content));
+        rctx->fail++;
+    }
+    if (plain) {
+        ipfs_crypto_secure_wipe(plain, strlen(plain));
+        free(plain);
+    }
 }
 
 int ipfs_nostr(int argc, char** argv) {
@@ -769,6 +881,31 @@ int ipfs_nostr(int argc, char** argv) {
         else { printf("FAIL: RBSR fingerprint\n"); pass = 0; }
         rbsr_set_free(&tset);
 
+        /* Test 3: NIP-04 encrypt -> decrypt roundtrip (two throwaway keys).
+         * Caught the 2026-12-09 dm recv regression where every kind-4 DM
+         * read back as undecryptable through the CLI path. */
+        {
+            struct NostrKey k1, k2;
+            char *tpayload = NULL, *tplain = NULL;
+            if (!ipfs_nostr_key_generate(ctx, &k1) || !ipfs_nostr_key_generate(ctx, &k2)) {
+                printf("FAIL: nip04 keygen\n"); pass = 0;
+            } else if (!ipfs_nostr_nip04_encrypt(ctx, k1.seckey, k2.pubkey,
+                                                 "mm-dm-roundtrip", &tpayload)) {
+                printf("FAIL: nip04 encrypt\n"); pass = 0;
+            } else if (!ipfs_nostr_nip04_decrypt(ctx, k2.seckey, k1.pubkey,
+                                                 tpayload, &tplain)) {
+                printf("FAIL: nip04 decrypt\n"); pass = 0;
+            } else if (strcmp(tplain, "mm-dm-roundtrip") != 0) {
+                printf("FAIL: nip04 plaintext mismatch\n"); pass = 0;
+            } else {
+                printf("PASS: nip04 roundtrip\n");
+            }
+            if (tpayload) { free(tpayload); }
+            if (tplain) { ipfs_crypto_secure_wipe(tplain, strlen(tplain)); free(tplain); }
+            ipfs_crypto_secure_wipe(k1.seckey, sizeof(k1.seckey));
+            ipfs_crypto_secure_wipe(k2.seckey, sizeof(k2.seckey));
+        }
+
         printf("=== %s ===\n", pass ? "ALL PASSED" : "SOME FAILED");
         ret = pass;
     }
@@ -1008,6 +1145,168 @@ int ipfs_nostr(int argc, char** argv) {
             }
         } else {
             ret = 1;
+        }
+    }
+    else if (strcmp(subcmd, "dm") == 0) {
+        /* NIP-04 / NIP-44 encrypted DMs. send: encrypt --text (or --file)
+         * to --to, sign, print, publish per --relay. recv: REQ kinds [4,44]
+         * #p=<our pubkey>, decrypt each, print sender/kind/plaintext lines. */
+        const char *action = argc > 3 ? argv[3] : NULL;
+        if (!action || (strcmp(action, "send") != 0 && strcmp(action, "recv") != 0)) {
+            fprintf(stderr, "Error: dm expects 'send' or 'recv'\n");
+            goto cleanup;
+        }
+        if (strcmp(action, "send") == 0) {
+            const char *to_hex = get_arg(argc, argv, "--to");
+            const char *text = get_arg(argc, argv, "--text");
+            const char *file = get_arg(argc, argv, "--file");
+            const char *kind_s = get_arg(argc, argv, "--kind");
+            int kind = kind_s ? atoi(kind_s) : 4;
+            if (kind != 4 && kind != 44) {
+                fprintf(stderr, "Error: --kind must be 4 (NIP-04) or 44 (NIP-44)\n");
+                goto cleanup;
+            }
+            if (!to_hex || !ipfs_validate_hex_string(to_hex, 64)) {
+                fprintf(stderr, "Error: --to requires the recipient's 64-hex pubkey\n");
+                goto cleanup;
+            }
+            if (!text && !file) {
+                fprintf(stderr, "Error: --text or --file required\n");
+                goto cleanup;
+            }
+            unsigned char to_pk[32];
+            if (!hex_decode(to_hex, 64, to_pk, 32)) {
+                fprintf(stderr, "Error: invalid --to pubkey\n");
+                goto cleanup;
+            }
+
+            char *plaintext = NULL;
+            if (file) {
+                FILE *pf = fopen(file, "rb");
+                if (!pf) { fprintf(stderr, "Error: cannot open %s\n", file); goto cleanup; }
+                fseek(pf, 0, SEEK_END);
+                long psz = ftell(pf);
+                fseek(pf, 0, SEEK_SET);
+                if (psz < 0 || psz > 60000) {
+                    fprintf(stderr, "Error: --file must be 0-60000 bytes\n");
+                    fclose(pf);
+                    goto cleanup;
+                }
+                plaintext = (char*)malloc((size_t)psz + 1);
+                if (!plaintext) { fclose(pf); goto cleanup; }
+                size_t rd = fread(plaintext, 1, (size_t)psz, pf);
+                plaintext[rd] = 0;
+                fclose(pf);
+            } else {
+                plaintext = strdup(text);
+                if (!plaintext) goto cleanup;
+            }
+
+            char *payload = NULL;
+            int enc_ok = 0;
+            if (kind == 4) {
+                enc_ok = ipfs_nostr_nip04_encrypt(ctx, key.seckey, to_pk, plaintext, &payload);
+            } else {
+                /* nip44_encrypt returns *out pointing INTO the caller's buf
+                 * (base64 is written at the cursor's end, not malloc'd) —
+                 * copy it to the heap before encbuf's scope ends. */
+                unsigned char encbuf[70000];
+                char *inner = NULL;
+                ssize_t out_len = 0;
+                if (nip44_encrypt(ctx, key.seckey, to_pk,
+                                  (const unsigned char*)plaintext,
+                                  (uint16_t)strlen(plaintext),
+                                  encbuf, sizeof(encbuf), &inner, &out_len) == NIP44_OK &&
+                    inner != NULL && out_len > 0) {
+                    payload = (char*)malloc((size_t)out_len + 1);
+                    if (payload != NULL) {
+                        memcpy(payload, inner, (size_t)out_len);
+                        payload[out_len] = 0;
+                        enc_ok = 1;
+                    }
+                }
+            }
+            ipfs_crypto_secure_wipe(plaintext, strlen(plaintext));
+            free(plaintext);
+            if (!enc_ok || !payload) {
+                fprintf(stderr, "Error: encryption failed\n");
+                free(payload);
+                goto cleanup;
+            }
+
+            ipfs_nostr_event_init(&ev);
+            ev.kind = kind;
+            ipfs_nostr_event_set_content(&ev, payload);
+            free(payload);
+            char ptag[65];
+            strncpy(ptag, to_hex, 64);
+            ptag[64] = '\0';
+            ipfs_nostr_tags_add(&ev.tags, "p", ptag);
+            memcpy(ev.pubkey, key.pubkey, 32);
+            unsigned char nbuf[4096];
+            if (!ipfs_nostr_event_commit(&ev, nbuf, sizeof(nbuf)) ||
+                !ipfs_nostr_event_sign(ctx, &key, &ev)) {
+                fprintf(stderr, "Error: failed to sign DM\n");
+                goto cleanup;
+            }
+            if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+                fprintf(stderr, "Error: failed to serialize DM\n");
+                goto cleanup;
+            }
+            printf("%s\n", json_buf);
+            ret = 1;
+            publish_to_relays(argc, argv, json_buf);
+        } else {
+            /* recv: filter kinds [4,44] tagged p=<our pubkey>; --with narrows
+             * to one sender (authors). Decrypts with the identity key. */
+            const char *with = get_arg(argc, argv, "--with");
+            const char *limit = get_arg(argc, argv, "--limit");
+            unsigned char with_pk[32];
+            if (with && (!ipfs_validate_hex_string(with, 64) || !hex_decode(with, 64, with_pk, 32))) {
+                fprintf(stderr, "Error: --with expects a 64-hex pubkey\n");
+                goto cleanup;
+            }
+            char our_hex[65];
+            hex_encode(key.pubkey, 32, our_hex, sizeof(our_hex));
+            our_hex[64] = '\0';
+
+            struct DmRecvCtx rctx;
+            rctx.secp = ctx;
+            rctx.seckey = key.seckey;
+            rctx.with = with ? with_pk : NULL;
+            rctx.ok = 0;
+            rctx.fail = 0;
+
+            char filter[1200];
+            if (with)
+                snprintf(filter, sizeof(filter),
+                         "{\"kinds\":[4,44],\"authors\":[\"%s\"],\"#p\":[\"%s\"],\"limit\":%s}",
+                         with, our_hex, limit ? limit : "20");
+            else
+                snprintf(filter, sizeof(filter),
+                         "{\"kinds\":[4,44],\"#p\":[\"%s\"],\"limit\":%s}",
+                         our_hex, limit ? limit : "20");
+
+            const char *req_relays[4];
+            int nreq = 0;
+            for (int i = 2; i < argc - 1 && nreq < 4; i++) {
+                if (strcmp(argv[i], "--relay") == 0)
+                    req_relays[nreq++] = argv[i + 1];
+            }
+            if (nreq == 0)
+                req_relays[nreq++] = "wss://offchain.pub";
+            int queried = 0;
+            for (int r = 0; r < nreq; r++) {
+                int got = ipfs_nostr_relay_query(req_relays[r], filter, dm_recv_cb, &rctx);
+                if (got < 0) {
+                    fprintf(stderr, "%s: query failed (connect/timeout)\n", req_relays[r]);
+                    continue;
+                }
+                fprintf(stderr, "%s: %d event(s)\n", req_relays[r], got);
+                queried++;
+            }
+            fprintf(stderr, "decrypted %d DM(s), %d undecryptable\n", rctx.ok, rctx.fail);
+            ret = (queried > 0 && rctx.ok > 0) ? 1 : 0;
         }
     }
     else {
