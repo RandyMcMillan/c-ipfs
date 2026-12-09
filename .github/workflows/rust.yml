@@ -72,7 +72,7 @@ jobs:
         # the tui module + TestBackend tests are feature-gated; without
         # this leg a ratatui-side breakage ships silently (the default
         # test run compiles them out)
-        run: cargo test --workspace --features tui
+        run: cargo test --manifest-path rust/Cargo.toml --workspace --features tui
 
   # Dogfood the reusable installer: a crates.io consumer on a stock runner
   # (no C toolchain, no repo build) gets the release bytes via binstall.
