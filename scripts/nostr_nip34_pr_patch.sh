@@ -109,7 +109,7 @@ for EVENT_FILE in "${REPO_EVENT_FILE}" "${PATCH_EVENT_FILE}"; do
 done
 
 RELAY_ARGS=()
-for relay in ${NOSTR_RELAYS:-wss://relay.damus.io wss://relay.nostr.info}; do
+for relay in ${NOSTR_RELAYS:-wss://offchain.pub ws://209.38.92.146:7777}; do
     RELAY_ARGS+=(--relay "$relay")
 done
 

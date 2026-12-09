@@ -20,7 +20,7 @@ RUN_TESTS=1
 OUTPUT_DIR="${TMPDIR:-/tmp}/c-ipfs-nostr"
 TEST_NAMES=("test_api_gateway_ipns" "test_namesys_verify_ipns_record_rsa" "test_ffi_unixfs_add_bytes_with_progress")
 if [ -n "${NOSTR_TESTS:-}" ]; then read -ra TEST_NAMES <<< "${NOSTR_TESTS}"; fi
-RELAYS="${NOSTR_RELAYS:-wss://relay.damus.io wss://relay.nostr.info}"
+RELAYS="${NOSTR_RELAYS:-wss://offchain.pub ws://209.38.92.146:7777}"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
