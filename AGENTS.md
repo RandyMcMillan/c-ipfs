@@ -161,6 +161,11 @@ Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`
 - Heap structs usually have matching `*_new()` and `*_free()` pairs.
 - Naming: `ipfs_<module>_<action>_<target>()`, structs are `PascalCase`.
 - Repo version target is `18`; older repos may require migration.
+- Version bumps: `VERSION`, the rust workspace `Cargo.toml`, the
+  `cipfs-sys` dep pin, `cipfs-sys/build.rs` (LIBIPFS_RELEASE), the TUI
+  version strings, AND `rust/Cargo.lock` all ride the SAME commit —
+  release.yml builds the tag with `--locked`, and a tag whose lock file
+  predates the bump fails every build leg (v0.4.4 first-tag failure).
 - **Status reports must always print protocol status.** Every status
   summary — end of session, release prep, standing check-ins — includes a
   Protocol section: what's verified working, what's known-broken (with
