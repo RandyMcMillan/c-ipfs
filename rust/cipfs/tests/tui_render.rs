@@ -13,6 +13,7 @@ struct MockClient {
     peers: Vec<String>,
     topics: Vec<String>,
     logs: Vec<String>,
+    bw: (u64, u64),
 }
 
 impl Client for MockClient {
@@ -27,6 +28,23 @@ impl Client for MockClient {
     }
     fn poll_logs(&self) -> Vec<String> {
         self.logs.clone()
+    }
+    fn bw_totals(&self) -> (u64, u64) {
+        self.bw
+    }
+}
+
+impl Default for MockClient {
+    fn default() -> Self {
+        MockClient {
+            peers: vec![
+                "12D3KooWPeerA /ip4/10.0.0.1/tcp/4001".into(),
+                "12D3KooWPeerB /ip4/10.0.0.2/tcp/4001".into(),
+            ],
+            topics: vec!["cipfs-tui".into(), "test-topic".into()],
+            logs: vec!["[INFO] boot".into()],
+            bw: (1536, 2048),
+        }
     }
 }
 
@@ -45,14 +63,7 @@ fn render(app: &mut App, w: u16, h: u16) -> String {
 }
 
 fn fixture_app() -> App {
-    let client = MockClient {
-        peers: vec![
-            "12D3KooWPeerA /ip4/10.0.0.1/tcp/4001".into(),
-            "12D3KooWPeerB /ip4/10.0.0.2/tcp/4001".into(),
-        ],
-        topics: vec!["cipfs-tui".into(), "test-topic".into()],
-        logs: vec!["[INFO] boot".into()],
-    };
+    let client = MockClient::default();
     let mut app = App::new(client.node_info());
     app.on_tick(&client);
     app
@@ -82,8 +93,7 @@ fn swarm_tab_lists_peers_with_count() {
 fn swarm_empty_state() {
     let client = MockClient {
         peers: vec![],
-        topics: vec![],
-        logs: vec![],
+        ..Default::default()
     };
     let mut app = App::new(vec![]);
     app.tab = Tab::Swarm;
@@ -162,4 +172,31 @@ fn ring_buffers_cap_at_500() {
     }
     assert_eq!(app.logs().len(), 500, "logs capped");
     assert_eq!(app.logs().front().map(String::as_str), Some("l100"));
+}
+
+#[test]
+fn node_tab_shows_wire_counters() {
+    let mut app = fixture_app();
+    app.tab = Tab::Node;
+    assert_eq!(app.bw_totals(), (1536, 2048), "mock counters flow");
+    let out = render(&mut app, 80, 24);
+    assert!(out.contains("net in:"), "net-in row:\n{out}");
+    assert!(out.contains("1.5 KiB"), "human-readable in:\n{out}");
+    assert!(out.contains("net out:"), "net-out row:\n{out}");
+    assert!(out.contains("2.0 KiB"), "human-readable out:\n{out}");
+}
+
+#[test]
+fn help_overlay_toggles_and_consumes_keys() {
+    let mut app = fixture_app();
+    assert!(!app.show_help());
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('?')));
+    assert!(app.show_help(), "? opens the overlay");
+    let out = render(&mut app, 80, 24);
+    assert!(out.contains("cipfs-tui keybinds"), "help title:\n{out}");
+    assert!(out.contains("Tab / 1-4"), "bindings listed:\n{out}");
+    // q while the overlay is up dismisses, does NOT quit
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('q')));
+    assert!(!app.show_help(), "overlay dismissed");
+    assert!(app.on_key(crossterm::event::KeyCode::Char('q')), "q now quits");
 }

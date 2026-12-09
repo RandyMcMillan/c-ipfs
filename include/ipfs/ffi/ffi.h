@@ -193,6 +193,14 @@ int64_t ipfs_ffi_node_add_static(uint64_t handle, const char* prefix, const char
  */
 char* ipfs_ffi_get_logs(void);
 
+/**
+ * Process-global v2 wire counters (libp2p_yamux_bw_totals): payload bytes
+ * served by yamux streams, in and out. Cumulative since process start.
+ * No handle — the counters are process-wide by design (#42c); any embedded
+ * node's TUI/sidecar reads the same totals. Returns 1 on success.
+ */
+int ipfs_ffi_bw_totals(uint64_t* total_in, uint64_t* total_out);
+
 /* ---------------------------------------------------------------------------
  * Commands (#49 phase 4)
  * --------------------------------------------------------------------------- */

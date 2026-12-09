@@ -135,6 +135,7 @@ extern "C" {
 
     // Logs (process-global ring)
     pub fn ipfs_ffi_get_logs() -> *mut c_char;
+    pub fn ipfs_ffi_bw_totals(total_in: *mut u64, total_out: *mut u64) -> i32;
 
     // Generic command dispatch (argv WITHOUT the leading "ipfs" token)
     pub fn ipfs_ffi_run_command_on_node(

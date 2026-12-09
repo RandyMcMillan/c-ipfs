@@ -151,6 +151,19 @@ pub fn get_logs() -> String {
     unsafe { take_string(sys::ipfs_ffi_get_logs()).unwrap_or_default() }
 }
 
+/// Process-global v2 wire counters (yamux payload bytes in/out, cumulative
+/// since process start). Same totals for every in-process node (#42c).
+pub fn bw_totals() -> (u64, u64) {
+    let mut a: u64 = 0;
+    let mut b: u64 = 0;
+    let ok = unsafe { sys::ipfs_ffi_bw_totals(&mut a, &mut b) };
+    if ok == 1 {
+        (a, b)
+    } else {
+        (0, 0)
+    }
+}
+
 /// A running in-process c-ipfs node. Stops on `Drop`.
 #[cfg(feature = "tui")]
 pub mod tui;

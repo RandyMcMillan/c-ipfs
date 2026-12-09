@@ -28,6 +28,8 @@ pub trait Client {
     fn topics(&self) -> Vec<String>;
     /// Log lines emitted since the last poll (the crate drains on read).
     fn poll_logs(&self) -> Vec<String>;
+    /// Process-global v2 wire counters: (bytes in, bytes out), cumulative.
+    fn bw_totals(&self) -> (u64, u64);
 }
 
 /// Real client over an in-process `cipfs::Node`.
@@ -102,5 +104,9 @@ impl Client for CipfsClient<'_> {
 
     fn poll_logs(&self) -> Vec<String> {
         crate::get_logs().lines().map(|l| l.to_string()).collect()
+    }
+
+    fn bw_totals(&self) -> (u64, u64) {
+        crate::bw_totals()
     }
 }

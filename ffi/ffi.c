@@ -1907,6 +1907,19 @@ char* ipfs_ffi_get_logs(void) {
     return s;
 }
 
+int ipfs_ffi_bw_totals(uint64_t* total_in, uint64_t* total_out) {
+    /* process-global yamux payload counters (#42c); declared here (the v2
+     * conn header is not on this TU's include path) — must match
+     * c-libp2p/v2/include/libp2p/conn/yamux.h */
+    extern void libp2p_yamux_bw_totals(unsigned long long*, unsigned long long*);
+    if (total_in == NULL || total_out == NULL)
+        return 0;
+    libp2p_yamux_bw_totals((unsigned long long*)total_in,
+                           (unsigned long long*)total_out);
+    clear_error();
+    return 1;
+}
+
 /* ---------------------------------------------------------------------------
  * Commands (#49 phase 4)
  * --------------------------------------------------------------------------- */
