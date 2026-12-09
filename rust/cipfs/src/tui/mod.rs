@@ -77,11 +77,73 @@ pub struct App {
     msg_state: ListState,
     logs: VecDeque<String>,
     log_state: ListState,
+    /// Log severity filter: None shows everything, else minimum severity
+    /// ('i' info+, 'w' warn+, 'e' error) — lines below the floor are hidden.
+    log_level: Option<char>,
+    /// Log source ([tag]) filter; None = all sources seen in the ring.
+    log_source: Option<String>,
+    /// Follow mode: selection snaps to the newest line on arrival.
+    log_follow: bool,
     /// Process-global wire counters (yamux payload bytes), last poll.
     bw_in: u64,
     bw_out: u64,
     /// `?` keybind help overlay.
     show_help: bool,
+}
+
+/// Severity floor rank for the level cycle: d(EBUG) < i < w < e.
+/// The floor filter keeps lines with rank >= floor rank.
+fn level_rank(c: char) -> u8 {
+    match c {
+        'e' => 3,
+        'w' => 2,
+        'i' => 1,
+        _ => 0, // 'd' debug/trace sit below the info floor
+    }
+}
+
+/// Best-effort severity classification of one log line: the first
+/// level-looking [TAG] wins, defaulting to info. Our emitters use
+/// `[INFO]`, `[WARN]`, `[Error]`, `[DEBUG]` (DBG_SCOPE) among others.
+fn log_level(line: &str) -> char {
+    let up = line.to_ascii_uppercase();
+    for tag in [
+        "[FATAL", "[ERROR", "[ERR]", "[WARN", "[DEBUG", "[TRACE", "[INFO",
+    ] {
+        if up.contains(tag) {
+            return match tag {
+                "[FATAL" | "[ERROR" | "[ERR]" => 'e',
+                "[WARN" => 'w',
+                "[DEBUG" | "[TRACE" => 'd',
+                _ => 'i',
+            };
+        }
+    }
+    'i'
+}
+
+/// Best-effort source tag: the first bracketed token that is not a
+/// pure level word (level words carry no routing information).
+fn log_source(line: &str) -> Option<String> {
+    let open = line.find('[')?;
+    let close = line[open..].find(']')? + open;
+    let tag = &line[open + 1..close];
+    if tag.is_empty() {
+        return None;
+    }
+    let up = tag.to_ascii_uppercase();
+    let is_level = matches!(up.as_str(), "INFO" | "INFORMATION")
+        || up.starts_with("WARN")
+        || up.starts_with("ERR")
+        || up.starts_with("FATAL")
+        || up.starts_with("DEBUG")
+        || up.starts_with("TRACE");
+    if is_level {
+        // skip the level tag, look for a source tag after it
+        log_source(&line[close + 1..])
+    } else {
+        Some(tag.to_string())
+    }
 }
 
 fn human_bytes(n: u64) -> String {
@@ -110,6 +172,9 @@ impl App {
             msg_state: ListState::default(),
             logs: VecDeque::new(),
             log_state: ListState::default(),
+            log_level: None,
+            log_source: None,
+            log_follow: true,
             bw_in: 0,
             bw_out: 0,
             show_help: false,
@@ -127,6 +192,60 @@ impl App {
         for line in client.poll_logs() {
             push_ring(&mut self.logs, line);
         }
+        self.sync_log_follow();
+    }
+
+    /// Follow mode: snap the log selection to the newest visible line.
+    /// Called after any log append (tick poll or test push).
+    fn sync_log_follow(&mut self) {
+        if !self.log_follow {
+            return;
+        }
+        let last = self.visible_logs().len().checked_sub(1);
+        self.log_state.select(last);
+    }
+
+    /// The log lines passing the active level/source filters, in order.
+    pub fn visible_logs(&self) -> Vec<&String> {
+        self.logs
+            .iter()
+            .filter(|l| {
+                let lvl_ok = match self.log_level {
+                    None => true,
+                    Some(f) => level_rank(log_level(l)) >= level_rank(f),
+                };
+                let src_ok = match &self.log_source {
+                    None => true,
+                    Some(s) => log_source(l).as_deref() == Some(s.as_str()),
+                };
+                lvl_ok && src_ok
+            })
+            .collect()
+    }
+
+    /// Distinct source tags currently in the ring, sorted (cycle order).
+    pub fn log_sources(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .logs
+            .iter()
+            .filter_map(|l| log_source(l))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        v.sort();
+        v
+    }
+
+    pub fn log_level_filter(&self) -> Option<char> {
+        self.log_level
+    }
+
+    pub fn log_source_filter(&self) -> Option<&str> {
+        self.log_source.as_deref()
+    }
+
+    pub fn log_follow(&self) -> bool {
+        self.log_follow
     }
 
     /// Feed one pubsub message (the binary's pump thread owns the wire).
@@ -137,6 +256,7 @@ impl App {
     /// Feed raw log lines (tests; the real path is on_tick's poll_logs).
     pub fn push_log(&mut self, line: String) {
         push_ring(&mut self.logs, line);
+        self.sync_log_follow();
     }
 
     /// Handle one key press. Returns true when the app should quit.
@@ -158,15 +278,52 @@ impl App {
             KeyCode::Char('4') => self.tab = Tab::Logs,
             KeyCode::Char('j') | KeyCode::Down => self.scroll(1),
             KeyCode::Char('k') | KeyCode::Up => self.scroll(-1),
+            // logs tab: l cycles the severity floor, s cycles the source
+            // tag, f toggles follow (freezes the selection for j/k)
+            KeyCode::Char('l') if self.tab == Tab::Logs => self.cycle_log_level(),
+            KeyCode::Char('s') if self.tab == Tab::Logs => self.cycle_log_source(),
+            KeyCode::Char('f') if self.tab == Tab::Logs => {
+                self.log_follow = !self.log_follow;
+                self.sync_log_follow();
+            }
             _ => {}
         }
         false
     }
 
+    fn cycle_log_level(&mut self) {
+        self.log_level = match self.log_level {
+            None => Some('i'),
+            Some('i') => Some('w'),
+            Some('w') => Some('e'),
+            _ => None,
+        };
+        self.sync_log_follow();
+    }
+
+    fn cycle_log_source(&mut self) {
+        let sources = self.log_sources();
+        self.log_source = match &self.log_source {
+            None if sources.is_empty() => None,
+            None => Some(sources[0].clone()),
+            Some(cur) => {
+                let pos = sources.iter().position(|s| s == cur);
+                match pos {
+                    Some(i) if i + 1 < sources.len() => Some(sources[i + 1].clone()),
+                    _ => None, // wrap back to all
+                }
+            }
+        };
+        self.sync_log_follow();
+    }
+
     fn scroll(&mut self, delta: i32) {
         match self.tab {
-            Tab::Pubsub => scroll_list(&mut self.msg_state, &self.messages, delta),
-            Tab::Logs => scroll_list(&mut self.log_state, &self.logs, delta),
+            Tab::Pubsub => scroll_list(&mut self.msg_state, self.messages.len(), delta),
+            Tab::Logs => {
+                let len = self.visible_logs().len();
+                scroll_list(&mut self.log_state, len, delta)
+            }
             _ => {}
         }
     }
@@ -205,21 +362,22 @@ impl App {
     }
 
     pub fn selected_log(&self) -> Option<&str> {
+        let visible = self.visible_logs();
         self.log_state
             .selected()
-            .and_then(|i| self.logs.get(i))
-            .map(String::as_str)
+            .and_then(|i| visible.get(i))
+            .map(|s| s.as_str())
     }
 }
 
-fn scroll_list<T>(state: &mut ListState, items: &VecDeque<T>, delta: i32) {
-    if items.is_empty() {
+fn scroll_list(state: &mut ListState, len: usize, delta: i32) {
+    if len == 0 {
         state.select(None);
         return;
     }
     let cur = state.selected().unwrap_or(0) as i32;
     let next = if delta >= 0 {
-        (cur + delta).min(items.len() as i32 - 1)
+        (cur + delta).min(len as i32 - 1)
     } else {
         (cur + delta).max(0)
     };
@@ -260,6 +418,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &mut App) {
             "",
             "  Tab / 1-4   switch tabs (Node / Swarm / Pubsub / Logs)",
             "  j / k       scroll the active list (messages, logs)",
+            "  l / s / f   logs: cycle severity floor / source tag / follow",
             "  ?           toggle this help",
             "  q           quit",
             "",
@@ -278,7 +437,11 @@ pub fn draw(f: &mut ratatui::Frame, app: &mut App) {
     match app.tab {
         Tab::Node => {
             let (bin, bout) = app.bw_totals();
-            let mut text: Vec<Line> = app.node_info.iter().map(|l| Line::from(l.clone())).collect();
+            let mut text: Vec<Line> = app
+                .node_info
+                .iter()
+                .map(|l| Line::from(l.clone()))
+                .collect();
             text.push(Line::from(""));
             text.push(Line::from(vec![
                 Span::styled("net in:  ", Style::default().dark_gray()),
@@ -311,8 +474,11 @@ pub fn draw(f: &mut ratatui::Frame, app: &mut App) {
         Tab::Pubsub => {
             let cols =
                 Layout::horizontal([Constraint::Length(24), Constraint::Min(1)]).split(chunks[1]);
-            let topics: Vec<ListItem> =
-                app.topics.iter().map(|t| ListItem::new(t.clone())).collect();
+            let topics: Vec<ListItem> = app
+                .topics
+                .iter()
+                .map(|t| ListItem::new(t.clone()))
+                .collect();
             f.render_widget(
                 List::new(topics).block(Block::default().borders(Borders::ALL).title(" Topics ")),
                 cols[0],
@@ -336,10 +502,27 @@ pub fn draw(f: &mut ratatui::Frame, app: &mut App) {
             );
         }
         Tab::Logs => {
-            let items: Vec<ListItem> = app.logs.iter().map(|l| ListItem::new(l.clone())).collect();
+            // clone the filtered view: the ring and the filter accessors
+            // borrow `app`, and the stateful render needs `&mut` for selection
+            let visible: Vec<String> = app.visible_logs().into_iter().cloned().collect();
+            let mut title = format!(" Logs ({}/{}) ", visible.len(), app.logs.len());
+            if let Some(l) = app.log_level_filter() {
+                title.push_str(&format!("level>={} ", l));
+            }
+            if let Some(s) = app.log_source_filter() {
+                title.push_str(&format!("src={} ", s));
+            }
+            if app.log_follow() {
+                title.push_str("[follow] ");
+            }
+            let items: Vec<ListItem> = if visible.is_empty() {
+                vec![ListItem::new("(no matching logs)".dark_gray())]
+            } else {
+                visible.iter().map(|l| ListItem::new(l.clone())).collect()
+            };
             f.render_stateful_widget(
                 List::new(items)
-                    .block(Block::default().borders(Borders::ALL).title(" Logs "))
+                    .block(Block::default().borders(Borders::ALL).title(title))
                     .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
                 chunks[1],
                 &mut app.log_state,

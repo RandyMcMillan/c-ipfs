@@ -75,7 +75,10 @@ fn node_tab_renders_identity() {
     app.tab = Tab::Node;
     let out = render(&mut app, 80, 24);
     assert!(out.contains("version: 0.4.4"), "node version shown:\n{out}");
-    assert!(out.contains("peer id: 12D3KooWMock"), "peer id shown:\n{out}");
+    assert!(
+        out.contains("peer id: 12D3KooWMock"),
+        "peer id shown:\n{out}"
+    );
     assert!(out.contains(" Node "), "node block titled:\n{out}");
 }
 
@@ -112,7 +115,10 @@ fn pubsub_tab_shows_topics_and_messages() {
     });
     let out = render(&mut app, 80, 24);
     assert!(out.contains("cipfs-tui"), "topic listed:\n{out}");
-    assert!(out.contains("12D3KooWFrom: hello tui"), "message rendered:\n{out}");
+    assert!(
+        out.contains("12D3KooWFrom: hello tui"),
+        "message rendered:\n{out}"
+    );
 }
 
 #[test]
@@ -198,5 +204,107 @@ fn help_overlay_toggles_and_consumes_keys() {
     // q while the overlay is up dismisses, does NOT quit
     assert!(!app.on_key(crossterm::event::KeyCode::Char('q')));
     assert!(!app.show_help(), "overlay dismissed");
-    assert!(app.on_key(crossterm::event::KeyCode::Char('q')), "q now quits");
+    assert!(
+        app.on_key(crossterm::event::KeyCode::Char('q')),
+        "q now quits"
+    );
+}
+
+// -- logs filters (docs/PLAN_TUI.md phase 2) -------------------------------
+
+fn log_fixture_app() -> App {
+    let client = MockClient::default();
+    let mut app = App::new(client.node_info());
+    app.on_tick(&client);
+    app.push_log("[INFO] [bitswap_network] want cid QmA".into());
+    app.push_log("[INFO] [dht_serve] peer found".into());
+    app.push_log("[WARN] [bitswap_network] slow peer".into());
+    app.push_log("[Error][v2_listen] handshake failed".into());
+    app.push_log("[DEBUG] [yamux] window update".into());
+    app
+}
+
+#[test]
+fn log_level_floor_hides_lower_severity() {
+    let mut app = log_fixture_app();
+    app.tab = Tab::Logs;
+    // floor: warn -> warn+error only, 2 of 5 lines
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('l'))); // -> info
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('l'))); // -> warn
+    assert_eq!(app.log_level_filter(), Some('w'));
+    let vis = app.visible_logs();
+    assert_eq!(vis.len(), 2, "warn+error survive:\n{vis:?}");
+    assert!(vis.iter().any(|l| l.contains("slow peer")));
+    assert!(vis.iter().any(|l| l.contains("handshake failed")));
+    // one more: errors only
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('l'))); // -> error
+    assert_eq!(app.visible_logs().len(), 1, "errors only");
+    // and wrap back to everything
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('l'))); // -> all
+    assert_eq!(app.log_level_filter(), None);
+    assert_eq!(app.visible_logs().len(), 6, "unfiltered ring (incl. boot)");
+}
+
+#[test]
+fn log_level_info_hides_debug() {
+    let mut app = log_fixture_app();
+    app.tab = Tab::Logs;
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('l'))); // info floor
+    let vis = app.visible_logs();
+    assert_eq!(vis.len(), 5, "debug line hidden at info floor:\n{vis:?}");
+    assert!(!vis.iter().any(|l| l.contains("window update")));
+}
+
+#[test]
+fn log_source_cycle_filters_by_tag() {
+    let mut app = log_fixture_app();
+    app.tab = Tab::Logs;
+    let sources = app.log_sources();
+    assert!(
+        sources.contains(&"bitswap_network".to_string())
+            && sources.contains(&"dht_serve".to_string())
+            && sources.contains(&"v2_listen".to_string())
+            && sources.contains(&"yamux".to_string()),
+        "distinct tags discovered: {sources:?}"
+    );
+    // cycle until bitswap_network
+    while app.log_source_filter() != Some("bitswap_network") {
+        assert!(!app.on_key(crossterm::event::KeyCode::Char('s')));
+    }
+    let vis = app.visible_logs();
+    assert_eq!(vis.len(), 2, "bitswap lines only:\n{vis:?}");
+    assert!(vis.iter().all(|l| l.contains("bitswap_network")));
+}
+
+#[test]
+fn log_follow_snaps_and_freezes_selection() {
+    let mut app = log_fixture_app();
+    app.tab = Tab::Logs;
+    // follow on (default): selection sits on the last line
+    assert!(app.log_follow());
+    assert_eq!(app.selected_log(), Some("[DEBUG] [yamux] window update"));
+    // f freezes; k moves selection off the tail and it stays put on new logs
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('f')));
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('k')));
+    let before = app.selected_log().map(str::to_string);
+    app.push_log("[INFO] [newsrc] brand new".into());
+    assert_eq!(app.selected_log().map(str::to_string), before, "frozen");
+    // re-enable follow: snaps to the newest line again
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('f')));
+    assert_eq!(app.selected_log(), Some("[INFO] [newsrc] brand new"));
+}
+
+#[test]
+fn logs_tab_title_shows_active_filters() {
+    let mut app = log_fixture_app();
+    app.tab = Tab::Logs;
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('l'))); // info floor
+    assert!(!app.on_key(crossterm::event::KeyCode::Char('l'))); // warn
+    let out = render(&mut app, 100, 24);
+    assert!(
+        out.contains("Logs (2/6)"),
+        "filtered count in title:\n{out}"
+    );
+    assert!(out.contains("level>=w"), "level floor in title:\n{out}");
+    assert!(out.contains("[follow]"), "follow marker:\n{out}");
 }
