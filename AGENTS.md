@@ -159,6 +159,7 @@ Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`
 
 ## Important conventions
 
+- ALL TUI work is in the rust ratatui implementation (designer, 2026-12-09, permanent). The `cipfs-tui` binary + `rust/cipfs/src/tui/` is the only growth surface; it is TestBackend-covered. The C tuibox dashboard (`cmd/ipfs/tui.c`) is frozen, its `tui` CLI verb is disabled (code stays, unreachable), and it must not be revived or extended — bugfixes only.
 - Functions return `1` on success and `0` on failure.
 - Heap structs usually have matching `*_new()` and `*_free()` pairs.
 - Naming: `ipfs_<module>_<action>_<target>()`, structs are `PascalCase`.
