@@ -365,6 +365,15 @@ static void watch_publish_add(const char* api, const char* topic, const char* ci
     curl_easy_cleanup(curl);
 }
 
+/* discard sink for response bodies we swallow (NULL WRITEFUNCTION does
+ * NOT discard: it makes curl fwrite() to WRITEDATA, and WRITEDATA NULL
+ * segfaults in flockfile as soon as the response has a body — the
+ * swarm/join crash against a live daemon). */
+static size_t watch_discard_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
+    (void)ptr; (void)userdata;
+    return size * nmemb;
+}
+
 /* join the topic association via the daemon's rendezvous loop (#51) */
 static void watch_join_topic(const char* api, const char* topic) {
     CURL* curl = curl_easy_init();
@@ -378,8 +387,7 @@ static void watch_join_topic(const char* api, const char* topic) {
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
     struct watch_resp r; memset(&r, 0, sizeof(r));
     /* swallow the response body (stdout stays add-lines only) */
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, NULL);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, NULL);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, watch_discard_write_cb);
     curl_easy_perform(curl);
     if (earg) curl_free(earg);
     curl_easy_cleanup(curl);
