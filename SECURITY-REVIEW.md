@@ -29,6 +29,12 @@
 - **Limit of proof:** The live request used the loopback-only instance API, not the daemon's default listener. The default daemon was not started because its source path binds to all IPv4 interfaces. The live test proves the unauthenticated route returns the key field locally; source inspection proves the daemon uses that handler and binds `0.0.0.0`. Off-host reachability still depends on firewall and network configuration.
 - **Recommended remediation:** Bind RPC to loopback by default and honor remote bind addresses only under an explicit safe policy. Require authentication for remote access and redact private-key material from configuration responses.
 
+## Remediation (shipped in v0.4.4, commit 1c3c6c1)
+
+- The legacy RPC listener binds `127.0.0.1` by default; `IPFS_RPC_BIND=0.0.0.0` (or `*` / `all`) opts into the previous public bind explicitly. This matches Kubo's localhost-only API default. The #49 per-node CoreAPI instances (FFI/embedder path) already had their own loopback guard and are unchanged.
+- `/api/v0/config/show` redacts the identity `PrivKey` value to `<redacted>` in-flight and fails closed (HTTP 500) if the value cannot be redacted safely. All other config fields pass through verbatim.
+- Regression gate: `test_api_kubo_rpc_config_show_redacted` (opt-in via `IPFS_RPC_PROOF_REPO`, loopback only) asserts the field is present but redacted. The proof test above is kept for the audit record; note it now captures the redacted response when run against v0.4.4+.
+
 ## Scope and limitations
 
 The source review examined daemon/API listeners and routes, gateway request handling and static-file serving, libp2p/Yamux/multistream/Secio parsing, DHT/IPNS and pubsub verification, and repository/filesystem plus CID/CAR/IPLD handling.
