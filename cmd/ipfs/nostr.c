@@ -263,6 +263,8 @@ struct DmRecvCtx {
     void *secp;
     const unsigned char *seckey;
     const unsigned char *with; /* optional sender filter (32B) */
+    const char *our_hex;       /* skip events not tagged p=<us> (relays often
+                                * ignore the #p filter for kind 4) */
     int ok;
     int fail;
 };
@@ -271,6 +273,13 @@ struct DmRecvCtx {
 static void dm_recv_cb(const char *event_json, void *vctx)
 {
     struct DmRecvCtx *rctx = (struct DmRecvCtx *)vctx;
+    /* client-side p-tag gate: only events actually addressed to us */
+    {
+        char ptag_pat[80];
+        snprintf(ptag_pat, sizeof(ptag_pat), "[\"p\",\"%s\"", rctx->our_hex);
+        if (strstr(event_json, ptag_pat) == NULL)
+            return;
+    }
     char sender_hex[65] = {0};
     char content[60001] = {0};
     int kind = 0;
@@ -1274,6 +1283,7 @@ int ipfs_nostr(int argc, char** argv) {
             rctx.secp = ctx;
             rctx.seckey = key.seckey;
             rctx.with = with ? with_pk : NULL;
+            rctx.our_hex = our_hex;
             rctx.ok = 0;
             rctx.fail = 0;
 
