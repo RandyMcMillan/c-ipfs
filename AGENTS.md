@@ -12,6 +12,8 @@ cd main && ./ipfs init
 
 Dependencies: GCC/Clang, libcurl dev, OpenSSL, autoconf/automake/libtool. On macOS install Homebrew `libtool autoconf automake` and add `/opt/homebrew/opt/libtool/libexec/gnubin` to PATH before building.
 
+Fresh macOS checkouts need cmake >= 4.4.5: cmake 4.4.4 deterministically fails the lsquic configure with `configure_package_config_file ... No such file or directory` (CMakeFiles output-dir creation regression, fixed in 4.4.5). Also never run `make all` while a Homebrew cmake upgrade is in flight — module files flicker mid-relink and produce the same ENOENT transiently; wait for `brew` to exit.
+
 Root `Makefile` builds submodules first, then modules, then creates `build-test-module` and merges the `libipfs.a` embed archive (`all` includes it — the archive can no longer go stale against the tree). `make prepare` deletes stale foreign-architecture object files, so do not commit `.o`/`.a` files.
 
 The vendored `libwebsockets` is built WITH TLS by default (wss dials +
