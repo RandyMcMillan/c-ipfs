@@ -3,6 +3,11 @@
  * Pure consumer of the daemon's HTTP API: identity, bandwidth (with rate
  * history sparklines), peers, repo stats, DHT size, pubsub hub state.
  * Rendering via the vendored single-header tuibox (thirdparty/tuibox).
+ *
+ * FROZEN (PLAN_TUI.md phase 0, ratatui is the flagship): bugfixes only,
+ * no new widgets — every widget here is hand-rolled and has no test
+ * harness, so growth is unmaintainable by definition. Feature work goes
+ * to the rust ratatui TUI (rust/cipfs/src/tui, TestBackend-covered).
  */
 #include <stdio.h>
 #include <stdlib.h>
