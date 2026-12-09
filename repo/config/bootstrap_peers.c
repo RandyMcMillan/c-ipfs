@@ -1,9 +1,17 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 
 #include "ipfs/repo/config/bootstrap_peers.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/transport/dnsaddr_resolver.h"
+
+/* The system resolver (res_query family) is not thread-safe; concurrent
+ * embedded repo inits raced it and the torn results fed garbage multiaddr
+ * strings to the parser (embedded-start segfault). Serialize just the
+ * resolution; every caller still gets freshly-parsed MultiAddress copies,
+ * and mock resolver hooks (tests) keep working per call. */
+static pthread_mutex_t resolve_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 int repo_config_bootstrap_peers_retrieve(struct Libp2pVector** list) {
 	*list = libp2p_utils_vector_new(1);
@@ -30,12 +38,15 @@ int repo_config_bootstrap_peers_retrieve(struct Libp2pVector** list) {
 		}
 	}
 
-	/* Resolve canonical /dnsaddr/bootstrap.libp2p.io records at runtime.
+	/* Resolve canonical /dnsaddr/bootstrap.libp2p.io records, serialized.
 	 * Failures are non-fatal: direct IPv4 bootstrap peers remain available. */
-	char **resolved = NULL;
+	char** resolved = NULL;
 	size_t resolved_count = 0;
-	if (ipfs_resolve_dnsaddr("/dnsaddr/bootstrap.libp2p.io", &resolved, &resolved_count) == 0) {
-		for(size_t i = 0; i < resolved_count; i++) {
+	pthread_mutex_lock(&resolve_mtx);
+	int resolve_rc = ipfs_resolve_dnsaddr("/dnsaddr/bootstrap.libp2p.io", &resolved, &resolved_count);
+	pthread_mutex_unlock(&resolve_mtx);
+	if (resolve_rc == 0) {
+		for (size_t i = 0; i < resolved_count; i++) {
 			struct MultiAddress* currAddr = multiaddress_new_from_string(resolved[i]);
 			if (currAddr != NULL) {
 				libp2p_utils_vector_add(*list, currAddr);
