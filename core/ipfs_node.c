@@ -194,7 +194,13 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node) {
 	local_node->routing = ipfs_routing_new_kademlia(local_node, &fs_repo->config->identity->private_key.rsa);
 	local_node->exchange = ipfs_bitswap_new(local_node);
 	local_node->swarm = libp2p_swarm_new(local_node->protocol_handlers, local_node->repo->config->datastore, local_node->repo->config->filestore);
-	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, &local_node->identity->private_key.rsa, local_node->swarm);
+	/* Pass the identity-key BOX, not &box.rsa: dialer->private_key is
+	 * consumed only by noise_handshake, whose callbacks dispatch on
+	 * key_type. Since ed25519 became the init default, &box.rsa points at
+	 * an empty RSA member — get_identity_key fails, the Noise payload goes
+	 * out empty, and go-libp2p closes the connection (kubo-interop
+	 * "Multistream over noise not ready"). */
+	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, (struct RsaPrivateKey*)&local_node->identity->private_key, local_node->swarm);
 	local_node->dialer->noise_handshake = ipfs_noise_handshake_legacy_2arg;
 
 	// populate transport registry with available transports
@@ -279,7 +285,8 @@ int ipfs_node_offline_new(const char* repo_path, struct IpfsNode** node) {
 	local_node->routing = ipfs_routing_new_offline(local_node, &fs_repo->config->identity->private_key.rsa);
 	local_node->exchange = ipfs_bitswap_new(local_node);
 	local_node->swarm = libp2p_swarm_new(local_node->protocol_handlers, local_node->repo->config->datastore, local_node->repo->config->filestore);
-	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, &local_node->identity->private_key.rsa, local_node->swarm);
+	/* Same box-pointer contract as the online dialer above. */
+	local_node->dialer = libp2p_conn_dialer_new(local_node->identity->peer, local_node->peerstore, (struct RsaPrivateKey*)&local_node->identity->private_key, local_node->swarm);
 	local_node->dialer->noise_handshake = ipfs_noise_handshake_legacy_2arg;
 	local_node->discovery = libp2p_discovery_new();
 	if (local_node->discovery != NULL) {
