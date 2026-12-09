@@ -100,6 +100,10 @@ jobs:
           # openssl would need x86_64 rebuilds. Intel runners are available
           # to public repos until ~Dec 2027.
           - { runner: macos-15-intel, flavor: macos }
+          # ubuntu-24.04-arm is GitHub's NATIVE aarch64 Linux runner (free
+          # for public repos) — no cross-compile, so the vendored deps build
+          # exactly like the amd64 leg. Assets land on linux_arm64 via uname.
+          - { runner: ubuntu-24.04-arm, flavor: glibc }
           # Alpine/musl: container leg on the ubuntu runner. Its assets are
           # named linux_musl_<arch> so they never collide with the glibc
           # tarball (uname says linux/amd64 in both).

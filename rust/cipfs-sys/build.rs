@@ -10,13 +10,16 @@ use std::process::Command;
 
 /// The release whose libipfs.a this crate version links by default.
 /// Bumped alongside crate releases.
-const LIBIPFS_RELEASE: &str = "0.4.5";
+const LIBIPFS_RELEASE: &str = "0.4.8";
 
 fn download_pinned_archive() -> PathBuf {
     let asset = match (env::consts::OS, env::consts::ARCH) {
         ("macos", "aarch64") => "darwin_arm64",
         ("macos", "x86_64") => "darwin_amd64",
         ("linux", "x86_64") => "linux_amd64",
+        // published by the ubuntu-24.04-arm leg since 0.4.9; on older
+        // pinned releases the download below 404s with a clear error
+        ("linux", "aarch64") => "linux_arm64",
         (os, arch) => panic!(
             "no prebuilt libipfs.a for {os}/{arch} — set CIPFS_LIB_DIR to a \
              dir containing a locally built libipfs.a (make libipfs.a)"
@@ -42,13 +45,23 @@ fn download_pinned_archive() -> PathBuf {
             .expect("curl (required for the libipfs.a download fallback)");
         assert!(st.success(), "download failed: {f}");
     }
-    let st = Command::new("shasum")
-        .args(["-a", "256", "-c"])
+    // Verify the checksum. Minimal containers (alpine without perl) have
+    // no `shasum` — try coreutils/busybox `sha256sum` first, perl's
+    // `shasum` as the fallback (pool upstream note).
+    let check = Command::new("sha256sum")
+        .args(["-c"])
         .arg(format!("{name}.tar.gz.sha256"))
         .current_dir(&dl)
         .status()
-        .expect("shasum");
-    assert!(st.success(), "sha256 verification failed for {name}.tar.gz");
+        .or_else(|_| {
+            Command::new("shasum")
+                .args(["-a", "256", "-c"])
+                .arg(format!("{name}.tar.gz.sha256"))
+                .current_dir(&dl)
+                .status()
+        })
+        .expect("sha256sum or shasum (one is required to verify the libipfs.a download)");
+    assert!(check.success(), "sha256 verification failed for {name}.tar.gz");
     let st = Command::new("tar")
         .arg("-xzf")
         .arg(dl.join(format!("{name}.tar.gz")))
