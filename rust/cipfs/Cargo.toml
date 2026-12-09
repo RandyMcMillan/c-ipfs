@@ -11,7 +11,7 @@ repository.workspace = true
 readme = "README.md"
 
 [dependencies]
-cipfs-sys = { path = "../cipfs-sys", version = "0.4.4" }
+cipfs-sys = { path = "../cipfs-sys", version = "0.4.5" }
 
 # cargo-binstall: install the signed release tarballs instead of compiling.
 # Assets are named c-ipfs_<ver>_<os>_<arch>.tar.gz (not target triples), so
