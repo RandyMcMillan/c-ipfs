@@ -682,6 +682,29 @@ int ipfs_import_print_node_results(const struct HashtableNode* node, const char*
  * @param recursive true if we should navigate directories
  * @returns true(1) on success
  */
+/* Asynchronous DHT provide job (see ipfs_import_file_with_layout): the
+ * importer must not block on announce_nearest round-trips. */
+struct import_provide_arg {
+	struct IpfsRouting* routing;
+	size_t count;
+	size_t* lens;
+	unsigned char** hashes;
+};
+
+static void* import_provide_worker(void* vp) {
+	struct import_provide_arg* pa = (struct import_provide_arg*)vp;
+	if (pa != NULL) {
+		for (size_t i = 0; i < pa->count; i++)
+			pa->routing->Provide(pa->routing, pa->hashes[i], pa->lens[i]);
+		for (size_t i = 0; i < pa->count; i++)
+			free(pa->hashes[i]);
+		free(pa->hashes);
+		free(pa->lens);
+		free(pa);
+	}
+	return NULL;
+}
+
 int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, struct HashtableNode** parent_node, struct IpfsNode* local_node, size_t* bytes_written, int recursive, enum UnixFSLayout layout) {
 	/**
 	 * NOTE: When this function completes, parent_node will be either:
@@ -820,12 +843,57 @@ int ipfs_import_file_with_layout(const char* root_dir, const char* fileName, str
 		}
 	}
 
-	// notify the network only when this node owns a live API context.
-	// Offline helper nodes are still used to build content hashes in tests,
-	// but they should not try to publish those hashes over DHT.
+	/* kubo parity: providing is ASYNCHRONOUS. A blocking DHT announce
+	 * inline stalls the importer — and every HTTP add queued behind it —
+	 * whenever the DHT round-trip cannot complete (offline daemon, dead
+	 * session: yamux_stream_read waits forever). Hand the root + subnode
+	 * hashes to a detached worker; the import returns immediately. */
 	if (local_node->api_context != NULL && local_node->routing != NULL && local_node->routing->Provide != NULL) {
 		struct HashtableNode *htn = *parent_node;
-		local_node->routing->Provide(local_node->routing, htn->hash, htn->hash_size);
+		size_t nlinks = 0;
+		for (struct NodeLink* nl = htn->head_link; nl != NULL; nl = nl->next)
+			nlinks++;
+		struct import_provide_arg* pa = (struct import_provide_arg*)calloc(1, sizeof(*pa));
+		if (pa != NULL) {
+			pa->routing = local_node->routing;
+			pa->count = 1 + nlinks;
+			pa->lens = (size_t*)malloc(pa->count * sizeof(size_t));
+			pa->hashes = (unsigned char**)malloc(pa->count * sizeof(unsigned char*));
+			int ok = pa->lens != NULL && pa->hashes != NULL;
+			if (ok) {
+				pa->lens[0] = htn->hash_size;
+				pa->hashes[0] = (unsigned char*)malloc(htn->hash_size);
+				ok = pa->hashes[0] != NULL;
+				if (ok)
+					memcpy(pa->hashes[0], htn->hash, htn->hash_size);
+			}
+			size_t idx = 1;
+			for (struct NodeLink* nl = htn->head_link; ok && nl != NULL; nl = nl->next) {
+				pa->lens[idx] = nl->hash_size;
+				pa->hashes[idx] = (unsigned char*)malloc(nl->hash_size);
+				ok = pa->hashes[idx] != NULL;
+				if (ok)
+					memcpy(pa->hashes[idx], nl->hash, nl->hash_size);
+				idx++;
+			}
+			if (ok) {
+				pthread_t th;
+				if (pthread_create(&th, NULL, import_provide_worker, pa) == 0) {
+					pthread_detach(th);
+					return 1;
+				}
+			}
+			/* allocation/thread failure: clean up and fall through to
+			 * the synchronous path so providing still happens */
+			if (pa->hashes != NULL) {
+				for (size_t i = 0; i < pa->count; i++)
+					free(pa->hashes[i]);
+			}
+			free(pa->hashes);
+			free(pa->lens);
+			free(pa);
+		}
+			local_node->routing->Provide(local_node->routing, htn->hash, htn->hash_size);
 		// notify the network of the subnodes too
 		struct NodeLink *nl = htn->head_link;
 		while (nl != NULL) {
