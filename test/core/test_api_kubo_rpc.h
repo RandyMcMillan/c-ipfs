@@ -142,3 +142,43 @@ int test_api_kubo_rpc_version(void)
     ipfs_node_free(local_node);
     return ok;
 }
+
+int test_api_kubo_rpc_config_show_proof(void)
+{
+    const char* ipfs_path = getenv("IPFS_RPC_PROOF_REPO");
+    const char* out_path = getenv("IPFS_RPC_PROOF_OUT");
+    if (!ipfs_path || !*ipfs_path || !out_path || !*out_path)
+        return 0;
+
+    char* peer_id = NULL;
+    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+        return 0;
+    struct IpfsNode* local_node = NULL;
+    if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
+        free(peer_id);
+        return 0;
+    }
+    free(peer_id);
+    if (!ipfs_http_rpc_start(local_node, "/ip4/127.0.0.1/tcp/0", 1)) {
+        ipfs_node_free(local_node);
+        return 0;
+    }
+
+    int ok = 0;
+    char bound_addr[128];
+    unsigned int port = 0;
+    static char response[65536];
+    if (ipfs_http_rpc_bound_addr(local_node, bound_addr, sizeof(bound_addr)) &&
+        sscanf(bound_addr, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0 &&
+        rpc_request((int)port, "GET /api/v0/config/show HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                    response, sizeof(response))) {
+        FILE* f = fopen(out_path, "w");
+        if (f) {
+            ok = fputs(response, f) >= 0;
+            fclose(f);
+        }
+    }
+    ipfs_http_rpc_stop(local_node);
+    ipfs_node_free(local_node);
+    return ok;
+}

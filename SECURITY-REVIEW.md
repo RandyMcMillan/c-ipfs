@@ -16,6 +16,16 @@
   All 1 tests passed
   ```
 
+- **Identity-takeover proof:** A second temporary run saved the unauthenticated response, decoded the leaked `PrivKey` (a protobuf header plus a 32-byte Ed25519 seed), derived the Ed25519 public key from that seed with an RFC 8032 implementation, and compared it with the public key embedded in the node's PeerID. The key value was kept `[REDACTED]`. Output:
+
+  ```text
+  PeerID (public)                       : 12D3KooWRp62cpRidY9QzDSqPtyvt9Byk8Vi1wcYVX5F5he5SBN3
+  pubkey embedded in PeerID             : eda8bdbbcbfa07f2a3aedb6bcf1ea13e72a9770daf084fbeca6521916acfac74
+  pubkey derived from LEAKED seed       : eda8bdbbcbfa07f2a3aedb6bcf1ea13e72a9770daf084fbeca6521916acfac74
+  leaked key controls this PeerID       : True
+  leaked PrivKey value                  : [REDACTED]
+  ```
+
 - **Limit of proof:** The live request used the loopback-only instance API, not the daemon's default listener. The default daemon was not started because its source path binds to all IPv4 interfaces. The live test proves the unauthenticated route returns the key field locally; source inspection proves the daemon uses that handler and binds `0.0.0.0`. Off-host reachability still depends on firewall and network configuration.
 - **Recommended remediation:** Bind RPC to loopback by default and honor remote bind addresses only under an explicit safe policy. Require authentication for remote access and redact private-key material from configuration responses.
 
