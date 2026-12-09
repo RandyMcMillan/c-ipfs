@@ -37,7 +37,7 @@ CLIENT_PORT="${NAT_CLIENT_PORT:-4721}"
 DIALER_PORT="${NAT_DIALER_PORT:-4731}"
 
 cd "$(dirname "$0")/.."
-CIPFS=./main/ipfs
+CIPFS="${CIPFS:-./main/ipfs}"
 
 die() { echo "ERROR: $1" >&2; exit 1; }
 

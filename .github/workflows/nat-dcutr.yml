@@ -8,8 +8,12 @@ name: Real-NAT DCUtR
 #   DCUtR auto-trigger --> both sides simultaneously dial --> direct
 #
 # The kubo dialer droplet is created and destroyed per run (~10 min,
-# pennies). Requires secrets.DO_API_TOKEN and vars.DO_NAT_RELAY_IP /
-# vars.DO_NAT_RELAY_PEER (the persistent node's address).
+# pennies). Requires secrets.DO_API_TOKEN and vars.DO_NAT_RELAY_PEER (the
+# persistent node's peer id). The node itself is resolved by DNS at run
+# time (vars.DO_NAT_RELAY_HOST, default node.gnostr.org) — no IP is
+# hardcoded or stored. This runner uses the LATEST RELEASED binary
+# (downloaded like the droplet deploy does), not a source build — the
+# nightly tests what consumers actually run.
 
 on:
   schedule:
@@ -25,27 +29,41 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-        with:
-          submodules: recursive
 
-      - uses: ./.github/actions/prepare-repo
-
-      - uses: ./.github/actions/install-build-deps
-
-      - uses: ./.github/actions/build-c-ipfs
+      - name: Install latest c-ipfs release binary
+        shell: bash
+        run: |
+          set -e
+          TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest" | grep -m1 '"tag_name"' | cut -d'"' -f4)
+          [ -n "$TAG" ] || { echo "::error::could not resolve latest release"; exit 1; }
+          VER=${TAG#v}
+          curl -fsSL --max-time 300 -o /tmp/c-ipfs.tar.gz \
+            "https://github.com/RandyMcMillan/c-ipfs/releases/download/$TAG/c-ipfs_${VER}_linux_amd64.tar.gz"
+          tar -xzf /tmp/c-ipfs.tar.gz -C /tmp
+          BIN="/tmp/c-ipfs_${VER}_linux_amd64/bin/c-ipfs"
+          chmod +x "$BIN"
+          echo "CIPFS=$BIN" >> "$GITHUB_ENV"
+          echo "installed $("$BIN" version | head -1)"
 
       - name: Reserve on the public node + kubo dial + DCUtR
         env:
           TOKEN: ${{ secrets.DO_API_TOKEN }}
-          RELAY_IP: ${{ vars.DO_NAT_RELAY_IP }}
+          RELAY_HOST: ${{ vars.DO_NAT_RELAY_HOST }}
           RELAY_PEER: ${{ vars.DO_NAT_RELAY_PEER }}
           DO_SSH_PRIVATE_KEY: ${{ secrets.DO_SSH_PRIVATE_KEY }}
         run: |
           set -e
-          [ -n "$RELAY_IP" ] && [ -n "$RELAY_PEER" ] || {
-            echo "::error::vars.DO_NAT_RELAY_IP / DO_NAT_RELAY_PEER not set — provision scripts/do-public-node.sh first"
+          [ -n "$RELAY_PEER" ] || {
+            echo "::error::vars.DO_NAT_RELAY_PEER not set — provision scripts/do-public-node.sh first"
             exit 1
           }
+          # resolve the public node by DNS at run time (default
+          # node.gnostr.org; vars.DO_NAT_RELAY_HOST overrides) — no
+          # hardcoded IP anywhere
+          RELAY_HOST="${RELAY_HOST:-node.gnostr.org}"
+          RELAY_IP=$(getent ahostsv4 "$RELAY_HOST" | awk 'NR==1 {print $1}')
+          [ -n "$RELAY_IP" ] || { echo "::error::cannot resolve $RELAY_HOST"; exit 1; }
+          echo "public node: $RELAY_HOST -> $RELAY_IP"
           # the ephemeral dialer droplets trust the DO shared key; the
           # runner needs the matching private key to ssh in
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
