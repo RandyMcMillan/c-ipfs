@@ -514,6 +514,12 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 				ipfs_bitswap_message_free(message);
 				return 0;
 			}
+			DBG_SCOPE("bitswap_network", "want cid v%d codec=%d hash_len=%zu hash=%02x%02x%02x%02x...%02x%02x\n",
+			          cid->version, cid->codec, cid->hash_length,
+			          cid->hash_length > 0 ? cid->hash[0] : 0, cid->hash_length > 1 ? cid->hash[1] : 0,
+			          cid->hash_length > 2 ? cid->hash[2] : 0, cid->hash_length > 3 ? cid->hash[3] : 0,
+			          cid->hash_length > 0 ? cid->hash[cid->hash_length - 2] : 0,
+			          cid->hash_length > 0 ? cid->hash[cid->hash_length - 1] : 0);
 			memcpy(hash_copy, cid->hash, cid->hash_length);
 			cid->hash = hash_copy;
 			int total_before = peerRequest->cids_they_want->total;

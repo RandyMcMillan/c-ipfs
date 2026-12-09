@@ -6,6 +6,7 @@
 #include <pthread.h>
 #include <sys/time.h>
 #include "libp2p/os/utils.h"
+#include "libp2p/utils/debug.h"
 #include "libp2p/utils/logger.h"
 #include "libp2p/net/stream.h"
 #include "libp2p/net/connectionstream.h"
@@ -251,6 +252,14 @@ int ipfs_bitswap_has_block(struct Exchange* exchange, struct Block* block) {
 	ipfs_datastore_helper_add_block_to_datastore(block, context->ipfsNode->repo->config->datastore);
 	// update requests
 	struct WantListQueueEntry* queueEntry = ipfs_bitswap_wantlist_queue_find(context->localWantlist, block->cid);
+	DBG_SCOPE("bitswap_wantlist", "has_block: block v%d codec=%d hlen=%zu %02x%02x%02x%02x want_match=%s\n",
+	          block->cid ? block->cid->version : -1, block->cid ? block->cid->codec : -1,
+	          block->cid ? block->cid->hash_length : 0,
+	          block->cid && block->cid->hash_length > 0 ? block->cid->hash[0] : 0,
+	          block->cid && block->cid->hash_length > 1 ? block->cid->hash[1] : 0,
+	          block->cid && block->cid->hash_length > 2 ? block->cid->hash[2] : 0,
+	          block->cid && block->cid->hash_length > 3 ? block->cid->hash[3] : 0,
+	          queueEntry != NULL ? "YES" : "MISS");
 	if (queueEntry != NULL) {
 		pthread_mutex_lock(&queueEntry->block_mutex);
 		queueEntry->block = block;

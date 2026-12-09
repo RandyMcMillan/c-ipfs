@@ -334,8 +334,13 @@ int ipfs_bitswap_peer_request_get_blocks_they_want(const struct BitswapContext* 
 		if (cidEntry != NULL && !cidEntry->cancel) {
 			struct Block* block = NULL;
 			context->ipfsNode->blockstore->Get(context->ipfsNode->blockstore->blockstoreContext, cidEntry->cid, &block);
-			DBG_SCOPE("bitswap_engine", "blockstore get cid_version=%d codec=%d hash_len=%zu found=%d\n",
-			          cidEntry->cid->version, cidEntry->cid->codec, cidEntry->cid->hash_length, block != NULL);
+			DBG_SCOPE("bitswap_engine", "blockstore get cid_version=%d codec=%d hash_len=%zu found=%d sent_block=%zuB cid=%02x%02x%02x%02x\n",
+			          cidEntry->cid->version, cidEntry->cid->codec, cidEntry->cid->hash_length, block != NULL,
+			          block != NULL ? block->data_length : 0,
+			          cidEntry->cid->hash_length > 0 ? cidEntry->cid->hash[0] : 0,
+			          cidEntry->cid->hash_length > 1 ? cidEntry->cid->hash[1] : 0,
+			          cidEntry->cid->hash_length > 2 ? cidEntry->cid->hash[2] : 0,
+			          cidEntry->cid->hash_length > 3 ? cidEntry->cid->hash[3] : 0);
 			if (block != NULL) {
 				libp2p_utils_vector_add(request->blocks_we_want_to_send, block);
 				cidEntry->cancel = 1;
