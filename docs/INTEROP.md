@@ -163,6 +163,28 @@ delete the entry.
 
 ## Known cross-implementation limitations
 
+### Relay behavior matrix (measured 2026-12-09, pool + comms gate)
+
+Fresh-key publishing behavior varies per relay and per kind — plan
+fallback relays, never a single one:
+
+| Relay | kind 1 note | kind 4 DM | failure mode |
+|---|---|---|---|
+| offchain.pub | accepts + serves | **WoT-blocked** | kind 4 from fresh pubkeys never serves |
+| nos.lol | — | accepts + serves | (rate-limits chatty repeat publishers) |
+| damus | — | silent | answers OK then never serves; also 503s CI publishers via Cloudflare |
+| relay.nostr.info | — | rejected | explicit `blocked: not accepted by this relay` |
+
+**Relay silence** (pool finding, distinct from shadow-dropping): a
+relay may accept a *valid* event and return **no OK frame at all** —
+proven with the same envelope accepted three silences then two accepts.
+Our client treats missing-OK as failure (`nostr_publish` errors), so a
+silent relay reads as a dial/publish failure, not a soft-drop. The
+comms gate's default relay is offchain.pub for kind 1 for exactly these
+reasons; kind-4 traffic should prefer nos.lol or our own droplet relay
+(`ws://209.38.92.146:7777`).
+
+
 ### kubo registers /libp2p/dcutr only with a public address
 
 go-libp2p's holepunch service installs its `/libp2p/dcutr` handler only after
