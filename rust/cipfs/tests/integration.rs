@@ -44,7 +44,10 @@ fn init_start_stop_offline() {
     cipfs::init_repo(&repo).unwrap();
     let node = cipfs::Node::start(&repo, false).unwrap();
     let id = node.peer_id().unwrap();
-    assert!(id.starts_with("Qm") || id.starts_with("12D3"), "peer id: {id}");
+    assert!(
+        id.starts_with("Qm") || id.starts_with("12D3"),
+        "peer id: {id}"
+    );
     node.stop().unwrap();
     let _ = std::fs::remove_dir_all(&repo);
 }
@@ -56,7 +59,10 @@ fn add_cat_roundtrip() {
     let node = cipfs::Node::start(&repo, false).unwrap();
     let payload = b"cipfs crate add/cat roundtrip".to_vec();
     let cid = node.add_bytes(&payload).unwrap();
-    assert!(cid.starts_with("Qm") || cid.starts_with("bafy"), "cid: {cid}");
+    assert!(
+        cid.starts_with("Qm") || cid.starts_with("bafy"),
+        "cid: {cid}"
+    );
     let back = node.cat(&cid).unwrap();
     assert_eq!(back, payload);
     node.stop().unwrap();
@@ -69,7 +75,10 @@ fn run_command_version() {
     cipfs::init_repo(&repo).unwrap();
     let node = cipfs::Node::start(&repo, false).unwrap();
     let out = node.run_command(&repo, &["version"]).unwrap();
-    assert!(out.contains(cipfs::version()) || out.contains("0.3"), "out: {out}");
+    assert!(
+        out.contains(cipfs::version()) || out.contains("0.3"),
+        "out: {out}"
+    );
     node.stop().unwrap();
     let _ = std::fs::remove_dir_all(&repo);
 }

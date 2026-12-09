@@ -188,7 +188,9 @@ async fn rust_libp2p_wire_interop() {
                 oracle_got_ours = true;
                 if !echoed {
                     echoed = true;
-                    let _ = cmd_tx.send(OracleCmd::Publish("oracle-to-cipfs".into()));
+                    let _ = cmd_tx
+                        .send(OracleCmd::Publish("oracle-to-cipfs".into()))
+                        .await;
                 }
             }
         }
@@ -200,10 +202,19 @@ async fn rust_libp2p_wire_interop() {
     }
 
     eprintln!("directions: forward_dial={forward_ok} identify={saw_identify} ping={saw_ping} oracle_got_ours={oracle_got_ours} we_got_oracles={we_got_oracles}");
-    assert!(saw_identify, "identify exchange (agent-version) with rust-libp2p");
+    assert!(
+        saw_identify,
+        "identify exchange (agent-version) with rust-libp2p"
+    );
     assert!(saw_ping, "ping roundtrip with rust-libp2p");
-    assert!(oracle_got_ours, "gossipsub: rust-libp2p received our publish");
-    assert!(we_got_oracles, "gossipsub: we received rust-libp2p's publish");
+    assert!(
+        oracle_got_ours,
+        "gossipsub: rust-libp2p received our publish"
+    );
+    assert!(
+        we_got_oracles,
+        "gossipsub: we received rust-libp2p's publish"
+    );
 
     let _ = node.stop();
     let _ = std::fs::remove_dir_all(&repo);

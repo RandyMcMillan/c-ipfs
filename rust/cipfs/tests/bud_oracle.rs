@@ -92,8 +92,16 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// minimal HTTP/1.1 request over a raw socket (no new deps)
-async fn raw_http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String) {
-    let mut s = TcpStream::connect(("127.0.0.1", port)).await.expect("connect gateway");
+async fn raw_http(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect gateway");
     let mut req = format!(
         "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: {}\r\n",
         method,
@@ -137,10 +145,17 @@ async fn gateway_node() -> (std::path::PathBuf, cipfs::Node, u16, String) {
 
 fn mirror_auth(url: &str, server: &str, method: &str, verb: &str, sha: Option<&str>) -> String {
     let signer = Signer::from_secret_hex(SEC).unwrap();
-    let ev = build_blossom_auth_with_extra_tags(&signer, verb, sha, Some(server), "c-ipfs oracle", &[
-        vec!["u".to_string(), url.to_string()],
-        vec!["method".to_string(), method.to_string()],
-    ]);
+    let ev = build_blossom_auth_with_extra_tags(
+        &signer,
+        verb,
+        sha,
+        Some(server),
+        "c-ipfs oracle",
+        &[
+            vec!["u".to_string(), url.to_string()],
+            vec!["method".to_string(), method.to_string()],
+        ],
+    );
     auth_header_value(&ev)
 }
 
@@ -153,27 +168,47 @@ async fn blossom_ops_and_mirror_guards() {
     let (code, body) = raw_http(port, "GET", "/upload-requirements", &[], b"").await;
     assert_eq!(code, 200, "upload-requirements status");
     assert!(body.contains("\"max_size\":67108864"), "max_size: {body}");
-    assert!(body.contains("\"allowed_types\":[]"), "allowed_types: {body}");
-    assert!(body.contains("\"require_auth\":true"), "require_auth: {body}");
+    assert!(
+        body.contains("\"allowed_types\":[]"),
+        "allowed_types: {body}"
+    );
+    assert!(
+        body.contains("\"require_auth\":true"),
+        "require_auth: {body}"
+    );
 
     // /health -> 200, /status -> blob stats keys
     let (code, _) = raw_http(port, "GET", "/health", &[], b"").await;
     assert_eq!(code, 200, "health status");
     let (code, body) = raw_http(port, "GET", "/status", &[], b"").await;
     assert_eq!(code, 200, "status status");
-    for key in ["\"blobs\":", "\"total_bytes\":", "\"uploads\":", "\"users\":"] {
+    for key in [
+        "\"blobs\":",
+        "\"total_bytes\":",
+        "\"uploads\":",
+        "\"users\":",
+    ] {
         assert!(body.contains(key), "status missing {key}: {body}");
     }
 
     // strict binding: upload with an x tag for the WRONG digest -> 401
     let payload = b"strict-binding probe".to_vec();
     let wrong_sha = "0".repeat(64);
-    let auth = mirror_auth(&format!("{base}/upload"), &base, "PUT", "upload", Some(&wrong_sha));
+    let auth = mirror_auth(
+        &format!("{base}/upload"),
+        &base,
+        "PUT",
+        "upload",
+        Some(&wrong_sha),
+    );
     let (code, _) = raw_http(
         port,
         "PUT",
         "/upload",
-        &[("Authorization", &auth), ("Content-Type", "application/octet-stream")],
+        &[
+            ("Authorization", &auth),
+            ("Content-Type", "application/octet-stream"),
+        ],
         &payload,
     )
     .await;
@@ -201,7 +236,14 @@ async fn blossom_ops_and_mirror_guards() {
     }
 
     // mirror without auth -> 401
-    let (code, _) = raw_http(port, "PUT", "/mirror", &[], b"{\"url\":\"http://203.0.113.7/x\"}").await;
+    let (code, _) = raw_http(
+        port,
+        "PUT",
+        "/mirror",
+        &[],
+        b"{\"url\":\"http://203.0.113.7/x\"}",
+    )
+    .await;
     assert_eq!(code, 401, "unauthenticated mirror must 401");
 
     // positive round-trip requires a non-blocked origin; every local address
@@ -209,7 +251,14 @@ async fn blossom_ops_and_mirror_guards() {
     if let Ok(origin) = std::env::var("CIPFS_MIRROR_ORIGIN_URL") {
         let auth = mirror_auth(&format!("{base}/mirror"), &base, "PUT", "mirror", None);
         let req_body = format!("{{\"url\":\"{origin}\"}}");
-        let (code, body) = raw_http(port, "PUT", "/mirror", &[("Authorization", &auth)], req_body.as_bytes()).await;
+        let (code, body) = raw_http(
+            port,
+            "PUT",
+            "/mirror",
+            &[("Authorization", &auth)],
+            req_body.as_bytes(),
+        )
+        .await;
         assert_eq!(code, 200, "mirror round-trip: {body}");
         let sha: String = body
             .split("\"sha256\":\"")

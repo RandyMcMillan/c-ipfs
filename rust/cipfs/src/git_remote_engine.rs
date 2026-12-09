@@ -17,10 +17,6 @@ fn die(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-fn cipfs_cli() -> String {
-    std::env::var("CIPFS").unwrap_or_else(|_| "cipfs".into())
-}
-
 /// The C CLI (c-ipfs) — carries `name resolve/publish`, which the rust
 /// `cipfs` CLI subset does not implement yet.
 fn cipfs_c_cli() -> String {
@@ -190,7 +186,6 @@ fn main_entry() {
     let mut so = std::io::stdout();
     so.write_all(b"connect\n\n").unwrap();
     so.flush().unwrap();
-    drop(so);
 
     loop {
         if !read_line_byte_at_a_time(&mut line) {

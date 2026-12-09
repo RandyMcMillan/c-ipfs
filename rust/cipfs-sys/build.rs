@@ -30,9 +30,8 @@ fn download_pinned_archive() -> PathBuf {
     if archive.exists() {
         return unpacked; // cached from a previous build
     }
-    let base = format!(
-        "https://github.com/RandyMcMillan/c-ipfs/releases/download/v{LIBIPFS_RELEASE}"
-    );
+    let base =
+        format!("https://github.com/RandyMcMillan/c-ipfs/releases/download/v{LIBIPFS_RELEASE}");
     std::fs::create_dir_all(&dl).unwrap();
     for f in [format!("{name}.tar.gz"), format!("{name}.tar.gz.sha256")] {
         let st = Command::new("curl")

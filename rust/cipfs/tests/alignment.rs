@@ -92,10 +92,16 @@ fn add_cid_aligned() {
     let r_repo = work.join("r-repo");
     let rust_bin = PathBuf::from(env!("CARGO_BIN_EXE_cipfs"));
     run(&rust_bin, &["init", r_repo.to_str().unwrap()]);
-    let r_out = run(&rust_bin, &["add", r_repo.to_str().unwrap(), file.to_str().unwrap()]);
+    let r_out = run(
+        &rust_bin,
+        &["add", r_repo.to_str().unwrap(), file.to_str().unwrap()],
+    );
     let r_cid = r_out.trim().to_string();
 
-    assert_eq!(r_cid, c_cid, "content-addressed: identical bytes must give identical CIDs");
+    assert_eq!(
+        r_cid, c_cid,
+        "content-addressed: identical bytes must give identical CIDs"
+    );
     let _ = std::fs::remove_dir_all(&work);
 }
 
@@ -109,7 +115,10 @@ fn cgnostr_structure_aligned() {
     let content = "alignment event";
 
     let c_out = run(&cg_c, &["--sec", sec, "--kind", "1", "--content", content]);
-    let r_out = run(&PathBuf::from(env!("CARGO_BIN_EXE_cgnostr")), &["--sec", sec, "--kind", "1", "--content", content]);
+    let r_out = run(
+        &PathBuf::from(env!("CARGO_BIN_EXE_cgnostr")),
+        &["--sec", sec, "--kind", "1", "--content", content],
+    );
 
     let c_ev = serde_json_like::parse(&c_out);
     let r_ev = serde_json_like::parse(&r_out);
@@ -123,8 +132,8 @@ fn cgnostr_structure_aligned() {
         assert_eq!(r_ev.get("id"), c_ev.get("id"), "id (same-second)");
     }
     // both signatures verify through the FFI verifier
-    assert!(cipfs::nostr_event_verify(&c_out.trim().to_string()).unwrap());
-    assert!(cipfs::nostr_event_verify(&r_out.trim().to_string()).unwrap());
+    assert!(cipfs::nostr_event_verify(c_out.trim()).unwrap());
+    assert!(cipfs::nostr_event_verify(r_out.trim()).unwrap());
 }
 
 /// Minimal JSON field extractor — keeps the crate dependency-free. Only

@@ -61,8 +61,7 @@ fn tampered_events_rejected_by_both() {
         "FFI accepted a tampered event"
     );
     let parsed = nostr::Event::from_json(&tampered);
-    match parsed {
-        Ok(ev) => assert!(ev.verify().is_err(), "rust-nostr accepted a tampered event"),
-        Err(_) => {} // rejecting at parse is also a pass
-    }
+    if let Ok(ev) = parsed {
+        assert!(ev.verify().is_err(), "rust-nostr accepted a tampered event")
+    } // rejecting at parse is also a pass
 }

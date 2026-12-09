@@ -82,7 +82,11 @@ unsafe fn take_buffer(p: *mut u8, len: usize) -> Vec<u8> {
 
 /// The c-ipfs version string (borrowed static from the library).
 pub fn version() -> &'static str {
-    unsafe { CStr::from_ptr(sys::ipfs_ffi_version()).to_str().unwrap_or("?") }
+    unsafe {
+        CStr::from_ptr(sys::ipfs_ffi_version())
+            .to_str()
+            .unwrap_or("?")
+    }
 }
 
 /// Initialize a repo at `path` (kubo `init` equivalent).
@@ -222,7 +226,13 @@ impl Node {
 
     /// Add bytes to UnixFS; returns the CID string.
     pub fn add_bytes(&self, data: &[u8]) -> Result<String> {
-        unsafe { take_string(sys::ipfs_ffi_unixfs_add_bytes(self.handle, data.as_ptr(), data.len())) }
+        unsafe {
+            take_string(sys::ipfs_ffi_unixfs_add_bytes(
+                self.handle,
+                data.as_ptr(),
+                data.len(),
+            ))
+        }
     }
 
     /// Fetch a UnixFS file by CID.
@@ -239,7 +249,13 @@ impl Node {
     }
 
     pub fn block_put(&self, data: &[u8]) -> Result<String> {
-        unsafe { take_string(sys::ipfs_ffi_block_put(self.handle, data.as_ptr(), data.len())) }
+        unsafe {
+            take_string(sys::ipfs_ffi_block_put(
+                self.handle,
+                data.as_ptr(),
+                data.len(),
+            ))
+        }
     }
 
     pub fn block_get(&self, cid: &str) -> Result<Vec<u8>> {
@@ -257,7 +273,10 @@ impl Node {
     /// Publish on a gossipsub topic (wire-routed between in-process nodes).
     pub fn publish(&self, topic: &str, data: &[u8]) -> Result<()> {
         let t = cstr(topic)?;
-        if unsafe { sys::ipfs_ffi_pubsub_publish(self.handle, t.as_ptr(), data.as_ptr(), data.len()) } == 0 {
+        if unsafe {
+            sys::ipfs_ffi_pubsub_publish(self.handle, t.as_ptr(), data.as_ptr(), data.len())
+        } == 0
+        {
             Ok(())
         } else {
             Err(last_error())
@@ -326,12 +345,8 @@ impl Node {
     /// (e.g. `["swarm", "peers"]`). Returns the command's emitted body.
     pub fn run_command(&self, repo: &Path, args: &[&str]) -> Result<String> {
         let r = cstr(&repo.to_string_lossy())?;
-        let cargs: Vec<CString> = args
-            .iter()
-            .map(|a| cstr(a))
-            .collect::<Result<_>>()?;
-        let ptrs: Vec<*const std::os::raw::c_char> =
-            cargs.iter().map(|c| c.as_ptr()).collect();
+        let cargs: Vec<CString> = args.iter().map(|a| cstr(a)).collect::<Result<_>>()?;
+        let ptrs: Vec<*const std::os::raw::c_char> = cargs.iter().map(|c| c.as_ptr()).collect();
         unsafe {
             take_string(sys::ipfs_ffi_run_command_on_node(
                 r.as_ptr(),

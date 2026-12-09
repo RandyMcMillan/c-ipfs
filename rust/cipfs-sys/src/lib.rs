@@ -68,8 +68,11 @@ extern "C" {
     ) -> int64_t;
 
     // Blocks
-    pub fn ipfs_ffi_block_put(handle: uint64_t, data: *const uint8_t, length: size_t)
-        -> *mut c_char;
+    pub fn ipfs_ffi_block_put(
+        handle: uint64_t,
+        data: *const uint8_t,
+        length: size_t,
+    ) -> *mut c_char;
     pub fn ipfs_ffi_block_get(
         handle: uint64_t,
         cid_str: *const c_char,
@@ -125,8 +128,7 @@ extern "C" {
 
     // Serving — loopback-only unless IPFS_FFI_ALLOW_NON_LOOPBACK_API is set.
     pub fn ipfs_ffi_node_start_api(handle: uint64_t, multiaddr: *const c_char) -> *mut c_char;
-    pub fn ipfs_ffi_node_start_gateway(handle: uint64_t, multiaddr: *const c_char)
-        -> *mut c_char;
+    pub fn ipfs_ffi_node_start_gateway(handle: uint64_t, multiaddr: *const c_char) -> *mut c_char;
     pub fn ipfs_ffi_node_add_static(
         handle: uint64_t,
         prefix: *const c_char,

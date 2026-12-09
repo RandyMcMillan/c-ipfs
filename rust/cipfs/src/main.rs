@@ -57,7 +57,9 @@ fn main() -> ExitCode {
             })
         }
         "add" => {
-            let (Some(path), Some(file)) = (args.get(1), args.get(2)) else { usage() };
+            let (Some(path), Some(file)) = (args.get(1), args.get(2)) else {
+                usage()
+            };
             let data = match std::fs::read(file) {
                 Ok(d) => d,
                 Err(e) => {
@@ -75,7 +77,9 @@ fn main() -> ExitCode {
             })
         }
         "cat" => {
-            let (Some(path), Some(cid)) = (args.get(1), args.get(2)) else { usage() };
+            let (Some(path), Some(cid)) = (args.get(1), args.get(2)) else {
+                usage()
+            };
             cipfs::Node::start(std::path::Path::new(path), false).and_then(|n| {
                 let data = n.cat(cid);
                 let _ = n.stop();
