@@ -17,6 +17,53 @@ fn die(msg: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Minimal blocking HTTP GET against the local daemon's Kubo API
+/// (loopback only, no TLS, no new deps). Returns the body on 200.
+/// `CIPFS_API` overrides the default 127.0.0.1:5001.
+fn api_cat(cid: &str) -> Option<Vec<u8>> {
+    use std::io::{Read, Write};
+    let api = std::env::var("CIPFS_API").unwrap_or_else(|_| "127.0.0.1:5001".into());
+    let hostport = api.trim_start_matches("http://").trim_end_matches('/').to_string();
+    let mut stream = std::net::TcpStream::connect(&hostport).ok()?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(150))).ok()?;
+    stream
+        .write_all(
+            format!(
+                "GET /api/v0/cat?arg={} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                cid, hostport
+            )
+            .as_bytes(),
+        )
+        .ok()?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).ok()?;
+    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let status = std::str::from_utf8(&raw[..header_end]).ok()?.split_whitespace().nth(1)?;
+    if status != "200" {
+        return None;
+    }
+    let body = raw[header_end + 4..].to_vec();
+    // de-chunk if the daemon chunked the response
+    if std::str::from_utf8(&raw[..header_end]).ok()?.to_ascii_lowercase().contains("transfer-encoding: chunked")
+    {
+        let mut out = Vec::with_capacity(body.len());
+        let mut pos = 0;
+        while pos < body.len() {
+            let eol = body[pos..].iter().position(|&b| b == b'\n')? + pos;
+            let size = usize::from_str_radix(std::str::from_utf8(&body[pos..eol]).ok()?.trim(), 16).ok()?;
+            if size == 0 {
+                break;
+            }
+            let start = eol + 1;
+            out.extend_from_slice(&body[start..start + size]);
+            pos = start + size + 2; // skip trailing CRLF
+        }
+        Some(out)
+    } else {
+        Some(body)
+    }
+}
+
 /// The C CLI (c-ipfs) — carries `name resolve/publish`, which the rust
 /// `cipfs` CLI subset does not implement yet.
 fn cipfs_c_cli() -> String {
@@ -216,19 +263,22 @@ fn main_entry() {
         // materialize the bundle. Cross-node first fetches take ~1-2 min
         // (want round-trip exceeds cat's timeout; the block does land in
         // the blockstore eventually — see the C helper's comment), so
-        // retry with backoff.
+        // retry with backoff. The fetch MUST go through the running
+        // daemon's HTTP API: starting a second in-process node here
+        // collides with the daemon on the swarm/API ports (SO_REUSEADDR
+        // trap) and, worse, its fresh node has no route to the remote
+        // peer — the want goes nowhere no matter how often we retry.
         let tmp = std::env::temp_dir().join(format!("git-remote-ipfs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap_or_else(|e| die(&format!("tmpdir: {e}")));
         let bundle = tmp.join("repo.bundle");
 
-        let node = cipfs::Node::start(&repo_path(), true)
-            .unwrap_or_else(|e| die(&format!("node start: {e}")));
         let mut have = false;
         for attempt in 0..8 {
-            let data = node
-                .cat(&cid)
-                .unwrap_or_else(|e| die(&format!("cat {cid}: {e}")));
+            // A cat error/empty body is NOT fatal here — it is the retry
+            // signal: the block may still be crossing on the daemon's
+            // session (the C helper documents the same contract).
+            let data = api_cat(&cid).unwrap_or_default();
             let is_bundle = data.starts_with(b"# v") && data.windows(b"git bundle".len()).any(|w| w == b"git bundle");
             if is_bundle {
                 std::fs::write(&bundle, &data).unwrap();
@@ -243,7 +293,7 @@ fn main_entry() {
                         let rest = &ls_out[pos + hp..];
                         if let Some(q1) = rest.find('"').and_then(|i| rest[i + 1..].find('"').map(|j| (i, j))) {
                             let hash = &rest[q1.0 + 1..q1.0 + 1 + q1.1];
-                            if let Ok(d) = node.cat(hash) {
+                            if let Some(d) = api_cat(hash) {
                                 if d.starts_with(b"# v") {
                                     std::fs::write(&bundle, &d).unwrap();
                                     have = true;
@@ -288,9 +338,15 @@ fn main_entry() {
             ])
             .unwrap_or_else(|_| die("git bundle create after push failed"));
             let bytes = std::fs::read(&newbundle).unwrap();
+            // add through an OFFLINE in-process node: writes the bundle
+            // into the shared repo blockstore without binding the swarm
+            // or API ports (the daemon owns those).
+            let node = cipfs::Node::start(&repo_path(), false)
+                .unwrap_or_else(|e| die(&format!("node start: {e}")));
             let newcid = node
                 .add_bytes(&bytes)
                 .unwrap_or_else(|e| die(&format!("add failed: {e}")));
+            let _ = node.stop();
             run_ok(&[&cipfs_c_cli(), "name", "publish", &newcid])
                 .unwrap_or_else(|_| die("cipfs name publish failed"));
             eprintln!("git-remote-ipfs: published {newcid} -> ipns://{refname}");
