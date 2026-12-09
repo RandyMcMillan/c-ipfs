@@ -123,7 +123,9 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "                                   Fetch + decrypt DMs addressed to this\n");
     fprintf(out, "                                   identity (kinds 4 + 44): one\n");
     fprintf(out, "                                   \"<sender-pubkey> <kind> <plaintext>\"\n");
-    fprintf(out, "                                   line per decrypted DM on stdout\n");
+    fprintf(out, "                                   line per decrypted DM on stdout;\n");
+    fprintf(out, "                                   --raw prints verbatim bodies\n");
+    fprintf(out, "                                   (scripts/nostr-logpipe.sh reassembly)\n");
     fprintf(out, "  crawl [--relays <file>] [--shitlist <file>] [--workers N]\n");
     fprintf(out, "        [--timeout <ms>] [--limit N] [--discover] [--no-ingest]\n");
     fprintf(out, "        [--report] [--export] [--publish]\n");
@@ -265,6 +267,7 @@ struct DmRecvCtx {
     const unsigned char *with; /* optional sender filter (32B) */
     const char *our_hex;       /* skip events not tagged p=<us> (relays often
                                 * ignore the #p filter for kind 4) */
+    int raw;                   /* verbatim plaintext (logpipe reassembly) */
     int ok;
     int fail;
 };
@@ -315,12 +318,20 @@ static void dm_recv_cb(const char *event_json, void *vctx)
         }
     }
     if (ok && plain != NULL) {
-        /* one logical line per DM: newlines in the body are escaped so the
-         * output stays pipeable (one DM = one line for jq/log drains) */
-        printf("%s %d ", sender_hex, kind);
-        for (char *s = plain; *s; s++)
-            putchar(*s == '\n' ? ' ' : *s);
-        putchar('\n');
+        if (rctx->raw) {
+            /* verbatim body (logpipe mode): newlines preserved, no sender
+             * prefix — the caller reassembles the chunked payload */
+            fputs(plain, stdout);
+            if (plain[0] == 0 || plain[strlen(plain) - 1] != '\n')
+                putchar('\n');
+        } else {
+            /* one logical line per DM: newlines in the body are escaped so
+             * the output stays pipeable (one DM = one line for jq/log drains) */
+            printf("%s %d ", sender_hex, kind);
+            for (char *s = plain; *s; s++)
+                putchar(*s == '\n' ? ' ' : *s);
+            putchar('\n');
+        }
         rctx->ok++;
     } else {
         fprintf(stderr, "undecryptable DM kind=%d from %s (content %zu chars)\n",
@@ -1284,6 +1295,7 @@ int ipfs_nostr(int argc, char** argv) {
             rctx.seckey = key.seckey;
             rctx.with = with ? with_pk : NULL;
             rctx.our_hex = our_hex;
+            rctx.raw = has_flag(argc, argv, "--raw");
             rctx.ok = 0;
             rctx.fail = 0;
 
