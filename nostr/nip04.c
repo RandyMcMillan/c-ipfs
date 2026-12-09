@@ -101,7 +101,10 @@ int ipfs_nostr_nip04_decrypt(void *secp_ctx, const unsigned char *seckey,
 
 	size_t ct_cap = (ct_b64_len / 4) * 3 + 3;
 	unsigned char *ct = malloc(ct_cap);
-	unsigned char iv[16];
+	/* 32, not 16: ccan's base64_decode writes padding-inclusive bytes and
+	 * fails with EOVERFLOW when destlen is below decoded_length(srclen),
+	 * even though the real IV is 16 bytes. */
+	unsigned char iv[32];
 	if (!ct)
 		return 0;
 	char *ct_b64 = malloc(ct_b64_len + 1);
