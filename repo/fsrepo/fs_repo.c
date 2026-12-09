@@ -486,7 +486,12 @@ int _read_file(const char* path, char** buffer) {
  * @returns the position of the requested token in the array, or -1
  */
 int _find_token(const char* data, const jsmntok_t* tokens, int tok_length, int start_from, const char* tag) {
-	for(int i = start_from; i < tok_length; i++) {
+	/* Order-independent lookup: callers chain start_from from the last
+	 * hit, which silently missed sections that appear EARLIER in the
+	 * JSON (config writers may order keys freely). Config files are
+	 * small, so always scan the whole token array. */
+	(void)start_from;
+	for(int i = 0; i < tok_length; i++) {
 		jsmntok_t curr_token = tokens[i];
 		if ( curr_token.type == JSMN_STRING) {
 			// convert to string
