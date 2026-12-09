@@ -34,7 +34,10 @@ jobs:
         shell: bash
         run: |
           set -e
-          TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest" | grep -m1 '"tag_name"' | cut -d'"' -f4)
+          # two-step: grep -m1 closes the pipe early and curl dies on
+          # write under pipefail (curl 23) if the body streams slowly
+          REL_JSON=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest")
+          TAG=$(printf '%s' "$REL_JSON" | grep -m1 '"tag_name"' | cut -d'"' -f4)
           [ -n "$TAG" ] || { echo "::error::could not resolve latest release"; exit 1; }
           VER=${TAG#v}
           curl -fsSL --max-time 300 -o /tmp/c-ipfs.tar.gz \
