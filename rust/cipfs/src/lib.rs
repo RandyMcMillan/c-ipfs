@@ -201,6 +201,29 @@ pub fn nostr_publish(relay: &str, signed_event_json: &str) -> Result<()> {
     }
 }
 
+/// nip-04 (kind 4) / nip-44 (kind 44) DM encrypt; `peer` is the receiver.
+pub fn nostr_dm_encrypt(sk: &str, peer: &str, plaintext: &str, kind: i64) -> Result<String> {
+    let k = cstr(sk)?;
+    let p = cstr(peer)?;
+    let t = cstr(plaintext)?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_dm_encrypt(k.as_ptr(), p.as_ptr(), t.as_ptr(), kind)) }
+}
+
+/// DM decrypt; `peer` is the sender. Plaintext cap ~60000 bytes.
+pub fn nostr_dm_decrypt(sk: &str, peer: &str, payload: &str, kind: i64) -> Result<String> {
+    let k = cstr(sk)?;
+    let p = cstr(peer)?;
+    let t = cstr(payload)?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_dm_decrypt(k.as_ptr(), p.as_ptr(), t.as_ptr(), kind)) }
+}
+
+/// Blocking REQ: returns the JSON array of event JSONs the relay serves.
+pub fn nostr_relay_query(relay: &str, filter_json: &str) -> Result<String> {
+    let r = cstr(relay)?;
+    let f = cstr(filter_json)?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_relay_query(r.as_ptr(), f.as_ptr(), 0)) }
+}
+
 /// Drain the process-global log ring (malloc'd C side, copied here).
 pub fn get_logs() -> String {
     unsafe { take_string(sys::ipfs_ffi_get_logs()).unwrap_or_default() }

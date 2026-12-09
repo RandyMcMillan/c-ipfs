@@ -41,6 +41,8 @@ extern int repo_config_write_config_file(char* full_filename, struct RepoConfig*
 #include "libp2p/crypto/encoding/base64.h"
 #include "libp2p/utils/logger.h"
 #include "ipfs/nostr/event.h"
+#include "ipfs/nostr/nip04.h"
+#include "ipfs/nostr/nip44.h"
 #include "ipfs/nostr/nostr_client.h"
 #include "ipfs/crypto/hex.h"
 #include "ipfs/repo/fsrepo/jsmn.h"
@@ -1213,6 +1215,178 @@ int64_t ipfs_ffi_nostr_relay_publish(const char* relay_url, const char* signed_e
     }
     clear_error();
     return 0;
+}
+
+/* DM crypto (pool upstream ask): encrypt/decrypt a NIP-04 (kind 4) or
+ * NIP-44 (kind 44) payload. sk_hex/peer_hex are 64-char hex (32B); peer is
+ * the COUNTERPARTY (receiver on encrypt, sender on decrypt). Returns a
+ * malloc'd string (ciphertext b64 / plaintext), NULL on error. Plaintext
+ * cap ~60000 bytes (nip44's uint16 length). */
+char* ipfs_ffi_nostr_dm_encrypt(const char* sk_hex, const char* peer_hex, const char* plaintext, int64_t kind) {
+    if (!sk_hex || strlen(sk_hex) != 64 || !peer_hex || strlen(peer_hex) != 64 || !plaintext) {
+        set_error("dm encrypt: sk and peer must be 64 hex chars, plaintext required");
+        return NULL;
+    }
+    void* ctx = ipfs_nostr_context_new();
+    if (!ctx) {
+        set_error("failed to create nostr context");
+        return NULL;
+    }
+    unsigned char sk[32], pk[32];
+    if (!hex_decode(sk_hex, 64, sk, 32) || !hex_decode(peer_hex, 64, pk, 32)) {
+        ipfs_nostr_context_free(ctx);
+        set_error("bad hex key");
+        return NULL;
+    }
+    char* out = NULL;
+    int ok = 0;
+    if (kind == 4) {
+        ok = ipfs_nostr_nip04_encrypt(ctx, sk, pk, plaintext, &out);
+    } else if (kind == 44) {
+        /* nip44_encrypt returns *out pointing INTO the caller's buf —
+         * heap-copy before encbuf's scope ends (same lesson as the CLI). */
+        unsigned char encbuf[70000];
+        char* inner = NULL;
+        ssize_t olen = 0;
+        if (nip44_encrypt(ctx, sk, pk, (const unsigned char*)plaintext,
+                          (uint16_t)strlen(plaintext), encbuf, sizeof(encbuf),
+                          &inner, &olen) == NIP44_OK &&
+            inner != NULL && olen > 0) {
+            out = (char*)malloc((size_t)olen + 1);
+            if (out != NULL) {
+                memcpy(out, inner, (size_t)olen);
+                out[olen] = 0;
+                ok = 1;
+            }
+        }
+    } else {
+        set_error("dm kind must be 4 (nip04) or 44 (nip44)");
+    }
+    ipfs_nostr_context_free(ctx);
+    if (!ok) {
+        free(out);
+        set_error("dm encrypt failed");
+        return NULL;
+    }
+    clear_error();
+    return out;
+}
+
+char* ipfs_ffi_nostr_dm_decrypt(const char* sk_hex, const char* peer_hex, const char* payload, int64_t kind) {
+    if (!sk_hex || strlen(sk_hex) != 64 || !peer_hex || strlen(peer_hex) != 64 || !payload) {
+        set_error("dm decrypt: sk and peer must be 64 hex chars, payload required");
+        return NULL;
+    }
+    void* ctx = ipfs_nostr_context_new();
+    if (!ctx) {
+        set_error("failed to create nostr context");
+        return NULL;
+    }
+    unsigned char sk[32], pk[32];
+    if (!hex_decode(sk_hex, 64, sk, 32) || !hex_decode(peer_hex, 64, pk, 32)) {
+        ipfs_nostr_context_free(ctx);
+        set_error("bad hex key");
+        return NULL;
+    }
+    char* out = NULL;
+    int ok = 0;
+    if (kind == 4) {
+        ok = ipfs_nostr_nip04_decrypt(ctx, sk, pk, payload, &out);
+    } else if (kind == 44) {
+        unsigned char decbuf[60000];
+        unsigned char* dec = NULL;
+        uint16_t dlen = 0;
+        if (nip44_decrypt(ctx, pk, sk, payload, (int)strlen(payload),
+                          decbuf, sizeof(decbuf), &dec, &dlen) == NIP44_OK &&
+            dec != NULL) {
+            out = (char*)malloc((size_t)dlen + 1);
+            if (out != NULL) {
+                memcpy(out, dec, dlen);
+                out[dlen] = 0;
+                ok = 1;
+            }
+        }
+    } else {
+        set_error("dm kind must be 4 (nip04) or 44 (nip44)");
+    }
+    ipfs_nostr_context_free(ctx);
+    if (!ok) {
+        free(out);
+        set_error("dm decrypt failed");
+        return NULL;
+    }
+    clear_error();
+    return out;
+}
+
+/* Blocking REQ: returns a JSON array string of event JSONs, "[]" when the
+ * relay answers nothing. NULL on dial/write failure. */
+struct ffi_query_collect {
+    char* buf;
+    size_t len;
+    size_t cap;
+    int count;
+};
+
+static void ffi_query_collect_cb(const char* event_json, void* vctx) {
+    struct ffi_query_collect* c = (struct ffi_query_collect*)vctx;
+    size_t el = strlen(event_json);
+    if (c->len + el + 2 > c->cap) {
+        size_t ncap = c->cap * 2;
+        while (ncap < c->len + el + 2)
+            ncap *= 2;
+        if (ncap > (32u << 20))
+            return; /* 32 MiB safety bound — drop the rest */
+        char* nb = (char*)realloc(c->buf, ncap);
+        if (nb == NULL)
+            return;
+        c->buf = nb;
+        c->cap = ncap;
+    }
+    if (c->count > 0)
+        c->buf[c->len++] = ',';
+    memcpy(c->buf + c->len, event_json, el);
+    c->len += el;
+    c->buf[c->len] = 0;
+    c->count++;
+}
+
+char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json, int64_t timeout_secs) {
+    (void)timeout_secs; /* the relay client runs to EOSE or its own deadline */
+    if (!relay_url || !filter_json) {
+        set_error("relay url and filter required");
+        return NULL;
+    }
+    struct ffi_query_collect c;
+    c.cap = 65536;
+    c.len = 1;
+    c.count = 0;
+    c.buf = (char*)malloc(c.cap);
+    if (c.buf == NULL) {
+        set_error("out of memory");
+        return NULL;
+    }
+    c.buf[0] = '[';
+    c.buf[1] = 0;
+    int n = ipfs_nostr_relay_query(relay_url, filter_json, ffi_query_collect_cb, &c);
+    if (n < 0) {
+        free(c.buf);
+        set_error("relay query failed (dial/write)");
+        return NULL;
+    }
+    if (c.len + 2 > c.cap) {
+        char* nb = (char*)realloc(c.buf, c.cap + 2);
+        if (nb == NULL) {
+            free(c.buf);
+            set_error("out of memory");
+            return NULL;
+        }
+        c.buf = nb;
+    }
+    c.buf[c.len++] = ']';
+    c.buf[c.len] = 0;
+    clear_error();
+    return c.buf;
 }
 
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str) {

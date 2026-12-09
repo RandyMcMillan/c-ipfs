@@ -28,6 +28,73 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
+/// Split a JSON array of objects into its top-level element strings
+/// (string-aware, no serde). Elements are returned raw (unescaped not
+/// decoded — fields are extracted with the helpers below).
+fn json_array_elements(arr: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let b = arr.as_bytes();
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut start = None;
+    for (i, &c) in b.iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            b'"' => in_str = true,
+            b'{' | b'[' => {
+                if depth == 0 {
+                    start = Some(i);
+                }
+                depth += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    if let Some(s) = start.take() {
+                        out.push(&arr[s..=i]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Extract a flat string field's RAW value (no escape decoding) from a
+/// JSON object string — sufficient for hex keys, b64 payloads, and the
+/// p-tag substring gate.
+fn json_str_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{key}\":");
+    let p = json.find(&pat)? + pat.len();
+    let rest = json.get(p..)?;
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    rest.find('"').map(|e| &rest[..e])
+}
+
+fn json_int_field(json: &str, key: &str) -> Option<i64> {
+    let pat = format!("\"{key}\":");
+    let p = json.find(&pat)? + pat.len();
+    json.get(p..)?
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '-')
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
 /// Repo path for verbs that take it: explicit argv first, then the
 /// kubo-standard IPFS_PATH env (CI smoke and embedders rely on it).
 fn repo_path(args: &[String], idx: usize) -> Option<String> {
@@ -192,6 +259,164 @@ fn main() -> ExitCode {
                         Ok(rc)
                     })
                 }
+                "dm" => {
+            // args: ["nostr", "dm", <send|recv>, flags...]
+            let Some(sub) = args.get(2) else { usage() };
+            match sub.as_str() {
+                "send" => {
+                    // cipfs nostr dm send --seckey <hex> --to <peer-hex>
+                    //   (--text <msg>|--file <path>) [--kind 4|44] [--relay ws(s)://..]...
+                    let mut sk: Option<&str> = None;
+                    let mut to: Option<&str> = None;
+                    let mut text: Option<&str> = None;
+                    let mut file: Option<&str> = None;
+                    let mut kind: i64 = 44;
+                    let mut relays: Vec<&str> = Vec::new();
+                    let mut i = 3;
+                    while i < args.len() {
+                        match args[i].as_str() {
+                            "--seckey" => {
+                                sk = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--to" => {
+                                to = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--text" => {
+                                text = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--file" => {
+                                file = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--kind" => {
+                                kind = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(44);
+                                i += 2;
+                            }
+                            "--relay" => {
+                                if let Some(r) = args.get(i + 1) {
+                                    relays.push(r.as_str());
+                                }
+                                i += 2;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    let (Some(sk), Some(to)) = (sk, to) else {
+                        eprintln!("dm send: --seckey and --to required");
+                        return ExitCode::FAILURE;
+                    };
+                    let body = match (text, file) {
+                        (Some(t), _) => t.to_string(),
+                        (None, Some(f)) => match std::fs::read_to_string(f) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                eprintln!("dm send: {f}: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                        },
+                        (None, None) => {
+                            eprintln!("dm send: --text or --file required");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    cipfs::nostr_dm_encrypt(sk, to, &body, kind).and_then(|cipher| {
+                        let ev = cipfs::nostr_note(sk, &cipher, kind as i32, &[vec![
+                            "p".to_string(),
+                            to.to_string(),
+                        ]])?;
+                        let mut rc = 0;
+                        for relay in &relays {
+                            if let Err(e) = cipfs::nostr_publish(relay, &ev) {
+                                eprintln!("dm send: publish to {relay} failed: {e}");
+                                rc = 1;
+                            }
+                        }
+                        Ok(rc)
+                    })
+                }
+                "recv" => {
+                    // cipfs nostr dm recv --seckey <hex> [--with <sender-hex>]
+                    //   [--limit N] [--relay ws(s)://..]...
+                    let mut sk: Option<&str> = None;
+                    let mut with: Option<&str> = None;
+                    let mut limit: i64 = 25;
+                    let mut relays: Vec<&str> = Vec::new();
+                    let mut i = 3;
+                    while i < args.len() {
+                        match args[i].as_str() {
+                            "--seckey" => {
+                                sk = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--with" => {
+                                with = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--limit" => {
+                                limit = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(25);
+                                i += 2;
+                            }
+                            "--relay" => {
+                                if let Some(r) = args.get(i + 1) {
+                                    relays.push(r.as_str());
+                                }
+                                i += 2;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    let Some(sk) = sk else {
+                        eprintln!("dm recv: --seckey required");
+                        return ExitCode::FAILURE;
+                    };
+                    let run = || -> cipfs::Result<i32> {
+                    let our_pub = cipfs::nostr_get_public_key(sk)?;
+                    let filter = format!(
+                        "{{\"kinds\":[4,44],\"#p\":[\"{}\"],\"limit\":{limit}}}",
+                        our_pub
+                    );
+                    let mut printed = 0usize;
+                    for relay in &relays {
+                        let arr = cipfs::nostr_relay_query(relay, &filter)?;
+                        for ev in json_array_elements(&arr) {
+                            // client-side p-tag gate: relays often ignore #p
+                            // on kind 4
+                            if !ev.contains(&format!("[\"p\",\"{our_pub}\"")) {
+                                continue;
+                            }
+                            let Some(sender) = json_str_field(ev, "pubkey") else {
+                                continue;
+                            };
+                            if let Some(w) = with {
+                                if sender != w {
+                                    continue;
+                                }
+                            }
+                            let Some(content) = json_str_field(ev, "content") else {
+                                continue;
+                            };
+                            let kind: i64 = json_int_field(ev, "kind").unwrap_or(4);
+                            match cipfs::nostr_dm_decrypt(sk, sender, content, kind) {
+                                Ok(plain) => {
+                                    let esc: String =
+                                        plain.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+                                    println!("{sender} {kind} {esc}");
+                                    printed += 1;
+                                }
+                                Err(_) => eprintln!("undecryptable DM kind={kind} from {sender}"),
+                            }
+                        }
+                    }
+                    Ok(if printed > 0 { 0 } else { 1 })
+                    };
+                    run()
+                }
+                _ => usage(),
+            }
+        }
                 _ => usage(),
             }
         }

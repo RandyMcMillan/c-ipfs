@@ -102,6 +102,25 @@ extern "C" {
         relay_url: *const c_char,
         signed_event_json: *const c_char,
     ) -> int64_t;
+    /// nip-04 (4) / nip-44 (44) DM crypto; peer is the counterparty.
+    pub fn ipfs_ffi_nostr_dm_encrypt(
+        sk_hex: *const c_char,
+        peer_hex: *const c_char,
+        plaintext: *const c_char,
+        kind: i64,
+    ) -> *mut c_char;
+    pub fn ipfs_ffi_nostr_dm_decrypt(
+        sk_hex: *const c_char,
+        peer_hex: *const c_char,
+        payload: *const c_char,
+        kind: i64,
+    ) -> *mut c_char;
+    /// Blocking REQ -> JSON array of events ("[]" if none), NULL on failure.
+    pub fn ipfs_ffi_nostr_relay_query(
+        relay_url: *const c_char,
+        filter_json: *const c_char,
+        timeout_secs: i64,
+    ) -> *mut c_char;
 
     // Git
     pub fn ipfs_ffi_git_clone(url: *const c_char, path: *const c_char, bare: u8) -> int64_t;

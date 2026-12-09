@@ -106,6 +106,14 @@ char* ipfs_ffi_nostr_event_sign(const char* sk, const char* content, int kind);
 char* ipfs_ffi_nostr_note(const char* sk, const char* content, int kind, const char* tags_json);
 /* Publish a signed event JSON to one relay. 0 ok / -1 fail. */
 int64_t ipfs_ffi_nostr_relay_publish(const char* relay_url, const char* signed_event_json);
+/* DM crypto (pool upstream ask): nip-04 (kind 4) / nip-44 (kind 44).
+ * sk/peer are 64-hex (32B); peer is the counterparty. Returns malloc'd
+ * ciphertext (encrypt) or plaintext (decrypt); NULL on error. */
+char* ipfs_ffi_nostr_dm_encrypt(const char* sk_hex, const char* peer_hex, const char* plaintext, int64_t kind);
+char* ipfs_ffi_nostr_dm_decrypt(const char* sk_hex, const char* peer_hex, const char* payload, int64_t kind);
+/* Blocking REQ -> JSON array string of event JSONs ("[]" if none), NULL on
+ * dial/write failure. */
+char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json, int64_t timeout_secs);
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str);
 
 /* ---------------------------------------------------------------------------
