@@ -34,10 +34,10 @@ jobs:
         shell: bash
         run: |
           set -e
-          # two-step: grep -m1 closes the pipe early and curl dies on
-          # write under pipefail (curl 23) if the body streams slowly
+          # herestring, not a pipe: grep -m1 closes the read early and the
+          # WRITER (printf/curl) dies on SIGPIPE under pipefail
           REL_JSON=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest")
-          TAG=$(printf '%s' "$REL_JSON" | grep -m1 '"tag_name"' | cut -d'"' -f4)
+          TAG=$(awk -F'"' '/"tag_name"/ {print $4; exit}' <<< "$REL_JSON")
           [ -n "$TAG" ] || { echo "::error::could not resolve latest release"; exit 1; }
           VER=${TAG#v}
           curl -fsSL --max-time 300 -o /tmp/c-ipfs.tar.gz \
