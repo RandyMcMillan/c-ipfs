@@ -105,6 +105,72 @@ fn main() -> ExitCode {
                 })
             })
         }
+        "nostr" => {
+            let Some(sub) = args.get(1) else { usage() };
+            match sub.as_str() {
+                "note" => {
+                    // cipfs nostr note --seckey <hex> --content <text>
+                    //   [--kind N] [--tag k=v]... [--relay ws(s)://..]...
+                    // Signs (tags included in the id), prints the event
+                    // JSON, then publishes to every --relay given. This
+                    // is the surface CI announce jobs drive.
+                    let mut sk: Option<&str> = None;
+                    let mut content: Option<&str> = None;
+                    let mut kind: i32 = 1;
+                    let mut tags: Vec<Vec<String>> = Vec::new();
+                    let mut relays: Vec<&str> = Vec::new();
+                    let mut i = 2;
+                    while i < args.len() {
+                        match args[i].as_str() {
+                            "--seckey" => {
+                                sk = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--content" => {
+                                content = args.get(i + 1).map(|s| s.as_str());
+                                i += 2;
+                            }
+                            "--kind" => {
+                                kind = args.get(i + 1).and_then(|s| s.parse().ok()).unwrap_or(1);
+                                i += 2;
+                            }
+                            "--tag" => {
+                                if let Some(t) = args.get(i + 1) {
+                                    let mut parts = t.splitn(2, '=');
+                                    let k = parts.next().unwrap_or("");
+                                    let v = parts.next().unwrap_or("");
+                                    tags.push(vec![k.to_string(), v.to_string()]);
+                                }
+                                i += 2;
+                            }
+                            "--relay" => {
+                                if let Some(r) = args.get(i + 1) {
+                                    relays.push(r.as_str());
+                                }
+                                i += 2;
+                            }
+                            _ => i += 1,
+                        }
+                    }
+                    let (Some(sk), Some(content)) = (sk, content) else {
+                        eprintln!("nostr note: --seckey and --content required");
+                        return ExitCode::FAILURE;
+                    };
+                    cipfs::nostr_note(sk, content, kind, &tags).and_then(|ev| {
+                        println!("{ev}");
+                        let mut rc = 0;
+                        for relay in relays {
+                            if let Err(e) = cipfs::nostr_publish(relay, &ev) {
+                                eprintln!("nostr note: publish to {relay} failed: {e}");
+                                rc = 1;
+                            }
+                        }
+                        Ok(rc)
+                    })
+                }
+                _ => usage(),
+            }
+        }
         _ => usage(),
     };
 

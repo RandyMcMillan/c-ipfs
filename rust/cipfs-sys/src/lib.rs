@@ -90,6 +90,18 @@ extern "C" {
         kind: c_int,
     ) -> *mut c_char;
     pub fn ipfs_ffi_nostr_event_verify(json_str: *const c_char) -> int64_t;
+    /// Sign a note with a tags array ([["t","x"],["r","url"]]) attached.
+    pub fn ipfs_ffi_nostr_note(
+        sk: *const c_char,
+        content: *const c_char,
+        kind: c_int,
+        tags_json: *const c_char,
+    ) -> *mut c_char;
+    /// Publish a signed event JSON to one relay (ws:// or wss://). 0 ok.
+    pub fn ipfs_ffi_nostr_relay_publish(
+        relay_url: *const c_char,
+        signed_event_json: *const c_char,
+    ) -> int64_t;
 
     // Git
     pub fn ipfs_ffi_git_clone(url: *const c_char, path: *const c_char, bare: u8) -> int64_t;

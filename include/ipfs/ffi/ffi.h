@@ -102,6 +102,10 @@ int64_t ipfs_ffi_block_stat(uint64_t handle, const char* cid_str);
 char* ipfs_ffi_nostr_generate_key(void);
 char* ipfs_ffi_nostr_get_public_key(const char* sk);
 char* ipfs_ffi_nostr_event_sign(const char* sk, const char* content, int kind);
+/* Sign a note with a tags array ([["t","x"],["r","url"]]) attached. */
+char* ipfs_ffi_nostr_note(const char* sk, const char* content, int kind, const char* tags_json);
+/* Publish a signed event JSON to one relay. 0 ok / -1 fail. */
+int64_t ipfs_ffi_nostr_relay_publish(const char* relay_url, const char* signed_event_json);
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str);
 
 /* ---------------------------------------------------------------------------

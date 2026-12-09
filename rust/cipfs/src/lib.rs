@@ -150,6 +150,57 @@ pub fn nostr_event_verify(json: &str) -> Result<bool> {
     }
 }
 
+/// Sign a note with tags attached. `tags` is the nostr tags array form
+/// (each entry `&["k", "v", ...]`); pass an empty slice for no tags.
+/// Returns the signed event JSON (printed and published by the CLI).
+pub fn nostr_note(sk: &str, content: &str, kind: i32, tags: &[Vec<String>]) -> Result<String> {
+    let k = cstr(sk)?;
+    let c = cstr(content)?;
+    let t = cstr(&stringify_tags(tags))?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_note(k.as_ptr(), c.as_ptr(), kind, t.as_ptr())) }
+}
+
+/// Minimal JSON string escaping for tag values (URLs, topic names).
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Serialize the tags array to JSON: `[["t","x"],["r","url"]]`.
+fn stringify_tags(tags: &[Vec<String>]) -> String {
+    let inner: Vec<String> = tags
+        .iter()
+        .map(|t| {
+            format!(
+                "[{}]",
+                t.iter()
+                    .map(|v| format!("\"{}\"", json_escape(v)))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        })
+        .collect();
+    format!("[{}]", inner.join(","))
+}
+
+/// Publish a signed event JSON to one relay ("ws://h:p" / "wss://h:p").
+pub fn nostr_publish(relay: &str, signed_event_json: &str) -> Result<()> {
+    let r = cstr(relay)?;
+    let e = cstr(signed_event_json)?;
+    match unsafe { sys::ipfs_ffi_nostr_relay_publish(r.as_ptr(), e.as_ptr()) } {
+        0 => Ok(()),
+        _ => Err(last_error()),
+    }
+}
+
 /// Drain the process-global log ring (malloc'd C side, copied here).
 pub fn get_logs() -> String {
     unsafe { take_string(sys::ipfs_ffi_get_logs()).unwrap_or_default() }

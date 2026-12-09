@@ -41,6 +41,7 @@ extern int repo_config_write_config_file(char* full_filename, struct RepoConfig*
 #include "libp2p/crypto/encoding/base64.h"
 #include "libp2p/utils/logger.h"
 #include "ipfs/nostr/event.h"
+#include "ipfs/nostr/nostr_client.h"
 #include "ipfs/crypto/hex.h"
 #include "ipfs/repo/fsrepo/jsmn.h"
 #include "libp2p/crypto/rsa.h"
@@ -1098,6 +1099,120 @@ char* ipfs_ffi_nostr_event_sign(const char* sk, const char* content, int kind) {
     ipfs_nostr_context_free(ctx);
     clear_error();
     return json;
+}
+
+/* Sign a note with tags: tags_json is the nostr tags array form
+ * [["t","c-ipfs-ops"],["r","wss://..."]]. Same flow as event_sign plus
+ * the tag pass; the tags land in the signed id exactly as kubo/nostr
+ * clients expect. */
+char* ipfs_ffi_nostr_note(const char* sk, const char* content, int kind, const char* tags_json) {
+    if (!sk || strlen(sk) != 64) {
+        set_error("invalid secret key");
+        return NULL;
+    }
+    void* ctx = ipfs_nostr_context_new();
+    if (!ctx) {
+        set_error("failed to create nostr context");
+        return NULL;
+    }
+    struct NostrKey key;
+    if (!ipfs_nostr_key_from_hex(ctx, sk, &key)) {
+        ipfs_nostr_context_free(ctx);
+        set_error("failed to parse secret key");
+        return NULL;
+    }
+    struct NostrEvent *ev = calloc(1, sizeof(*ev));
+    if (!ev) {
+        ipfs_nostr_context_free(ctx);
+        set_error("out of memory");
+        return NULL;
+    }
+    ipfs_nostr_event_init(ev);
+    ev->kind = kind;
+    memcpy(ev->pubkey, key.pubkey, 32);
+    if (content) {
+        strncpy(ev->content, content, sizeof(ev->content) - 1);
+        ev->content[sizeof(ev->content) - 1] = '\0';
+    }
+    if (tags_json && tags_json[0] == '[') {
+        jsmn_parser p;
+        jsmn_init(&p);
+        jsmntok_t toks[512];
+        int r = jsmn_parse(&p, tags_json, strlen(tags_json), toks, 512);
+        if (r >= 1 && toks[0].type == JSMN_ARRAY) {
+            int i = 1;
+            int tag_end = toks[0].end;
+            while (i < r && toks[i].start < tag_end) {
+                if (toks[i].type != JSMN_ARRAY) { i++; continue; }
+                int end = toks[i].end;
+                i++;
+                char* elems[8];
+                int ecount = 0;
+                while (i < r && toks[i].start < end && ecount < 8) {
+                    int elen = toks[i].end - toks[i].start;
+                    elems[ecount] = malloc(elen + 1);
+                    if (!elems[ecount]) break;
+                    memcpy(elems[ecount], tags_json + toks[i].start, elen);
+                    elems[ecount][elen] = '\0';
+                    ecount++;
+                    i++;
+                }
+                if (ecount == 2)
+                    ipfs_nostr_tags_add(&ev->tags, elems[0], elems[1]);
+                else if (ecount >= 3)
+                    ipfs_nostr_tags_add_n(&ev->tags, ecount < 4 ? ecount : 4,
+                                          elems[0], elems[1], elems[2], ecount > 3 ? elems[3] : "");
+                for (int k = 0; k < ecount; k++) free(elems[k]);
+            }
+        }
+    }
+    unsigned char commit_buf[32768];
+    if (!ipfs_nostr_event_commit(ev, commit_buf, sizeof(commit_buf))) {
+        free(ev);
+        ipfs_nostr_context_free(ctx);
+        set_error("event commit failed");
+        return NULL;
+    }
+    if (!ipfs_nostr_event_sign(ctx, &key, ev)) {
+        free(ev);
+        ipfs_nostr_context_free(ctx);
+        set_error("event sign failed");
+        return NULL;
+    }
+    char* json = malloc(65536);
+    if (!json) {
+        free(ev);
+        ipfs_nostr_context_free(ctx);
+        set_error("out of memory");
+        return NULL;
+    }
+    if (!ipfs_nostr_event_to_json(ev, json, 65536)) {
+        free(json);
+        free(ev);
+        ipfs_nostr_context_free(ctx);
+        set_error("event json serialization failed");
+        return NULL;
+    }
+    free(ev);
+    ipfs_nostr_context_free(ctx);
+    clear_error();
+    return json;
+}
+
+/* Publish a signed event JSON to one relay ("ws://host:port" or
+ * "wss://host:port"). Returns 0 on relay OK, -1 otherwise. */
+int64_t ipfs_ffi_nostr_relay_publish(const char* relay_url, const char* signed_event_json) {
+    if (!relay_url || !signed_event_json) {
+        set_error("relay url and event json required");
+        return -1;
+    }
+    int rc = ipfs_nostr_relay_publish(relay_url, signed_event_json);
+    if (rc != 0) {
+        set_error("relay publish failed");
+        return -1;
+    }
+    clear_error();
+    return 0;
 }
 
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str) {
