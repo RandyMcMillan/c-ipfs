@@ -560,9 +560,10 @@ jobs:
           set -e
           COSIGN_VERSION=2.4.1
           case "$(uname -s)-$(uname -m)" in
-            Linux-x86_64)  asset=cosign-linux-amd64 ;;
-            Darwin-arm64)  asset=cosign-darwin-arm64 ;;
-            Darwin-x86_64) asset=cosign-darwin-amd64 ;;
+            Linux-x86_64)            asset=cosign-linux-amd64 ;;
+            Linux-aarch64|Linux-arm64) asset=cosign-linux-arm64 ;;
+            Darwin-arm64)            asset=cosign-darwin-arm64 ;;
+            Darwin-x86_64)           asset=cosign-darwin-amd64 ;;
             *) echo "no cosign build for $(uname -s)-$(uname -m)"; exit 1 ;;
           esac
           base="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}"
