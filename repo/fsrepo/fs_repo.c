@@ -485,13 +485,49 @@ int _read_file(const char* path, char** buffer) {
  * @param tag what we're looking for
  * @returns the position of the requested token in the array, or -1
  */
+/* End (exclusive) of the flat token subtree rooted at container token i.
+ * jsmn emits no close tokens: containers are one token followed inline by
+ * their children. OBJECT size counts key/value PAIRS, so an object has
+ * 2*size child tokens; arrays have size children. Leaves (string/primitive)
+ * consume only themselves — key strings report size 1, not a child count. */
+static int token_subtree_end(const jsmntok_t* tokens, int tok_length, int i) {
+	if (i < 0 || i >= tok_length)
+		return tok_length;
+	if (tokens[i].type != JSMN_OBJECT && tokens[i].type != JSMN_ARRAY)
+		return i + 1;
+	int kids = tokens[i].size;
+	if (tokens[i].type == JSMN_OBJECT)
+		kids *= 2;
+	int end = i + 1;
+	for (int c = 0; c < kids && end < tok_length; c++)
+		end = token_subtree_end(tokens, tok_length, end);
+	return end;
+}
+
 int _find_token(const char* data, const jsmntok_t* tokens, int tok_length, int start_from, const char* tag) {
-	/* Order-independent lookup: callers chain start_from from the last
-	 * hit, which silently missed sections that appear EARLIER in the
-	 * JSON (config writers may order keys freely). Config files are
-	 * small, so always scan the whole token array. */
-	(void)start_from;
-	for(int i = 0; i < tok_length; i++) {
+	/* start_from is a PARENT position: either the KEY token of the section
+	 * being descended into (its value follows at +1) or the section's
+	 * OBJECT/ARRAY container itself. The search is BOUNDED to that
+	 * subtree, so chained lookups (Nostr.Relay.Enabled) can never match
+	 * sibling keys from other sections — and any section ORDER parses
+	 * identically. A whole-array scan (0.4.5-0.4.8) shipped broken:
+	 * it matched Discovery.MDNS.Enabled for Nostr.Relay.Enabled and
+	 * silently disabled the relay. An unbounded forward walk (pre-0.4.5)
+	 * was order-sensitive. Pass start_from = 0 for a whole-document
+	 * search. */
+	int begin = start_from < 0 ? 0 : start_from + 1;
+	int end = tok_length;
+	if (start_from > 0 && start_from < tok_length) {
+		int v = start_from;
+		if (tokens[v].type != JSMN_OBJECT && tokens[v].type != JSMN_ARRAY)
+			v = start_from + 1; /* key: descend into its value */
+		if (v < tok_length &&
+		    (tokens[v].type == JSMN_OBJECT || tokens[v].type == JSMN_ARRAY))
+			end = token_subtree_end(tokens, tok_length, v);
+		else
+			return -1; /* scalar value: no sub-keys exist */
+	}
+	for(int i = begin; i < end; i++) {
 		jsmntok_t curr_token = tokens[i];
 		if ( curr_token.type == JSMN_STRING) {
 			// convert to string
@@ -694,7 +730,8 @@ int fs_repo_open_config(struct FSRepo* repo) {
 	}
 
 	// get addresses. First is Swarm array, then Api, then Gateway
-	curr_pos = _find_token(data, tokens, num_tokens, curr_pos, "Addresses");
+	/* whole-document: Addresses is its own top-level section */
+	curr_pos = _find_token(data, tokens, num_tokens, 0, "Addresses");
 	if (curr_pos < 0) {
 		libp2p_logger_error("fs_repo", "fs_repo_open_config: Addresses token not found in %s\n", full_filename);
 		free(data);
@@ -740,7 +777,7 @@ int fs_repo_open_config(struct FSRepo* repo) {
 	_get_json_string_value(data, tokens, num_tokens, curr_pos, "Gateway", &repo->config->addresses->gateway);
 
 	// bootstrap peers
-	swarm_pos = _find_token(data, tokens, num_tokens, curr_pos, "Bootstrap");
+	swarm_pos = _find_token(data, tokens, num_tokens, 0, "Bootstrap");
 	if (swarm_pos >= 0) {
 		swarm_pos++;
 		if (tokens[swarm_pos].type != JSMN_ARRAY) {
@@ -814,8 +851,8 @@ int fs_repo_open_config(struct FSRepo* repo) {
 		}
 	}
 
-	// replication
-	curr_pos = _find_token(data, tokens, num_tokens, curr_pos, "Replication");
+	// replication (whole-document: its own section)
+	curr_pos = _find_token(data, tokens, num_tokens, 0, "Replication");
 	if (curr_pos >= 0) {
 		// announce minutes
 		curr_pos++;
@@ -974,8 +1011,7 @@ int repo_config_merge_json(struct RepoConfig* config, const char* json_str) {
 		}
 	}
 
-	// Replication overlay
-	curr_pos = _find_token(data, tokens, num_tokens, 0, "Replication");
+	// Replication overlay (whole-document)
 	if (curr_pos >= 0) {
 		curr_pos++;
 		_get_json_int_value(data, tokens, num_tokens, curr_pos, "AnnounceMinutes", &config->replication->announce_minutes);
