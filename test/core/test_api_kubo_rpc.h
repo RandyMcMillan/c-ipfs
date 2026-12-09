@@ -182,3 +182,45 @@ int test_api_kubo_rpc_config_show_proof(void)
     ipfs_node_free(local_node);
     return ok;
 }
+
+/* Regression for SECURITY-REVIEW.md Finding 1 (shipped 0.4.4): config/show
+ * must redact the identity PrivKey. Runs only with IPFS_RPC_PROOF_REPO set
+ * (same opt-in as the audit's proof test); loopback only. */
+int test_api_kubo_rpc_config_show_redacted(void)
+{
+    const char* ipfs_path = getenv("IPFS_RPC_PROOF_REPO");
+    if (!ipfs_path || !*ipfs_path)
+        return 0;
+
+    char* peer_id = NULL;
+    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+        return 0;
+    struct IpfsNode* local_node = NULL;
+    if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
+        free(peer_id);
+        return 0;
+    }
+    free(peer_id);
+    if (!ipfs_http_rpc_start(local_node, "/ip4/127.0.0.1/tcp/0", 1)) {
+        ipfs_node_free(local_node);
+        return 0;
+    }
+
+    int ok = 0;
+    char bound_addr[128];
+    unsigned int port = 0;
+    static char response[65536];
+    if (ipfs_http_rpc_bound_addr(local_node, bound_addr, sizeof(bound_addr)) &&
+        sscanf(bound_addr, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0 &&
+        rpc_request((int)port, "GET /api/v0/config/show HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                    response, sizeof(response))) {
+        const char* pk = strstr(response, "\"PrivKey\"");
+        const char* rd = pk != NULL ? strstr(pk, "<redacted>") : NULL;
+        /* the PrivKey field must be present (kubo shape) but its value
+         * replaced; a bare PrivKey with no redaction marker = leak */
+        ok = (pk != NULL && rd != NULL);
+    }
+    ipfs_http_rpc_stop(local_node);
+    ipfs_node_free(local_node);
+    return ok;
+}

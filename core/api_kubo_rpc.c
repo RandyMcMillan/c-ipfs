@@ -586,7 +586,24 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
         return -1;
     inst->node = local_node;
     inst->own_thread = 0;
-    snprintf(inst->bound_ip, sizeof(inst->bound_ip), "0.0.0.0");
+    /* SECURITY-REVIEW.md Finding 1 (Copilot audit, 2026-12-08): the legacy
+     * RPC listener defaulted to 0.0.0.0 with no authentication, exposing
+     * writable /api/v0 endpoints (and, before the config/show redaction,
+     * the node private key) to any reachable client. Kubo binds its API to
+     * loopback by default; do the same. An explicit IPFS_RPC_BIND
+     * (e.g. IPFS_RPC_BIND=0.0.0.0) opts into a public bind for fleets that
+     * genuinely need one — that is a deliberate operator choice, not a
+     * default. */
+    {
+        const char* bind_env = getenv("IPFS_RPC_BIND");
+        if (bind_env != NULL && bind_env[0] != 0 &&
+            (strcmp(bind_env, "*") == 0 || strcmp(bind_env, "all") == 0))
+            snprintf(inst->bound_ip, sizeof(inst->bound_ip), "0.0.0.0");
+        else if (bind_env != NULL && bind_env[0] != 0)
+            snprintf(inst->bound_ip, sizeof(inst->bound_ip), "%s", bind_env);
+        else
+            snprintf(inst->bound_ip, sizeof(inst->bound_ip), "127.0.0.1");
+    }
 
     pthread_mutex_lock(&rpc_registry_lock);
     if (rpc_instance_for_node_locked(local_node) != NULL) {
@@ -604,7 +621,7 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
     }
 
     uint16_t want = port ? port : DEFAULT_HTTP_RPC_PORT;
-    inst->server_fd = rpc_bind_listen("0.0.0.0", want, &inst->bound_port);
+    inst->server_fd = rpc_bind_listen(inst->bound_ip, want, &inst->bound_port);
     if (inst->server_fd < 0) {
         pthread_mutex_unlock(&rpc_registry_lock);
         free(inst);

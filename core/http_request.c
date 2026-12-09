@@ -2196,6 +2196,34 @@ static int ipfs_core_http_process_config_show(struct IpfsNode* local_node, struc
 	res->bytes[read] = 0;
 	res->bytes_size = read;
 	fclose(f);
+	/* Redact private-key material: the RPC listener may be reachable off
+	 * host, and base64 is encoding, not encryption (Copilot security audit,
+	 * SECURITY-REVIEW.md Finding 1, 2026-12-08). The identity section's
+	 * PrivKey value is replaced in-place; everything else passes through
+	 * verbatim. Refuses to serve the unredacted config when the value is
+	 * too long for the buffer rather than truncating mid-secret. */
+	char* pk = strstr((char*)res->bytes, "\"PrivKey\"");
+	if (pk != NULL) {
+		char* colon = strchr(pk, ':');
+		char* q1 = colon ? strchr(colon, '"') : NULL;
+		char* q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+		if (colon != NULL && q1 != NULL && q2 != NULL) {
+			static const char redacted[] = "<redacted>";
+			size_t secret_len = (size_t)(q2 - (q1 + 1));
+			if (secret_len >= sizeof(redacted) - 1) {
+				memmove(q1 + 1 + sizeof(redacted) - 1, q2,
+				        strlen(q2) + 1);
+				memcpy(q1 + 1, redacted, sizeof(redacted) - 1);
+				res->bytes_size = strlen((char*)res->bytes);
+			} else {
+				/* secret shorter than the marker (unexpected): drop the
+				 * whole response rather than leak a partial key */
+				ipfs_core_http_response_free(res);
+				*response = NULL;
+				return 0;
+			}
+		}
+	}
 	return 1;
 }
 

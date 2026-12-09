@@ -176,6 +176,7 @@ int build_test_collection() {
 	add_test("test_api_kubo_rpc_id", test_api_kubo_rpc_id, 3);
 	add_test("test_api_kubo_rpc_version", test_api_kubo_rpc_version, 3);
 	add_test("test_api_kubo_rpc_config_show_proof", test_api_kubo_rpc_config_show_proof, 0);
+	add_test("test_api_kubo_rpc_config_show_redacted", test_api_kubo_rpc_config_show_redacted, 0);
 	add_test("test_core_api_id", test_core_api_id, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
 	add_test("test_core_api_version", test_core_api_version, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
 	add_test("test_core_api_block_get", test_core_api_block_get, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
