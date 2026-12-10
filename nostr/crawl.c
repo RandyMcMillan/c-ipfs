@@ -1100,6 +1100,84 @@ static int crawl_render_db(struct crawl_db* db)
 /* PHASE 2 — relay discovery: r-tag harvest + candidate probe         */
 /* ------------------------------------------------------------------ */
 
+/* Validate the host[:port][/path] authority of a normalized relay URL.
+ * Hostnames must be ASCII LDH labels (or punycode xn--...) — upstream lists
+ * occasionally carry raw UTF-8 or mojibake ("relaÃ§Ã£o.0xchat.com") that
+ * getaddrinfo can never resolve. Ports must be numeric 1..65535 and any
+ * path/query printable ASCII. */
+static int crawl_valid_relay_host(const char* url)
+{
+	const char* p = strstr(url, "://");
+	if (p == NULL)
+		return 0;
+	p += 3;
+	const char* end = p;
+	while (*end && *end != '/')
+		end++;
+	if (p == end)
+		return 0;
+
+	const char* host_start = p;
+	const char* host_end = end;
+	const char* port_start = NULL;
+	if (*p == '[') {
+		const char* close = memchr(p, ']', (size_t)(end - p));
+		if (close == NULL || close == p + 1)
+			return 0;
+		for (const char* q = p + 1; q < close; q++) {
+			unsigned char c = (unsigned char)*q;
+			if (!isxdigit(c) && c != ':' && c != '.')
+				return 0;
+		}
+		host_start = p + 1;
+		host_end = close;
+		if (close + 1 < end) {
+			if (close[1] != ':')
+				return 0;
+			port_start = close + 2;
+		}
+	} else {
+		const char* colon = memchr(p, ':', (size_t)(end - p));
+		if (colon != NULL) {
+			host_end = colon;
+			port_start = colon + 1;
+		}
+		for (const char* q = host_start; q < host_end; q++) {
+			unsigned char c = (unsigned char)*q;
+			if (!(c < 0x80 && (isalnum(c) || c == '-' || c == '.')))
+				return 0;
+		}
+		const char* lbl = host_start;
+		for (const char* q = host_start; q <= host_end; q++) {
+			if (q == host_end || *q == '.') {
+				if (q == lbl || *lbl == '-' || q[-1] == '-')
+					return 0;
+				lbl = q + 1;
+			}
+		}
+	}
+	if (port_start != NULL) {
+		if (port_start == end)
+			return 0;
+		long port = 0;
+		for (const char* q = port_start; q < end; q++) {
+			if (!isdigit((unsigned char)*q))
+				return 0;
+			port = port * 10 + (*q - '0');
+			if (port > 65535)
+				return 0;
+		}
+		if (port < 1)
+			return 0;
+	}
+	for (const char* q = end; *q; q++) {
+		unsigned char c = (unsigned char)*q;
+		if (c < 0x21 || c >= 0x7F)
+			return 0;
+	}
+	return 1;
+}
+
 /* normalize an r-tag value into a canonical relay URL: trim whitespace,
  * tolerate scheme-relative "//host", upgrade bare hosts to wss://, and
  * strip trailing slashes ("wss://host/" == "wss://host" for dedupe) */
@@ -1107,7 +1185,7 @@ static int crawl_normalize_url(const char* in, char* out, size_t out_size)
 {
 	while (isspace((unsigned char)*in))
 		in++;
-	if (*in == '\0')
+	if (*in == '\0' || strlen(in) >= out_size)
 		return 0;
 	for (const char* p = in; *p; p++) {
 		if (isspace((unsigned char)*p) || *p == '"' || *p == '<' || *p == '>' ||
@@ -1126,6 +1204,8 @@ static int crawl_normalize_url(const char* in, char* out, size_t out_size)
 			return 0;
 		snprintf(out, out_size, "wss://%s", in);
 	}
+	if (!crawl_valid_relay_host(out))
+		return 0;
 	size_t len = strlen(out);
 	while (len > 0 && out[len - 1] == '/') {
 		if (len >= 3 && out[len - 2] == '/' && out[len - 3] == ':')

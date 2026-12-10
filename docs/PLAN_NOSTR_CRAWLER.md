@@ -55,7 +55,11 @@ thing the Rust crawler cannot do: anchor crawl output in IPFS.
    cataloged LMDB relays. Lines are normalized with gnostr's
    `relay_io` rules (`crawl_parse_relay_line`: `- ` YAML markers, CSV
    first-column truncation, bare-host `wss://` upgrade, trailing-slash
-   dedupe, private/CGNAT IPv4 rejection). `--discover` caps concurrent
+   dedupe, private/CGNAT IPv4 rejection) plus strict authority checks
+   (`crawl_valid_relay_host`): ASCII LDH / punycode `xn--` labels only
+   (raw UTF-8 and upstream mojibake such as `relaÃ§Ã£o.0xchat.com` are
+   rejected instead of wasting a DNS probe), numeric port `1..65535`,
+   printable-ASCII paths. `--discover` caps concurrent
    websocket REQ streams at `--max-active-relays` (default 50, matching
    gnostr) while NIP-11 probing every uncataloged relay in the full set.
 2. **Discovery: NIP-65 + r-tag relay harvest + event ingest**: per-relay
