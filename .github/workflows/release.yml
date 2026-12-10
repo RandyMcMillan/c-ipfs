@@ -107,7 +107,7 @@ jobs:
           # Alpine/musl: container leg on the ubuntu runner. Its assets are
           # named linux_musl_<arch> so they never collide with the glibc
           # tarball (uname says linux/amd64 in both).
-          - { runner: ubuntu-latest, flavor: musl, container: alpine:3.21 }
+          - { runner: ubuntu-latest, flavor: musl, container: alpine:3.23 }
     runs-on: ${{ matrix.runner }}
     # Empty on non-container legs — the job then runs on the host directly.
     container: ${{ matrix.container }}

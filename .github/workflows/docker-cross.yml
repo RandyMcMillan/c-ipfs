@@ -26,8 +26,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { base: alpine:3.21,          platform: linux/amd64, flavor: musl }
-          - { base: alpine:3.21,          platform: linux/arm64, flavor: musl }
+          - { base: alpine:3.23,          platform: linux/amd64, flavor: musl }
+          - { base: alpine:3.23,          platform: linux/arm64, flavor: musl }
           - { base: debian:bookworm-slim, platform: linux/amd64, flavor: glibc }
           - { base: debian:bookworm-slim, platform: linux/arm64, flavor: glibc }
     steps:

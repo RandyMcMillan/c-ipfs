@@ -7,8 +7,8 @@
 #
 # Local reproduction (pick your native arch to avoid QEMU):
 #   docker buildx build --platform linux/arm64 \
-#     --build-arg BASE=alpine:3.21 -f docker/Dockerfile.cross .
-ARG BASE=alpine:3.21
+#     --build-arg BASE=alpine:3.23 -f docker/Dockerfile.cross .
+ARG BASE=alpine:3.23
 FROM ${BASE}
 
 # Deps branch on the distro family. bsd-compat-headers is Alpine-only:
