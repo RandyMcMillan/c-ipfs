@@ -186,6 +186,7 @@ int build_test_collection() {
 	add_test("test_api_gateway_ipns", test_api_gateway_ipns, 1); // in-process HTTP gateway /ipns/<name>
 	add_test("test_api_gateway_directory_redirect", test_api_gateway_directory_redirect, 1);
 	add_test("test_api_gateway_directory_index", test_api_gateway_directory_index, 1);
+	add_test("test_api_gateway_raw_module_mime_and_bytes", test_api_gateway_raw_module_mime_and_bytes, 1);
 	add_test("test_api_gateway_format_raw", test_api_gateway_format_raw, 1);
 	add_test("test_api_gateway_head", test_api_gateway_head, 1);
 	add_test("test_api_gateway_dnslink", test_api_gateway_dnslink, 1);

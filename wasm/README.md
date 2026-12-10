@@ -82,15 +82,33 @@ errors.
 ./test/scripts/test_wasm_pages.sh
 ```
 
-Test the live GitHub Pages deployment with:
+The deployed GitHub Pages site (`RandyMcMillan/ipfs-gh-pages`) publishes a
+repo viewer SPA plus `repo-manifest.json` and `repo.car` — raw `docs/...`
+paths are not served as static files by GitHub Pages. To run the playground
+from the deployed site, serve its root CID through an IPFS gateway
+(`/ipfs/<root>/docs/wasm/`).
+
+`test/scripts/test_wasm_pages_car.sh` exercises that full pipeline: it reads
+the live `repo-manifest.json` + `repo.car`, extracts the `docs/wasm/` DAG,
+imports it into an isolated c-ipfs repo (`c-ipfs dag import`), serves it over
+the c-ipfs HTTP gateway, and runs the headless-Chrome gate against
+`http://127.0.0.1:<port>/ipfs/<root>/docs/wasm/`:
 
 ```bash
-./test/scripts/test_wasm_pages.sh --url https://randymcmillan.github.io/c-ipfs/wasm/
+./test/scripts/test_wasm_pages_car.sh
+```
+
+You can also point `test_wasm_pages.sh` at any gateway URL directly, or
+resolve the manifest automatically with `--from-pages-manifest` +
+`--gateway`:
+
+```bash
+./test/scripts/test_wasm_pages.sh --from-pages-manifest https://randymcmillan.github.io/c-ipfs/repo-manifest.json --gateway http://209.38.92.146:8080
 ```
 
 CI: `.github/workflows/wasm-codec.yml` (`workflow_dispatch` with optional
-`emsdk_version`, `commit`, and `url`, plus PR/push path filters). Set
-`commit=true` on dispatch to publish the browser bundle +
+`emsdk_version`, `commit`, `pages_car`, and `url`, plus PR/push path
+filters). Set `commit=true` on dispatch to publish the browser bundle +
 `docs/wasm/index.html` to `docs/wasm/`.
 
 ### Release artifact

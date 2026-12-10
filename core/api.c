@@ -458,6 +458,9 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 	while (*extra_path == '/')
 		extra_path++;
 
+	int target_version = root_cid->version;
+	int target_codec = root_cid->codec;
+
 	/* Raw-leaf CIDs (bafk…): serve the block directly — dag-pb traversal
 	 * would misread raw bytes as protobuf links and crash. */
 	if (root_cid->codec == CID_RAW && *extra_path == '\0') {
@@ -525,6 +528,8 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 					free(resolved);
 				return 0;
 			}
+			target_version = link->version;
+			target_codec = link->codec;
 			if (node)
 				ipfs_hashtable_node_free(node);
 			node = child;
@@ -582,6 +587,7 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 	}
 
 	/* Directory semantics: trailing-slash redirect and index.html resolution. */
+	int is_index = 0;
 	if (is_directory) {
 		size_t req_path_len = strlen(request_path);
 		if (req_path_len > 0 && request_path[req_path_len - 1] != '/') {
@@ -611,6 +617,8 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 			if (link->name && strcmp(link->name, "index.html") == 0) {
 				struct HashtableNode* index_node = NULL;
 				if (ipfs_exporter_get_node(local_node, link->hash, link->hash_size, &index_node)) {
+					target_version = link->version;
+					target_codec = link->codec;
 					ipfs_hashtable_node_free(node);
 					node = index_node;
 					ipfs_cid_free(final_cid);
@@ -621,6 +629,7 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 					if (index_b58[0] &&
 					    ipfs_cid_decode_hash_from_base58(index_b58, strlen((const char*)index_b58), &final_cid)) {
 						is_directory = 0;
+						is_index = 1;
 					} else {
 						ipfs_hashtable_node_free(node);
 						if (resolved)
@@ -649,6 +658,26 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 			fclose(mem);
 			ret = content != NULL;
 		}
+	} else if (target_codec != CID_DAG_PROTOBUF) {
+		/* Raw / dag-cbor leaves carry no UnixFS envelope: read the stored
+		 * block bytes verbatim instead of content-sniffing them as protobuf. */
+		struct Cid raw_cid;
+		raw_cid.version = target_version;
+		raw_cid.codec = target_codec;
+		raw_cid.hash = node->hash;
+		raw_cid.hash_length = node->hash_size;
+		struct Block* rb = NULL;
+		if (local_node && local_node->blockstore &&
+		    ipfs_blockstore_get(local_node->blockstore->blockstoreContext, &raw_cid, &rb) && rb != NULL) {
+			content = (char*)malloc(rb->data_length > 0 ? rb->data_length : 1);
+			if (content != NULL) {
+				if (rb->data_length > 0)
+					memcpy(content, rb->data, rb->data_length);
+				content_size = rb->data_length;
+				ret = 1;
+			}
+			ipfs_block_free(rb);
+		}
 	} else {
 		FILE* mem = open_memstream(&content, &content_size);
 		if (mem) {
@@ -668,22 +697,40 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 	}
 
 	const char* content_type = "application/octet-stream";
-	if (is_directory)
+	if (is_directory || is_index)
 		content_type = "text/html; charset=utf-8";
-	const char* ext = strrchr(request_path, '.');
+	const char* base_name = strrchr(request_path, '/');
+	base_name = base_name ? base_name + 1 : request_path;
+	const char* ext = strrchr(base_name, '.');
 	if (ext && !is_directory) {
 		if (strcasecmp(ext, ".html") == 0 || strcasecmp(ext, ".htm") == 0)
 			content_type = "text/html; charset=utf-8";
 		else if (strcasecmp(ext, ".css") == 0)
 			content_type = "text/css; charset=utf-8";
-		else if (strcasecmp(ext, ".js") == 0)
-			content_type = "application/javascript; charset=utf-8";
-		else if (strcasecmp(ext, ".json") == 0)
+		else if (strcasecmp(ext, ".js") == 0 || strcasecmp(ext, ".mjs") == 0)
+			content_type = "text/javascript; charset=utf-8";
+		else if (strcasecmp(ext, ".wasm") == 0)
+			content_type = "application/wasm";
+		else if (strcasecmp(ext, ".json") == 0 || strcasecmp(ext, ".map") == 0)
 			content_type = "application/json; charset=utf-8";
 		else if (strcasecmp(ext, ".txt") == 0 || strcasecmp(ext, ".md") == 0)
 			content_type = "text/plain; charset=utf-8";
 		else if (strcasecmp(ext, ".svg") == 0)
 			content_type = "image/svg+xml";
+		else if (strcasecmp(ext, ".png") == 0)
+			content_type = "image/png";
+		else if (strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".jpeg") == 0)
+			content_type = "image/jpeg";
+		else if (strcasecmp(ext, ".gif") == 0)
+			content_type = "image/gif";
+		else if (strcasecmp(ext, ".webp") == 0)
+			content_type = "image/webp";
+		else if (strcasecmp(ext, ".ico") == 0)
+			content_type = "image/x-icon";
+		else if (strcasecmp(ext, ".woff2") == 0)
+			content_type = "font/woff2";
+		else if (strcasecmp(ext, ".woff") == 0)
+			content_type = "font/woff";
 	}
 
 	/* Content-type negotiation via Accept header. */

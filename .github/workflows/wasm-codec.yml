@@ -18,8 +18,13 @@ on:
         type: boolean
         required: false
         default: false
+      pages_car:
+        description: Also run test_wasm_pages_car.sh (live Pages repo.car -> c-ipfs gateway -> headless Chrome)
+        type: boolean
+        required: false
+        default: false
       url:
-        description: Optional live playground URL to browser-test (e.g. https://randymcmillan.github.io/c-ipfs/wasm/); empty = local docs/wasm/
+        description: Optional IPFS gateway playground URL to browser-test (http://<gateway>/ipfs/<root>/docs/wasm/); empty = local docs/wasm/
         type: string
         required: false
         default: ''
@@ -104,6 +109,34 @@ jobs:
             cp wasm/build/cipfs-codec.wasm wasm/build/cipfs-codec-glue.mjs wasm/cipfs-codec.mjs docs/wasm/
             ./test/scripts/test_wasm_pages.sh
           fi
+
+      - name: Restore shared cache
+        id: shared-cache
+        if: ${{ inputs.pages_car }}
+        uses: ./.github/actions/restore-deps-cache
+        with:
+          key: ${{ runner.os }}-shared-cache-${{ github.sha }}
+
+      - name: Install c-ipfs build deps
+        if: ${{ inputs.pages_car }}
+        uses: ./.github/actions/install-build-deps
+
+      - name: Build c-ipfs gateway under test
+        if: ${{ inputs.pages_car }}
+        uses: ./.github/actions/build-c-ipfs
+        with:
+          has-shared-cache: ${{ steps.shared-cache.outputs.cache-hit }}
+          build-tests: 'false'
+
+      - name: Run live Pages repo.car -> c-ipfs gateway -> Chrome gate
+        if: ${{ inputs.pages_car }}
+        shell: bash
+        run: |
+          set -e
+          CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          export CHROME_BIN
+          export IPFS_BIN="$PWD/main/ipfs"
+          ./test/scripts/test_wasm_pages_car.sh
 
       - name: Upload WASM codec bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

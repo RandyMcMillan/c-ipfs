@@ -25,8 +25,22 @@ const [{ unixfs }, { CarWriter }, { CID }, { default: puppeteer }] = await Promi
 ]);
 
 const argv = process.argv.slice(2);
-const urlIdx = argv.indexOf('--url');
-const liveUrl = urlIdx >= 0 ? argv[urlIdx + 1] : null;
+const opt = (name) => {
+  const i = argv.indexOf(name);
+  return i >= 0 ? argv[i + 1] : null;
+};
+let liveUrl = opt('--url');
+const manifestUrl = opt('--from-pages-manifest');
+const gateway = opt('--gateway');
+if (manifestUrl) {
+  const res = await fetch(manifestUrl);
+  assert.ok(res.ok, `fetch ${manifestUrl}: HTTP ${res.status}`);
+  const manifest = await res.json();
+  assert.ok(typeof manifest.root === 'string' && manifest.root.length > 0, 'manifest.root missing');
+  const gw = (gateway || 'http://209.38.92.146:8080').replace(/\/+$/, '');
+  liveUrl = `${gw}/ipfs/${manifest.root}/docs/wasm/`;
+  console.log(`Resolved Pages manifest root ${manifest.root} via ${gw}`);
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -86,7 +100,7 @@ try {
     if (msg.type() === 'error') pageErrors.push(msg.text());
   });
 
-  await page.goto(baseUrl, { waitUntil: 'networkidle0', timeout: 30000 });
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
   await page.waitForFunction(
     (v) => document.getElementById('ver')?.textContent === `v${v}`,
     { timeout: 15000 },
@@ -171,6 +185,11 @@ try {
   console.log('ok - zero browser console/page errors');
   console.log('ALL WASM GITHUB PAGES BROWSER INTEROP TESTS PASSED');
 } finally {
-  await browser.close();
+  const proc = browser.process();
+  await Promise.race([
+    browser.close(),
+    new Promise((resolve) => setTimeout(resolve, 3000)),
+  ]);
+  if (proc && proc.exitCode === null) proc.kill('SIGKILL');
   if (server) server.close();
 }
