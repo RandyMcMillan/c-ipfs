@@ -24,9 +24,9 @@ struct hmac_sha256 {
  * @d: pointer to memory,
  * @dsize: the number of bytes pointed to by @d
  */
-void hmac_sha256(struct hmac_sha256 *hmac,
-		 const void *k, size_t ksize,
-		 const void *d, size_t dsize);
+void hmac_sha256(struct hmac_sha256* hmac,
+                 const void* k, size_t ksize,
+                 const void* d, size_t dsize);
 
 /**
  * struct hmac_sha256_ctx - structure to store running context for hmac_sha256
@@ -60,8 +60,8 @@ struct hmac_sha256_ctx {
  *	hmac_sha256_done(&ctx, hash);
  * }
  */
-void hmac_sha256_init(struct hmac_sha256_ctx *ctx,
-		      const void *k, size_t ksize);
+void hmac_sha256_init(struct hmac_sha256_ctx* ctx,
+                      const void* k, size_t ksize);
 
 /**
  * hmac_sha256_update - include some memory in the hash.
@@ -72,7 +72,7 @@ void hmac_sha256_init(struct hmac_sha256_ctx *ctx,
  * You can call this multiple times to hash more data, before calling
  * hmac_sha256_done().
  */
-void hmac_sha256_update(struct hmac_sha256_ctx *ctx, const void *p, size_t size);
+void hmac_sha256_update(struct hmac_sha256_ctx* ctx, const void* p, size_t size);
 
 /**
  * hmac_sha256_done - finish HMAC_SHA256 and return the hash
@@ -82,5 +82,5 @@ void hmac_sha256_update(struct hmac_sha256_ctx *ctx, const void *p, size_t size)
  * Note that @ctx is *destroyed* by this, and must be reinitialized.
  * To avoid that, pass a copy instead.
  */
-void hmac_sha256_done(struct hmac_sha256_ctx *hmac_sha256, struct hmac_sha256 *res);
+void hmac_sha256_done(struct hmac_sha256_ctx* hmac_sha256, struct hmac_sha256* res);
 #endif /* CCAN_CRYPTO_HMAC_SHA256_H */

@@ -13,8 +13,7 @@
 #include <assert.h>
 #include <string.h>
 
-static void invalidate_sha256(struct sha256_ctx *ctx)
-{
+static void invalidate_sha256(struct sha256_ctx* ctx) {
 #ifdef CCAN_CRYPTO_SHA256_USE_OPENSSL
 	ctx->c.md_len = 0;
 #else
@@ -22,8 +21,7 @@ static void invalidate_sha256(struct sha256_ctx *ctx)
 #endif
 }
 
-static void check_sha256(struct sha256_ctx *ctx)
-{
+static void check_sha256(struct sha256_ctx* ctx) {
 #ifdef CCAN_CRYPTO_SHA256_USE_OPENSSL
 	assert(ctx->c.md_len != 0);
 #else
@@ -32,51 +30,41 @@ static void check_sha256(struct sha256_ctx *ctx)
 }
 
 #ifdef CCAN_CRYPTO_SHA256_USE_OPENSSL
-void sha256_init(struct sha256_ctx *ctx)
-{
+void sha256_init(struct sha256_ctx* ctx) {
 	SHA256_Init(&ctx->c);
 }
 
-void sha256_update(struct sha256_ctx *ctx, const void *p, size_t size)
-{
+void sha256_update(struct sha256_ctx* ctx, const void* p, size_t size) {
 	check_sha256(ctx);
 	SHA256_Update(&ctx->c, p, size);
 }
 
-void sha256_done(struct sha256_ctx *ctx, struct sha256 *res)
-{
+void sha256_done(struct sha256_ctx* ctx, struct sha256* res) {
 	SHA256_Final(res->u.u8, &ctx->c);
 	invalidate_sha256(ctx);
 }
 #else
-static uint32_t Ch(uint32_t x, uint32_t y, uint32_t z)
-{
+static uint32_t Ch(uint32_t x, uint32_t y, uint32_t z) {
 	return z ^ (x & (y ^ z));
 }
-static uint32_t Maj(uint32_t x, uint32_t y, uint32_t z)
-{
+static uint32_t Maj(uint32_t x, uint32_t y, uint32_t z) {
 	return (x & y) | (z & (x | y));
 }
-static uint32_t Sigma0(uint32_t x)
-{
+static uint32_t Sigma0(uint32_t x) {
 	return (x >> 2 | x << 30) ^ (x >> 13 | x << 19) ^ (x >> 22 | x << 10);
 }
-static uint32_t Sigma1(uint32_t x)
-{
+static uint32_t Sigma1(uint32_t x) {
 	return (x >> 6 | x << 26) ^ (x >> 11 | x << 21) ^ (x >> 25 | x << 7);
 }
-static uint32_t sigma0(uint32_t x)
-{
+static uint32_t sigma0(uint32_t x) {
 	return (x >> 7 | x << 25) ^ (x >> 18 | x << 14) ^ (x >> 3);
 }
-static uint32_t sigma1(uint32_t x)
-{
+static uint32_t sigma1(uint32_t x) {
 	return (x >> 17 | x << 15) ^ (x >> 19 | x << 13) ^ (x >> 10);
 }
 
 /** One round of SHA-256. */
-static void Round(uint32_t a, uint32_t b, uint32_t c, uint32_t *d, uint32_t e, uint32_t f, uint32_t g, uint32_t *h, uint32_t k, uint32_t w)
-{
+static void Round(uint32_t a, uint32_t b, uint32_t c, uint32_t* d, uint32_t e, uint32_t f, uint32_t g, uint32_t* h, uint32_t k, uint32_t w) {
 	uint32_t t1 = *h + Sigma1(e) + Ch(e, f, g) + k + w;
 	uint32_t t2 = Sigma0(a) + Maj(a, b, c);
 	*d += t1;
@@ -84,8 +72,7 @@ static void Round(uint32_t a, uint32_t b, uint32_t c, uint32_t *d, uint32_t e, u
 }
 
 /** Perform one SHA-256 transformation, processing a 64-byte chunk. */
-static void Transform(uint32_t *s, const uint32_t *chunk)
-{
+static void Transform(uint32_t* s, const uint32_t* chunk) {
 	uint32_t a = s[0], b = s[1], c = s[2], d = s[3], e = s[4], f = s[5], g = s[6], h = s[7];
 	uint32_t w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15;
 
@@ -168,9 +155,8 @@ static void Transform(uint32_t *s, const uint32_t *chunk)
 }
 
 
-static void add(struct sha256_ctx *ctx, const void *p, size_t len)
-{
-	const unsigned char *data = p;
+static void add(struct sha256_ctx* ctx, const void* p, size_t len) {
+	const unsigned char* data = p;
 	size_t bufsize = ctx->bytes % 64;
 
 	if (bufsize + len >= 64) {
@@ -186,7 +172,7 @@ static void add(struct sha256_ctx *ctx, const void *p, size_t len)
 	while (len >= 64) {
 		/* Process full chunks directly from the source. */
 		if (alignment_ok(data, sizeof(uint32_t)))
-			Transform(ctx->s, (const uint32_t *)data);
+			Transform(ctx->s, (const uint32_t*)data);
 		else {
 			memcpy(ctx->buf.u8, data, sizeof(ctx->buf));
 			Transform(ctx->s, ctx->buf.u32);
@@ -203,20 +189,17 @@ static void add(struct sha256_ctx *ctx, const void *p, size_t len)
 	}
 }
 
-void sha256_init(struct sha256_ctx *ctx)
-{
+void sha256_init(struct sha256_ctx* ctx) {
 	struct sha256_ctx init = SHA256_INIT;
 	*ctx = init;
 }
 
-void sha256_update(struct sha256_ctx *ctx, const void *p, size_t size)
-{
+void sha256_update(struct sha256_ctx* ctx, const void* p, size_t size) {
 	check_sha256(ctx);
 	add(ctx, p, size);
 }
 
-void sha256_done(struct sha256_ctx *ctx, struct sha256 *res)
-{
+void sha256_done(struct sha256_ctx* ctx, struct sha256* res) {
 	static const unsigned char pad[64] = {0x80};
 	uint64_t sizedesc;
 	size_t i;
@@ -232,8 +215,7 @@ void sha256_done(struct sha256_ctx *ctx, struct sha256 *res)
 }
 #endif
 
-void sha256(struct sha256 *sha, const void *p, size_t size)
-{
+void sha256(struct sha256* sha, const void* p, size_t size) {
 	struct sha256_ctx ctx;
 
 	sha256_init(&ctx);
@@ -241,62 +223,50 @@ void sha256(struct sha256 *sha, const void *p, size_t size)
 	sha256_done(&ctx, sha);
 }
 
-void sha256_u8(struct sha256_ctx *ctx, uint8_t v)
-{
+void sha256_u8(struct sha256_ctx* ctx, uint8_t v) {
 	sha256_update(ctx, &v, sizeof(v));
 }
 
-void sha256_u16(struct sha256_ctx *ctx, uint16_t v)
-{
+void sha256_u16(struct sha256_ctx* ctx, uint16_t v) {
 	sha256_update(ctx, &v, sizeof(v));
 }
 
-void sha256_u32(struct sha256_ctx *ctx, uint32_t v)
-{
+void sha256_u32(struct sha256_ctx* ctx, uint32_t v) {
 	sha256_update(ctx, &v, sizeof(v));
 }
 
-void sha256_u64(struct sha256_ctx *ctx, uint64_t v)
-{
+void sha256_u64(struct sha256_ctx* ctx, uint64_t v) {
 	sha256_update(ctx, &v, sizeof(v));
 }
 
 /* Add as little-endian */
-void sha256_le16(struct sha256_ctx *ctx, uint16_t v)
-{
+void sha256_le16(struct sha256_ctx* ctx, uint16_t v) {
 	leint16_t lev = cpu_to_le16(v);
 	sha256_update(ctx, &lev, sizeof(lev));
 }
 
-void sha256_le32(struct sha256_ctx *ctx, uint32_t v)
-{
+void sha256_le32(struct sha256_ctx* ctx, uint32_t v) {
 	leint32_t lev = cpu_to_le32(v);
 	sha256_update(ctx, &lev, sizeof(lev));
 }
 
-void sha256_le64(struct sha256_ctx *ctx, uint64_t v)
-{
+void sha256_le64(struct sha256_ctx* ctx, uint64_t v) {
 	leint64_t lev = cpu_to_le64(v);
 	sha256_update(ctx, &lev, sizeof(lev));
 }
 
 /* Add as big-endian */
-void sha256_be16(struct sha256_ctx *ctx, uint16_t v)
-{
+void sha256_be16(struct sha256_ctx* ctx, uint16_t v) {
 	beint16_t bev = cpu_to_be16(v);
 	sha256_update(ctx, &bev, sizeof(bev));
 }
 
-void sha256_be32(struct sha256_ctx *ctx, uint32_t v)
-{
+void sha256_be32(struct sha256_ctx* ctx, uint32_t v) {
 	beint32_t bev = cpu_to_be32(v);
 	sha256_update(ctx, &bev, sizeof(bev));
 }
 
-void sha256_be64(struct sha256_ctx *ctx, uint64_t v)
-{
+void sha256_be64(struct sha256_ctx* ctx, uint64_t v) {
 	beint64_t bev = cpu_to_be64(v);
 	sha256_update(ctx, &bev, sizeof(bev));
 }
-
-

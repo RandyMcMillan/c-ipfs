@@ -13,6 +13,6 @@
  * block counter `counter`. `nonce` is 12 bytes, `key` is 32 bytes.
  * Returns 1 on success, 0 on failure.
  */
-int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
-                         unsigned long long inlen, const unsigned char *nonce,
-                         unsigned int counter, const unsigned char *key);
+int ipfs_chacha20_xor_ic(unsigned char* out, const unsigned char* in,
+                         unsigned long long inlen, const unsigned char* nonce,
+                         unsigned int counter, const unsigned char* key);

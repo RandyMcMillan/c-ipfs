@@ -10,10 +10,9 @@
  * ever compiled against OpenSSL headers locally.) */
 #include <openssl/chacha.h>
 
-int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
-                         unsigned long long inlen, const unsigned char *nonce,
-                         unsigned int counter, const unsigned char *key)
-{
+int ipfs_chacha20_xor_ic(unsigned char* out, const unsigned char* in,
+                         unsigned long long inlen, const unsigned char* nonce,
+                         unsigned int counter, const unsigned char* key) {
 	CRYPTO_chacha_20(out, in, (size_t)inlen, key, nonce, (size_t)counter);
 	return 1;
 }
@@ -21,10 +20,9 @@ int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
 /* OpenSSL flavor: EVP_chacha20, 16-byte iv = LE32 counter || 96-bit nonce. */
 #include <openssl/evp.h>
 
-int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
-                         unsigned long long inlen, const unsigned char *nonce,
-                         unsigned int counter, const unsigned char *key)
-{
+int ipfs_chacha20_xor_ic(unsigned char* out, const unsigned char* in,
+                         unsigned long long inlen, const unsigned char* nonce,
+                         unsigned int counter, const unsigned char* key) {
 	if (inlen > INT_MAX)
 		return 0;
 	unsigned char iv[16];
@@ -34,7 +32,7 @@ int ipfs_chacha20_xor_ic(unsigned char *out, const unsigned char *in,
 	iv[3] = (unsigned char)((counter >> 24) & 0xff);
 	memcpy(iv + 4, nonce, 12);
 
-	EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+	EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
 	if (!ctx)
 		return 0;
 	int ok = EVP_EncryptInit_ex(ctx, EVP_chacha20(), NULL, key, iv) == 1;

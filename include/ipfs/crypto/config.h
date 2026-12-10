@@ -34,7 +34,7 @@
 #endif
 
 #if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
-    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define HAVE_BIG_ENDIAN 1
 #define HAVE_LITTLE_ENDIAN 0
 #else

@@ -16,13 +16,13 @@
  * @info: pointer to info
  * @isize: the number of bytes pointed to by @info
  */
-void hkdf_sha256(void *okm, size_t okm_size,
-		 const void *s, size_t ssize,
-		 const void *k, size_t ksize,
-		 const void *info, size_t isize);
+void hkdf_sha256(void* okm, size_t okm_size,
+                 const void* s, size_t ssize,
+                 const void* k, size_t ksize,
+                 const void* info, size_t isize);
 
-void hkdf_expand(void *okm, size_t okm_size,
-		 const void *prk, size_t prksize,
-		 const void *info, size_t isize);
+void hkdf_expand(void* okm, size_t okm_size,
+                 const void* prk, size_t prksize,
+                 const void* info, size_t isize);
 
 #endif /* CCAN_CRYPTO_HKDF_SHA256_H */
