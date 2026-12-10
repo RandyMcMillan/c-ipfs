@@ -119,6 +119,11 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "  negsync --relay <url> [--kind <n>]... [--author <hex>] [--since <ts>]\n");
     fprintf(out, "                                   Negentropy sync with the relay:\n");
     fprintf(out, "                                   fetch missing events, push surplus\n");
+    fprintf(out, "  store-export [--output <car>] [--publish] [--relay <url>]...\n");
+    fprintf(out, "                                   CAR-export the event store; print\n");
+    fprintf(out, "                                   root CID, optionally announce (1064)\n");
+    fprintf(out, "  store-import --car <path>      Import a store CAR (validates events,\n");
+    fprintf(out, "                                   atomic replace of events.jsonl)\n");
     fprintf(out, "  dm send --to <hex pubkey> (--text <msg>|--file <path>)\n");
     fprintf(out, "          [--kind 4|44] [--relay <url>]...\n");
     fprintf(out, "                                   Encrypted DM (NIP-04 default; 44 =\n");
@@ -1037,6 +1042,29 @@ int ipfs_nostr(int argc, char** argv) {
                     ipfs_nostr_store_free(store);
                 }
             }
+        }
+    }
+    else if (strcmp(subcmd, "store-export") == 0) {
+        const char *output = get_arg(argc, argv, "--output");
+        const char *relays[4];
+        int nrelays = 0;
+        for (int i = 2; i < argc - 1 && nrelays < 4; i++) {
+            if (strcmp(argv[i], "--relay") == 0)
+                relays[nrelays++] = argv[i + 1];
+        }
+        char *home = ipfs_repo_get_home_directory(argc, argv);
+        char cid_buf[128] = {0};
+        ret = ipfs_cli_store_export(home, output, has_flag(argc, argv, "--publish"),
+                                    relays, nrelays, cid_buf, sizeof(cid_buf));
+    }
+    else if (strcmp(subcmd, "store-import") == 0) {
+        const char *car = get_arg(argc, argv, "--car");
+        if (car == NULL) {
+            fprintf(stderr, "Error: store-import requires --car <path>\n");
+            ret = 0;
+        } else {
+            char *home = ipfs_repo_get_home_directory(argc, argv);
+            ret = ipfs_cli_store_import(home, car);
         }
     }
     else if (strcmp(subcmd, "crawl") == 0) {

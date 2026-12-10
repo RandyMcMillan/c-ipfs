@@ -21,6 +21,19 @@ push surplus). Engine regression in test/nostr/test_negentropy.h;
 live two-direction sync verified. Shim registered as INTEROP.md #9;
 strfry wire differential still owed.
 
+§3/4 store-as-CAR landed (v0.4.13): `nostr store-export
+[--output car] [--publish --relay url]...` imports
+<repo>/nostr/events.jsonl through an offline node (content-addressed
+unixfs file), writes a CAR, prints the root CID, and announces it as a
+kind-1064 event; `nostr store-import --car path` validates every line
+scans as a nostr event and atomically replaces events.jsonl (backup
+kept). Verified: A→CAR→B round-trip byte-identical, B serves the
+imported events, announce discoverable. Found on the way: struct
+NostrEvent embeds ~2MB of tags by value (256×16×512) — one ipfs_nostr
+call costs ~2.2MB of stack; do NOT recurse into ipfs_nostr (chkstk
+guard-page fault measured). Fix candidate: heap-allocate ev in
+ipfs_nostr.
+
 ## The core idea
 
 A nostr relay is a replicated event store with a gossip problem. c-ipfs
