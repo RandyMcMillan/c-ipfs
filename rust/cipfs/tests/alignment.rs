@@ -1,3 +1,5 @@
+#![cfg(feature = "cli")]
+
 //! Alignment tests: the Rust bins must agree with the C bins.
 //!
 //! The C CLI calls internal APIs while the Rust bins go through the FFI —
@@ -157,9 +159,9 @@ mod serde_json_like {
             let pat = format!("\"{key}\":");
             if let Some(pos) = json.find(&pat) {
                 let rest = &json[pos + pat.len()..];
-                let val = if rest.starts_with('"') {
-                    let end = rest[1..].find('"').map(|e| e + 1).unwrap_or(rest.len());
-                    rest[1..end].to_string()
+                let val = if let Some(stripped) = rest.strip_prefix('"') {
+                    let end = stripped.find('"').unwrap_or(stripped.len());
+                    stripped[..end].to_string()
                 } else {
                     rest.chars()
                         .take_while(|c| c.is_ascii_digit() || *c == '-')

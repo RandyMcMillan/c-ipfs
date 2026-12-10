@@ -37,9 +37,17 @@ pkg-url = "https://github.com/RandyMcMillan/c-ipfs/releases/download/v{version}/
 bin-dir = "c-ipfs_{version}_linux_amd64/bin"
 
 [features]
-# Dashboard: `cargo build --features tui` adds the cipfs-tui bin.
-# Optional so the default build (and crates.io consumers) stay zero-dep.
+# `cli` powers the `cipfs` binary's clap parser; embedders can opt out with
+# `default-features = false` to keep the library free of external crates.
+default = ["cli"]
+cli = ["dep:clap"]
+# Dashboard: `cargo build --features tui` adds `cipfs tui` and `cipfs-tui`.
 tui = ["dep:ratatui", "dep:crossterm"]
+
+[dependencies.clap]
+version = "4"
+features = ["derive"]
+optional = true
 
 [dependencies.ratatui]
 version = "0.29"
@@ -48,6 +56,11 @@ optional = true
 [dependencies.crossterm]
 version = "0.28"
 optional = true
+
+[[bin]]
+name = "cipfs"
+path = "src/main.rs"
+required-features = ["cli"]
 
 [[bin]]
 name = "cipfs-tui"
