@@ -224,6 +224,22 @@ pub fn nostr_relay_query(relay: &str, filter_json: &str) -> Result<String> {
     unsafe { take_string(sys::ipfs_ffi_nostr_relay_query(r.as_ptr(), f.as_ptr(), 0)) }
 }
 
+/// NIP-59 gift wrap send: text -> kind-14 rumor -> seal -> signed wrap
+/// (kind 1059) event JSON, ready to publish.
+pub fn nostr_giftwrap_send(sk: &str, to: &str, text: &str) -> Result<String> {
+    let k = cstr(sk)?;
+    let p = cstr(to)?;
+    let t = cstr(text)?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_giftwrap_send(k.as_ptr(), p.as_ptr(), t.as_ptr())) }
+}
+
+/// NIP-59 gift wrap recv: wrap JSON -> rumor JSON (kind 14 chat).
+pub fn nostr_giftwrap_recv(sk: &str, wrap_json: &str) -> Result<String> {
+    let k = cstr(sk)?;
+    let w = cstr(wrap_json)?;
+    unsafe { take_string(sys::ipfs_ffi_nostr_giftwrap_recv(k.as_ptr(), w.as_ptr())) }
+}
+
 /// Drain the process-global log ring (malloc'd C side, copied here).
 pub fn get_logs() -> String {
     unsafe { take_string(sys::ipfs_ffi_get_logs()).unwrap_or_default() }

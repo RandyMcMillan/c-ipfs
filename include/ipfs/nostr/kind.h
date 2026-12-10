@@ -10,6 +10,7 @@
 /* Standard kinds (NIP-01) */
 #define NOSTR_KIND_SET_METADATA      0
 #define NOSTR_KIND_TEXT_NOTE         1
+#define NOSTR_KIND_CHAT             14 /* NIP-17 gift-wrapped chat message */
 #define NOSTR_KIND_RECOMMEND_RELAY   2
 #define NOSTR_KIND_CONTACTS          3
 #define NOSTR_KIND_ENCRYPTED_DM      4

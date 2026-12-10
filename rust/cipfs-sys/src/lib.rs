@@ -121,6 +121,16 @@ extern "C" {
         filter_json: *const c_char,
         timeout_secs: i64,
     ) -> *mut c_char;
+    /// NIP-59 gift wrap: send -> signed wrap (1059) JSON; recv -> rumor JSON.
+    pub fn ipfs_ffi_nostr_giftwrap_send(
+        sk_hex: *const c_char,
+        to_hex: *const c_char,
+        text: *const c_char,
+    ) -> *mut c_char;
+    pub fn ipfs_ffi_nostr_giftwrap_recv(
+        sk_hex: *const c_char,
+        wrap_json: *const c_char,
+    ) -> *mut c_char;
 
     // Git
     pub fn ipfs_ffi_git_clone(url: *const c_char, path: *const c_char, bare: u8) -> int64_t;

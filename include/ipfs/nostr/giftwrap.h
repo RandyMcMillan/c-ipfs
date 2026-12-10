@@ -24,3 +24,8 @@ int ipfs_nostr_giftwrap(void *ctx, struct NostrKey *sender,
                         struct NostrEvent *rumor,
                         char *out_json, size_t out_cap,
                         unsigned char wrap_sec_out[32]);
+
+/* NIP-59 unwrap (receive): wrap(1059) -> seal(13) -> rumor. `out` receives
+ * the rumor event JSON. Returns 1 on success. */
+int ipfs_nostr_giftwrap_unwrap(void *ctx, const unsigned char receiver_seckey[32],
+                               const char *wrap_json, char *out, size_t out_cap);

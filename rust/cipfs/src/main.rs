@@ -322,6 +322,19 @@ fn main() -> ExitCode {
                             return ExitCode::FAILURE;
                         }
                     };
+                    if kind == 1059 {
+                        // NIP-59 gift wrap: kind-14 rumor -> seal -> wrap
+                        cipfs::nostr_giftwrap_send(sk, to, &body).and_then(|ev| {
+                            let mut rc = 0;
+                            for relay in &relays {
+                                if let Err(e) = cipfs::nostr_publish(relay, &ev) {
+                                    eprintln!("dm send: publish to {relay} failed: {e}");
+                                    rc = 1;
+                                }
+                            }
+                            Ok(rc)
+                        })
+                    } else {
                     cipfs::nostr_dm_encrypt(sk, to, &body, kind).and_then(|cipher| {
                         let ev = cipfs::nostr_note(sk, &cipher, kind as i32, &[vec![
                             "p".to_string(),
@@ -336,6 +349,7 @@ fn main() -> ExitCode {
                         }
                         Ok(rc)
                     })
+                    }
                 }
                 "recv" => {
                     // cipfs nostr dm recv --seckey <hex> [--with <sender-hex>]
@@ -375,7 +389,7 @@ fn main() -> ExitCode {
                     let run = || -> cipfs::Result<i32> {
                     let our_pub = cipfs::nostr_get_public_key(sk)?;
                     let filter = format!(
-                        "{{\"kinds\":[4,44],\"#p\":[\"{}\"],\"limit\":{limit}}}",
+                        "{{\"kinds\":[4,44,1059],\"#p\":[\"{}\"],\"limit\":{limit}}}",
                         our_pub
                     );
                     let mut printed = 0usize;
@@ -390,15 +404,39 @@ fn main() -> ExitCode {
                             let Some(sender) = json_str_field(ev, "pubkey") else {
                                 continue;
                             };
+                            // NB: no --with check here — for kind 1059 the
+                            // wrap-level pubkey is an EPHEMERAL key; the
+                            // filter runs after unwrap on the rumor pubkey
+                            let Some(content) = json_str_field(ev, "content") else {
+                                continue;
+                            };
+                            let kind: i64 = json_int_field(ev, "kind").unwrap_or(4);
+                            if kind == 1059 {
+                                // NIP-59 gift wrap: unwrap to the rumor;
+                                // sender attribution comes from the RUMOR
+                                // (the wrap pubkey is an ephemeral key)
+                                match cipfs::nostr_giftwrap_recv(sk, ev) {
+                                    Ok(rumor) => {
+                                        let rs = json_str_field(&rumor, "pubkey").unwrap_or(sender);
+                                        if let Some(w) = with {
+                                            if rs != w {
+                                                continue;
+                                            }
+                                        }
+                                        let rc = json_str_field(&rumor, "content").unwrap_or("");
+                                        let esc: String = rc.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+                                        println!("{rs} 1059 {esc}");
+                                        printed += 1;
+                                    }
+                                    Err(_) => eprintln!("undecryptable giftwrap from {sender}"),
+                                }
+                                continue;
+                            }
                             if let Some(w) = with {
                                 if sender != w {
                                     continue;
                                 }
                             }
-                            let Some(content) = json_str_field(ev, "content") else {
-                                continue;
-                            };
-                            let kind: i64 = json_int_field(ev, "kind").unwrap_or(4);
                             match cipfs::nostr_dm_decrypt(sk, sender, content, kind) {
                                 Ok(plain) => {
                                     let esc: String =

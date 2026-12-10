@@ -10,6 +10,7 @@
 #include <sys/wait.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <time.h>
 
 #include "ipfs/ffi/ffi.h"
 #include "libp2p/os/utils.h"
@@ -41,6 +42,8 @@ extern int repo_config_write_config_file(char* full_filename, struct RepoConfig*
 #include "libp2p/crypto/encoding/base64.h"
 #include "libp2p/utils/logger.h"
 #include "ipfs/nostr/event.h"
+#include "ipfs/nostr/giftwrap.h"
+#include "ipfs/nostr/kind.h"
 #include "ipfs/nostr/nip04.h"
 #include "ipfs/nostr/nip44.h"
 #include "ipfs/nostr/nostr_client.h"
@@ -1387,6 +1390,90 @@ char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json,
     c.buf[c.len] = 0;
     clear_error();
     return c.buf;
+}
+
+/* NIP-59 gift wrap (pool item 7 — the log channel's graduation path from
+ * nip04/44). send: text -> inner kind-14 rumor -> seal(13) -> wrap(1059),
+ * returns the SIGNED wrap event JSON. recv: wrap JSON -> rumor JSON. */
+char* ipfs_ffi_nostr_giftwrap_send(const char* sk_hex, const char* to_hex, const char* text) {
+    if (!sk_hex || strlen(sk_hex) != 64 || !to_hex || strlen(to_hex) != 64 || !text) {
+        set_error("giftwrap send: sk and to must be 64 hex chars, text required");
+        return NULL;
+    }
+    void* ctx = ipfs_nostr_context_new();
+    if (!ctx) {
+        set_error("failed to create nostr context");
+        return NULL;
+    }
+    struct NostrKey sender;
+    unsigned char receiver[32];
+    if (!ipfs_nostr_key_from_hex(ctx, sk_hex, &sender) ||
+        !hex_decode(to_hex, 64, receiver, sizeof(receiver))) {
+        ipfs_nostr_context_free(ctx);
+        set_error("bad hex key");
+        return NULL;
+    }
+    struct NostrEvent* rumor = (struct NostrEvent*)calloc(1, sizeof(*rumor));
+    if (rumor == NULL) {
+        ipfs_nostr_context_free(ctx);
+        set_error("out of memory");
+        return NULL;
+    }
+    ipfs_nostr_event_init(rumor);
+    rumor->kind = NOSTR_KIND_CHAT; /* kind 14 chat */
+    ipfs_nostr_event_set_content(rumor, text);
+    rumor->created_at = (uint64_t)time(NULL);
+
+    char* out = (char*)malloc(131072);
+    if (out == NULL) {
+        free(rumor);
+        ipfs_nostr_context_free(ctx);
+        set_error("out of memory");
+        return NULL;
+    }
+    int ok = ipfs_nostr_giftwrap(ctx, &sender, receiver, rumor, out, 131072, NULL);
+    free(rumor);
+    ipfs_nostr_context_free(ctx);
+    if (!ok) {
+        free(out);
+        set_error("giftwrap send failed");
+        return NULL;
+    }
+    clear_error();
+    return out;
+}
+
+char* ipfs_ffi_nostr_giftwrap_recv(const char* sk_hex, const char* wrap_json) {
+    if (!sk_hex || strlen(sk_hex) != 64 || !wrap_json) {
+        set_error("giftwrap recv: sk must be 64 hex chars, wrap json required");
+        return NULL;
+    }
+    void* ctx = ipfs_nostr_context_new();
+    if (!ctx) {
+        set_error("failed to create nostr context");
+        return NULL;
+    }
+    struct NostrKey receiver;
+    if (!ipfs_nostr_key_from_hex(ctx, sk_hex, &receiver)) {
+        ipfs_nostr_context_free(ctx);
+        set_error("bad hex key");
+        return NULL;
+    }
+    char* out = (char*)malloc(131072);
+    if (out == NULL) {
+        ipfs_nostr_context_free(ctx);
+        set_error("out of memory");
+        return NULL;
+    }
+    int ok = ipfs_nostr_giftwrap_unwrap(ctx, receiver.seckey, wrap_json, out, 131072);
+    ipfs_nostr_context_free(ctx);
+    if (!ok) {
+        free(out);
+        set_error("giftwrap recv failed (not addressed to this key?)");
+        return NULL;
+    }
+    clear_error();
+    return out;
 }
 
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str) {

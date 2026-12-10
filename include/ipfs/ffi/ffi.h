@@ -114,6 +114,10 @@ char* ipfs_ffi_nostr_dm_decrypt(const char* sk_hex, const char* peer_hex, const 
 /* Blocking REQ -> JSON array string of event JSONs ("[]" if none), NULL on
  * dial/write failure. */
 char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json, int64_t timeout_secs);
+/* NIP-59 gift wrap (pool item 7): send returns the SIGNED wrap (kind 1059)
+ * event JSON for a kind-14 chat rumor; recv unwraps wrap JSON -> rumor JSON. */
+char* ipfs_ffi_nostr_giftwrap_send(const char* sk_hex, const char* to_hex, const char* text);
+char* ipfs_ffi_nostr_giftwrap_recv(const char* sk_hex, const char* wrap_json);
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str);
 
 /* ---------------------------------------------------------------------------

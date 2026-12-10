@@ -107,3 +107,105 @@ int ipfs_nostr_giftwrap(void *ctx, struct NostrKey *sender,
 		memcpy(wrap_sec_out, wrap_key.seckey, 32);
 	return 1;
 }
+
+/* minimal flat-JSON field extractors (wrap/seal events are single-line) */
+static int gw_extract_str(const char *json, const char *key, char *out, size_t cap)
+{
+	char pat[64];
+	snprintf(pat, sizeof(pat), "\"%s\":\"", key);
+	const char *p = strstr(json, pat);
+	if (!p)
+		return 0;
+	p += strlen(pat);
+	size_t o = 0;
+	while (*p && *p != '"' && o + 1 < cap) {
+		if (p[0] == '\\' && p[1]) {
+			out[o++] = p[1] == 'n' ? '\n' : p[1];
+			p += 2;
+		} else {
+			out[o++] = *p;
+			p += 1;
+		}
+	}
+	out[o] = 0;
+	return o > 0;
+}
+
+static int gw_extract_int(const char *json, const char *key)
+{
+	char pat[64];
+	snprintf(pat, sizeof(pat), "\"%s\":", key);
+	const char *p = strstr(json, pat);
+	if (!p)
+		return -1;
+	p += strlen(pat);
+	return atoi(p);
+}
+
+/* NIP-59 unwrap (receive): wrap(1059) -> seal(13) -> rumor. `out` receives
+ * the rumor event JSON. Returns 1 on success. */
+int ipfs_nostr_giftwrap_unwrap(void *ctx, const unsigned char receiver_seckey[32],
+                               const char *wrap_json, char *out, size_t out_cap)
+{
+	if (!ctx || !receiver_seckey || !wrap_json || !out || out_cap == 0)
+		return 0;
+	if (gw_extract_int(wrap_json, "kind") != NOSTR_KIND_GIFTWRAP)
+		return 0;
+
+	char wrap_pub_hex[65], wrap_content[66000];
+	if (!gw_extract_str(wrap_json, "pubkey", wrap_pub_hex, sizeof(wrap_pub_hex)) ||
+	    strlen(wrap_pub_hex) != 64)
+		return 0;
+	if (!gw_extract_str(wrap_json, "content", wrap_content, sizeof(wrap_content)))
+		return 0;
+	unsigned char wrap_pub[32];
+	if (!hex_decode(wrap_pub_hex, 64, wrap_pub, sizeof(wrap_pub)))
+		return 0;
+
+	/* seal layer: nip44(ephemeral -> receiver). Use the returned dec
+	 * pointer + length — nip44_decrypt may not write at buf start. */
+	static unsigned char seal_buf[131072];
+	unsigned char *seal = NULL;
+	uint16_t seal_len = 0;
+	if (nip44_decrypt(ctx, wrap_pub, receiver_seckey,
+			  wrap_content, (int)strlen(wrap_content),
+			  seal_buf, sizeof(seal_buf), &seal, &seal_len) != NIP44_OK ||
+	    seal == NULL || seal_len == 0)
+		return 0;
+	char *seal_str = (char*)malloc((size_t)seal_len + 1);
+	if (seal_str == NULL)
+		return 0;
+	memcpy(seal_str, seal, seal_len);
+	seal_str[seal_len] = 0;
+
+	char seal_pub_hex[65];
+	if (!gw_extract_str(seal_str, "pubkey", seal_pub_hex, sizeof(seal_pub_hex)) ||
+	    strlen(seal_pub_hex) != 64) {
+		free(seal_str);
+		return 0;
+	}
+	static char seal_content[66000];
+	if (!gw_extract_str(seal_str, "content", seal_content, sizeof(seal_content))) {
+		free(seal_str);
+		return 0;
+	}
+	free(seal_str);
+	unsigned char seal_pub[32];
+	if (!hex_decode(seal_pub_hex, 64, seal_pub, sizeof(seal_pub)))
+		return 0;
+
+	/* rumor layer: nip44(sender -> receiver) */
+	static unsigned char rumor_buf[131072];
+	unsigned char *rumor = NULL;
+	uint16_t rumor_len = 0;
+	if (nip44_decrypt(ctx, seal_pub, receiver_seckey,
+			  seal_content, (int)strlen(seal_content),
+			  rumor_buf, sizeof(rumor_buf), &rumor, &rumor_len) != NIP44_OK ||
+	    rumor == NULL || rumor_len == 0)
+		return 0;
+	if (rumor_len >= out_cap)
+		rumor_len = (uint16_t)(out_cap - 1);
+	memcpy(out, rumor, rumor_len);
+	out[rumor_len] = 0;
+	return 1;
+}
