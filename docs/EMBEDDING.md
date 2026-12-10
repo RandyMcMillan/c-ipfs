@@ -69,28 +69,27 @@ the same behavior sequence against both archives.
 ## Consumer integration notes (from real embedders)
 
 Lessons from projects embedding the crate in anger (gnostr-pool,
-gnostr-mcp-agent) — the gaps to know about and the improvements they
-motivate:
+gnostr-mcp-agent). See `docs/ARCHITECTURE_HYBRID.md` for the full
+C/FFI ↔ WASM capability and limit matrix.
 
-- **Only `cipfs-sys` is on crates.io.** The safe `cipfs` wrapper was never
-  successfully published (the release pipeline's `publish-crates` job is
-  tag-gated and silently skips on `workflow_dispatch` re-runs). Embed in
-  Rust via `cipfs-sys` directly until that ships.
+- **Rust crates:** both `cipfs-sys` (raw FFI) and `cipfs` (safe wrapper)
+  are published on crates.io and track the release version (`cargo add
+  cipfs`, or `cargo binstall cipfs` for the CLI/TUI/git-remote binaries).
 - **C library stdout pollution**: protocol INFO logs (noise, pubsub) print
   to stdout through buffered C stdio. For a CLI whose stdout must stay
   machine-readable, either redirect early (scoped `dup2` + `fflush` around
-  init) or bind `libp2p_v2_logger_set_stream` (present in libipfs.a, not
-  yet in cipfs-sys) and point it at /dev/null. Tracked: bind it in
-  cipfs-sys + a crate-level quiet helper.
+  init) or bind `libp2p_v2_logger_set_stream` and point it at /dev/null.
 - **Same-host node port collisions**: repos initialized with the default
   tcp/4001 collide — the swarm sets SO_REUSEPORT, so a stale daemon can
   *answer another node's dials* (nondeterministic, maddening). Use
-  `ipfs_ffi_init_repo_with_config` with a free/random port per repo.
-- **Missing bindings consumers want next** (request via the
-  bindings-check gate, do NOT hand-declare symbols): nostr relay publish
-  and streaming query (`ipfs_nostr_relay_publish` / `ipfs_nostr_relay_query`
-  exist in the C core — the FFI just doesn't expose them yet); gossipsub
-  mesh introspection; `libp2p_v2_logger_set_stream`.
-- **Known live bug at v0.3.5**: cross-node gossipsub drops ed25519-signed
-  publishes (`signature invalid`) — tracked, fix lands before the next
-  tag. Hub-local delivery works; verify cross-node before relying on it.
+  `ipfs_ffi_init_repo_with_config` with `/ip4/127.0.0.1/tcp/0` (supported
+  since v0.4.17) and read the bound port from `ipfs_ffi_node_api_addrs` /
+  `ipfs_ffi_node_listening_addrs`.
+- **Nostr + pubsub bindings:** relay publish/query, NIP-04/NIP-44
+  encrypt/decrypt, NIP-59 gift-wrap, and gossipsub `peers`/`ls` are all
+  exposed in `include/ipfs/ffi/ffi.h` and wrapped by `cipfs`. Request any
+  additional bindings through the bindings-check gate — do NOT hand-declare
+  symbols in downstream crates.
+- **Multipart and NDJSON HTTP consumers:** `/api/v0/pubsub/pub` accepts
+  raw request bodies as well as multipart; `/api/v0/pubsub/sub` emits
+  strict NDJSON with no bare-newline keepalives (fixed in v0.4.23).
