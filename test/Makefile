@@ -2,6 +2,7 @@ CC = gcc
 IPFS_VERSION := $(shell cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
 CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
 LWS_LIB = ../libwebsockets/build-c-ipfs/lib/libwebsockets.a
+STATIC_LIB_DEPS = ../c-libp2p/libp2p.a ../lmdb/libraries/liblmdb/liblmdb.a ../secp256k1/.libs/libsecp256k1.a
 LFLAGS = ../c-libp2p/libp2p.a -L../c-libp2p/c-multihash -L../c-libp2p/c-multiaddr -lm -lmultihash -lmultiaddr -lpthread -lresolv $(LWS_LIB)
 ifeq ($(shell uname -s),Darwin)
 LFLAGS += -framework SystemConfiguration -framework CoreFoundation
@@ -101,7 +102,7 @@ $(V2_OBJS):
 %.o: %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB)
+test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
 	$(CC) -o $@ $(OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 $(NOSTR_LIB):
@@ -110,19 +111,19 @@ $(NOSTR_LIB):
 # Standalone v2-stack dialer used by Kubo interop tests (avoids testit.o main).
 test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_v2_kubo.o
 
-test_v2_kubo: $(test_v2_kubo_OBJS) $(V2_OBJS) $(NOSTR_LIB)
+test_v2_kubo: $(test_v2_kubo_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
 	$(CC) -o $@ $(test_v2_kubo_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 # Relay v2 hop client: verifies a c-ipfs daemon's hop RESERVE handler.
 test_relay_client_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_relay_client.o
 
-test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS) $(NOSTR_LIB)
+test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
 	$(CC) -o $@ $(test_relay_client_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 # /nostr/1.0.0 stream gate client (#37a); driven by test/scripts/test_nostr_stream.sh
 test_nostr_stream_client_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_nostr_stream_client.o
 
-test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LIB)
+test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
 	$(CC) -o $@ $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 # c-libnostr standalone smoke test (separate binary; legacy symbols were
