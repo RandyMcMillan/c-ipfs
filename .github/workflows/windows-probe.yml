@@ -34,7 +34,7 @@ jobs:
             pkgconf
             perl
             patch
-            curl-devel
+            libcurl-devel
             openssl-devel
             zlib-devel
 
