@@ -444,7 +444,12 @@ static int negsync_push_cb(const char *event_json, void *vctx) {
 int ipfs_nostr(int argc, char** argv) {
     void *ctx;
     struct NostrKey key;
-    struct NostrEvent ev;
+    /* struct NostrEvent embeds ~2MB of tags by value (256x16x512) — a
+     * stack instance made every nostr call cost ~2.2MB of stack and a
+     * nested call segfaulted on an 8MB main-thread stack (chkstk,
+     * measured 2026-12-09). Heap-allocate (allocated below, once the
+     * early exits are past); the FFI already heap-allocates. */
+    struct NostrEvent *ev = NULL;
     char json_buf[65536];
     char seckey_hex[65];
     int ret = 0;
@@ -509,6 +514,12 @@ int ipfs_nostr(int argc, char** argv) {
     hex_encode(key.seckey, 32, seckey_hex, sizeof(seckey_hex));
     seckey_hex[64] = '\0';
 
+    ev = (struct NostrEvent*)calloc(1, sizeof(*ev));
+    if (ev == NULL) {
+        fprintf(stderr, "Error: cannot allocate NostrEvent\n");
+        return 0;
+    }
+
     const char *subcmd = argv[2];
 
     if (strcmp(subcmd, "note") == 0) {
@@ -517,8 +528,8 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "Error: --content required\n");
             goto cleanup;
         }
-        ipfs_nostr_event_init(&ev);
-        ev.kind = NOSTR_KIND_TEXT_NOTE;
+        ipfs_nostr_event_init(ev);
+        ev->kind = NOSTR_KIND_TEXT_NOTE;
         const char *kind_s = get_arg(argc, argv, "--kind");
         if (kind_s) {
             int k = atoi(kind_s);
@@ -526,21 +537,21 @@ int ipfs_nostr(int argc, char** argv) {
                 fprintf(stderr, "Error: --kind out of range (0-65535)\n");
                 goto cleanup;
             }
-            ev.kind = k;
+            ev->kind = k;
         }
-        ipfs_nostr_event_set_content(&ev, content);
-        if (!add_cli_tags(argc, argv, &ev)) goto cleanup;
-        memcpy(ev.pubkey, key.pubkey, 32);
+        ipfs_nostr_event_set_content(ev, content);
+        if (!add_cli_tags(argc, argv, ev)) goto cleanup;
+        memcpy(ev->pubkey, key.pubkey, 32);
         unsigned char nbuf[4096];
-        if (!ipfs_nostr_event_commit(&ev, nbuf, sizeof(nbuf))) {
+        if (!ipfs_nostr_event_commit(ev, nbuf, sizeof(nbuf))) {
             fprintf(stderr, "Error: failed to commit event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_sign(ctx, &key, &ev)) {
+        if (!ipfs_nostr_event_sign(ctx, &key, ev)) {
             fprintf(stderr, "Error: failed to sign event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -559,11 +570,11 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "SECURITY ERROR: Invalid CID payload format.\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_make_ipfs_content(ctx, &key, cid, content, &ev)) {
+        if (!ipfs_nostr_event_make_ipfs_content(ctx, &key, cid, content, ev)) {
             fprintf(stderr, "Error: failed to create event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -582,11 +593,11 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "SECURITY ERROR: Invalid CID payload format.\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_make_ipfs_provider(ctx, &key, cid, addr, &ev)) {
+        if (!ipfs_nostr_event_make_ipfs_provider(ctx, &key, cid, addr, ev)) {
             fprintf(stderr, "Error: failed to create provider event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -604,11 +615,11 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "SECURITY ERROR: Invalid CID payload format.\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_make_ipfs_pin_request(ctx, &key, cid, relay, &ev)) {
+        if (!ipfs_nostr_event_make_ipfs_pin_request(ctx, &key, cid, relay, ev)) {
             fprintf(stderr, "Error: failed to create pin-request event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -626,11 +637,11 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "SECURITY ERROR: Invalid CID payload format.\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_make_ipfs_pin_confirm(ctx, &key, cid, request_id, &ev)) {
+        if (!ipfs_nostr_event_make_ipfs_pin_confirm(ctx, &key, cid, request_id, ev)) {
             fprintf(stderr, "Error: failed to create pin-confirm event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -679,11 +690,11 @@ int ipfs_nostr(int argc, char** argv) {
                 strncpy(repo.topics[repo.num_topics++], argv[i + 1], 63);
             }
         }
-        if (!ipfs_nostr_git_repo_announce(ctx, &key, &repo, &ev)) {
+        if (!ipfs_nostr_git_repo_announce(ctx, &key, &repo, ev)) {
             fprintf(stderr, "Error: failed to create repo event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -801,11 +812,11 @@ int ipfs_nostr(int argc, char** argv) {
             rbsr_set_free(&set);
         }
 
-        if (!ipfs_nostr_git_state_publish(ctx, &key, repo_pubkey, repo_id, rbsr_json, raw_refs_requested ? raw_refs_json : NULL, &ev)) {
+        if (!ipfs_nostr_git_state_publish(ctx, &key, repo_pubkey, repo_id, rbsr_json, raw_refs_requested ? raw_refs_json : NULL, ev)) {
             fprintf(stderr, "Error: failed to create state event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -825,11 +836,11 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "Error: at least one --relay required\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_git_grasp_publish(ctx, &key, relays, num_relays, &ev)) {
+        if (!ipfs_nostr_git_grasp_publish(ctx, &key, relays, num_relays, ev)) {
             fprintf(stderr, "Error: failed to create grasp event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -1127,11 +1138,11 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "Error: status must be open/merged/closed/draft\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_git_status_publish(ctx, &key, event_id, status_kind, &ev)) {
+        if (!ipfs_nostr_git_status_publish(ctx, &key, event_id, status_kind, ev)) {
             fprintf(stderr, "Error: failed to create status event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -1144,19 +1155,20 @@ int ipfs_nostr(int argc, char** argv) {
 
         /* Test 1: generate key, sign, verify */
         struct NostrKey tkey;
-        struct NostrEvent tev;
-        if (!ipfs_nostr_key_generate(ctx, &tkey)) { printf("FAIL: keygen\n"); pass = 0; }
+        struct NostrEvent *tev = (struct NostrEvent*)calloc(1, sizeof(*tev));
+        if (tev == NULL || !ipfs_nostr_key_generate(ctx, &tkey)) { printf("FAIL: keygen\n"); pass = 0; }
         else {
-            ipfs_nostr_event_init(&tev);
-            tev.kind = NOSTR_KIND_TEXT_NOTE;
-            strncpy(tev.content, "test", sizeof(tev.content));
-            memcpy(tev.pubkey, tkey.pubkey, 32);
+            ipfs_nostr_event_init(tev);
+            tev->kind = NOSTR_KIND_TEXT_NOTE;
+            strncpy(tev->content, "test", sizeof(tev->content));
+            memcpy(tev->pubkey, tkey.pubkey, 32);
             unsigned char tbuf[4096];
-            if (!ipfs_nostr_event_commit(&tev, tbuf, sizeof(tbuf))) { printf("FAIL: commit\n"); pass = 0; }
-            else if (!ipfs_nostr_event_sign(ctx, &tkey, &tev)) { printf("FAIL: sign\n"); pass = 0; }
-            else if (!ipfs_nostr_event_verify(ctx, &tev)) { printf("FAIL: verify\n"); pass = 0; }
+            if (!ipfs_nostr_event_commit(tev, tbuf, sizeof(tbuf))) { printf("FAIL: commit\n"); pass = 0; }
+            else if (!ipfs_nostr_event_sign(ctx, &tkey, tev)) { printf("FAIL: sign\n"); pass = 0; }
+            else if (!ipfs_nostr_event_verify(ctx, tev)) { printf("FAIL: verify\n"); pass = 0; }
             else printf("PASS: sign/verify\n");
         }
+        free(tev);
 
         /* Test 2: RBSR fingerprint */
         struct RbsrSet tset;
@@ -1223,11 +1235,11 @@ int ipfs_nostr(int argc, char** argv) {
                 strncpy(patch.participants[patch.num_participants++], argv[i + 1], 64);
             }
         }
-        if (!ipfs_nostr_git_patch_publish(ctx, &key, &patch, &ev)) {
+        if (!ipfs_nostr_git_patch_publish(ctx, &key, &patch, ev)) {
             fprintf(stderr, "Error: failed to create patch event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -1258,11 +1270,11 @@ int ipfs_nostr(int argc, char** argv) {
                 strncpy(issue.participants[issue.num_participants++], argv[i + 1], 64);
             }
         }
-        if (!ipfs_nostr_git_issue_publish(ctx, &key, &issue, &ev)) {
+        if (!ipfs_nostr_git_issue_publish(ctx, &key, &issue, ev)) {
             fprintf(stderr, "Error: failed to create issue event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -1294,11 +1306,11 @@ int ipfs_nostr(int argc, char** argv) {
         m.mtu = 0;
         strncpy(m.encoding, encoding ? encoding : "tar.gz", sizeof(m.encoding) - 1);
         strncpy(m.path, path ? path : "", sizeof(m.path) - 1);
-        if (!ipfs_nostr_pip_manifest_create(ctx, &key, &m, &ev)) {
+        if (!ipfs_nostr_pip_manifest_create(ctx, &key, &m, ev)) {
             fprintf(stderr, "Error: failed to create manifest event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -1327,11 +1339,11 @@ int ipfs_nostr(int argc, char** argv) {
             fprintf(stderr, "SECURITY ERROR: Invalid SHA-256 hex string.\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_pip_attest_create(ctx, &key, root_id, sha256_hex, manifest_id, &ev)) {
+        if (!ipfs_nostr_pip_attest_create(ctx, &key, root_id, sha256_hex, manifest_id, ev)) {
             fprintf(stderr, "Error: failed to create attest event\n");
             goto cleanup;
         }
-        if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+        if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
             fprintf(stderr, "Error: failed to serialize event\n");
             goto cleanup;
         }
@@ -1522,22 +1534,22 @@ int ipfs_nostr(int argc, char** argv) {
                 goto cleanup;
             }
 
-            ipfs_nostr_event_init(&ev);
-            ev.kind = kind;
-            ipfs_nostr_event_set_content(&ev, payload);
+            ipfs_nostr_event_init(ev);
+            ev->kind = kind;
+            ipfs_nostr_event_set_content(ev, payload);
             free(payload);
             char ptag[65];
             strncpy(ptag, to_hex, 64);
             ptag[64] = '\0';
-            ipfs_nostr_tags_add(&ev.tags, "p", ptag);
-            memcpy(ev.pubkey, key.pubkey, 32);
+            ipfs_nostr_tags_add(&ev->tags, "p", ptag);
+            memcpy(ev->pubkey, key.pubkey, 32);
             unsigned char nbuf[4096];
-            if (!ipfs_nostr_event_commit(&ev, nbuf, sizeof(nbuf)) ||
-                !ipfs_nostr_event_sign(ctx, &key, &ev)) {
+            if (!ipfs_nostr_event_commit(ev, nbuf, sizeof(nbuf)) ||
+                !ipfs_nostr_event_sign(ctx, &key, ev)) {
                 fprintf(stderr, "Error: failed to sign DM\n");
                 goto cleanup;
             }
-            if (!ipfs_nostr_event_to_json(&ev, json_buf, sizeof(json_buf))) {
+            if (!ipfs_nostr_event_to_json(ev, json_buf, sizeof(json_buf))) {
                 fprintf(stderr, "Error: failed to serialize DM\n");
                 goto cleanup;
             }
@@ -1614,6 +1626,7 @@ int ipfs_nostr(int argc, char** argv) {
     ipfs_crypto_secure_wipe(seckey_hex, sizeof(seckey_hex));
 
 cleanup:
+    free(ev);
     ipfs_crypto_secure_wipe(key.seckey, sizeof(key.seckey));
     ipfs_nostr_context_free(ctx);
     return ret;
