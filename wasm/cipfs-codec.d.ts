@@ -76,6 +76,7 @@ export interface CipfsAsmap {
 }
 
 export declare function createCipfsCodec(options?: {
+  glueUrl?: string | URL;
   wasmUrl?: string | URL;
-  module?: WebAssembly.Module;
+  wasmMemory?: WebAssembly.Memory;
 }): Promise<CipfsCodec>;

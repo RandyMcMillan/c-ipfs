@@ -95,7 +95,8 @@ interoperating with it.
 | `helia` / `@helia/unixfs` | 7.1.16 / 8.0.9 | content layer (browser page + `wasm-codec-test.mjs` CAR/UnixFS oracle) |
 | `multiformats` | 14.0.8 | CID/varint/sha2 oracle for `wasm-codec-test.mjs` |
 | `@ipld/dag-cbor` | 10.0.2 | canonical DAG-CBOR encode/decode oracle for `wasm-codec-test.mjs` |
-| `@ipld/car` | 6.2.1 | CAR v1 writer/reader oracle for `wasm-codec-test.mjs` |
+| `@ipld/car` | 6.2.1 | CAR v1 writer/reader oracle for `wasm-codec-test.mjs` + `test_wasm_pages.mjs` |
+| `puppeteer-core` | 22.15.0 | drives system Chrome/Chromium for `test_wasm_pages.sh` (GitHub Pages WASM playground interop) |
 
 Node >= 22 required (`engines`).
 

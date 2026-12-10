@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>c-ipfs WASM Codec Kit</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --border: #30363d;
@@ -103,7 +104,10 @@ const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join(
 
 let codec;
 try {
-  codec = await createCipfsCodec();
+  codec = await createCipfsCodec({
+    glueUrl: new URL('./cipfs-codec-glue.mjs', import.meta.url).href,
+    wasmUrl: new URL('./cipfs-codec.wasm', import.meta.url).href,
+  });
   $('ver').textContent = `v${codec.version()}`;
 } catch (err) {
   $('ver').textContent = 'failed to load WASM — see console';

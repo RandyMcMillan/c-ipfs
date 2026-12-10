@@ -32,6 +32,7 @@
     "isomorphic-git": "^1.44.22",
     "libp2p": "3.5.1",
     "multiformats": "14.0.8",
-    "nostr-tools": "2.26.1"
+    "nostr-tools": "2.26.1",
+    "puppeteer-core": "22.15.0"
   }
 }

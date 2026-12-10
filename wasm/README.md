@@ -69,9 +69,29 @@ plus the three Bitcoin Core `asmap.py` golden vectors from
 ./test/scripts/test_wasm_codec.sh
 ```
 
+### GitHub Pages browser interop gate
+
+`test/scripts/test_wasm_pages.sh` drives headless Chrome/Chromium via
+`puppeteer-core` (no browser download; `CHROME_BIN` overrides autodetect)
+against the `docs/wasm/index.html` playground: WASM instantiation,
+DAG-JSON → canonical DAG-CBOR → CIDv1, ASMap lookup + `asmap.raw` golden
+vector, and a real CAR v1 `File` drop + `cat`, asserting zero console/page
+errors.
+
+```bash
+./test/scripts/test_wasm_pages.sh
+```
+
+Test the live GitHub Pages deployment with:
+
+```bash
+./test/scripts/test_wasm_pages.sh --url https://randymcmillan.github.io/c-ipfs/wasm/
+```
+
 CI: `.github/workflows/wasm-codec.yml` (`workflow_dispatch` with optional
-`emsdk_version`, plus PR/push path filters). Set `commit=true` on dispatch to
-publish the browser bundle + `docs/wasm/index.html` to `docs/wasm/`.
+`emsdk_version`, `commit`, and `url`, plus PR/push path filters). Set
+`commit=true` on dispatch to publish the browser bundle +
+`docs/wasm/index.html` to `docs/wasm/`.
 
 ### Release artifact
 

@@ -18,9 +18,15 @@ on:
         type: boolean
         required: false
         default: false
+      url:
+        description: Optional live playground URL to browser-test (e.g. https://randymcmillan.github.io/c-ipfs/wasm/); empty = local docs/wasm/
+        type: string
+        required: false
+        default: ''
   pull_request:
     paths:
       - 'wasm/**'
+      - 'docs/wasm/**'
       - 'cid/**'
       - 'ipld/**'
       - 'multibase/**'
@@ -35,13 +41,17 @@ on:
       - 'helia/package.json'
       - 'helia/package-lock.json'
       - 'test/scripts/test_wasm_codec.sh'
+      - 'test/scripts/test_wasm_pages.sh'
+      - 'test/scripts/test_wasm_pages.mjs'
       - '.github/workflows/wasm-codec.yml'
   push:
     branches: [master]
     paths:
       - 'wasm/**'
+      - 'docs/wasm/**'
       - 'ipld/**'
       - 'helia/wasm-codec-test.mjs'
+      - 'test/scripts/test_wasm_pages.mjs'
       - '.github/workflows/wasm-codec.yml'
 
 concurrency:
@@ -79,6 +89,21 @@ jobs:
 
       - name: Run Helia differential gate
         run: ./test/scripts/test_wasm_codec.sh --skip-build
+
+      - name: Run headless-browser playground interop gate
+        shell: bash
+        run: |
+          set -e
+          if [ -z "${CHROME_BIN:-}" ]; then
+            CHROME_BIN=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          fi
+          export CHROME_BIN
+          if [ -n "${{ inputs.url }}" ]; then
+            ./test/scripts/test_wasm_pages.sh --url "${{ inputs.url }}"
+          else
+            cp wasm/build/cipfs-codec.wasm wasm/build/cipfs-codec-glue.mjs wasm/cipfs-codec.mjs docs/wasm/
+            ./test/scripts/test_wasm_pages.sh
+          fi
 
       - name: Upload WASM codec bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

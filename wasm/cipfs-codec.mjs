@@ -1,4 +1,11 @@
-async function loadGlue() {
+async function loadGlue(glueUrl, wasmUrl) {
+  if (glueUrl) {
+    const m = await import(String(glueUrl));
+    return {
+      create: m.default,
+      wasmUrl: wasmUrl ? String(wasmUrl) : new URL('./cipfs-codec.wasm', String(glueUrl)).href,
+    };
+  }
   try {
     const m = await import('./build/cipfs-codec-glue.mjs');
     return { create: m.default, wasmUrl: new URL('./build/cipfs-codec.wasm', import.meta.url).href };
@@ -78,7 +85,7 @@ function fixedOut(mod, what, size, fn, useReturnLength = false) {
 
 export async function createCipfsCodec(options = {}) {
   const memory = options.wasmMemory ?? new WebAssembly.Memory({ initial: 256, maximum: 32768 });
-  const { create, wasmUrl } = await loadGlue();
+  const { create, wasmUrl } = await loadGlue(options.glueUrl, options.wasmUrl);
   const mod = await create({
     ...options,
     wasmMemory: memory,
