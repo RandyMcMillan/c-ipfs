@@ -84,7 +84,8 @@ the first is the repository path and the second is the file to add.
 EXAMPLES
 
   cipfs add /tmp/my-repo ./notes.txt
-  IPFS_PATH=/tmp/my-repo cipfs add ./notes.txt")]
+  IPFS_PATH=/tmp/my-repo cipfs add ./notes.txt",
+        override_usage = "cipfs add [<REPO>] <FILE>")]
     Add {
         /// `[<repo-path>] <file>`
         #[arg(required = true, num_args = 1..=2, value_names = ["REPO", "FILE"])]
@@ -100,7 +101,8 @@ the first is the repository path and the second is the CID.
 EXAMPLES
 
   cipfs cat /tmp/my-repo QmYwAPJzv5CZsnA625s3Xf2nem2WfP9
-  IPFS_PATH=/tmp/my-repo cipfs cat QmYwAPJzv5CZsnA625s3Xf2nem2WfP9")]
+  IPFS_PATH=/tmp/my-repo cipfs cat QmYwAPJzv5CZsnA625s3Xf2nem2WfP9",
+        override_usage = "cipfs cat [<REPO>] <CID>")]
     Cat {
         /// `[<repo-path>] <cid>`
         #[arg(required = true, num_args = 1..=2, value_names = ["REPO", "CID"])]
@@ -118,10 +120,11 @@ EXAMPLES
 
   cipfs run /tmp/my-repo version
   cipfs run /tmp/my-repo config --json Addresses.Swarm
-  IPFS_PATH=/tmp/my-repo cipfs run id")]
+  IPFS_PATH=/tmp/my-repo cipfs run id",
+        override_usage = "cipfs run [<REPO>] <COMMAND> [ARGS]...")]
     Run {
         /// `[<repo-path>] <command> [args...]`; with IPFS_PATH, `<command>` may come first
-        #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(required = true, num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true, value_names = ["REPO_OR_COMMAND", "ARGS"])]
         args: Vec<String>,
     },
     /// Nostr notes and direct messages
