@@ -9,16 +9,30 @@
 char* ipfs_path_from_cid (struct Cid *c)
 {
    const char prefix[] = "/ipfs/";
-   char *rpath, *cidstr = (char*)c->hash;
-   int l;
+   char *cidstr = NULL;
 
-   l = sizeof(prefix) + strlen(cidstr);
-   rpath = malloc(l);
-   if (!rpath) return NULL;
-   rpath[--l] = '\0';
-   strncpy(rpath, prefix, l);
-   strncat(rpath, cidstr, l - strlen(rpath));
+   if (!c) return NULL;
+   /* c->hash is raw binary multihash/digest bytes (often starting with 0x00),
+    * never a NUL-terminated string — encode the CID text form first. */
+   if (!ipfs_cid_to_string(c, &cidstr) || !cidstr) return NULL;
+
+   size_t plen = strlen(prefix);
+   size_t clen = strlen(cidstr);
+   char *rpath = malloc(plen + clen + 1);
+   if (rpath) {
+      memcpy(rpath, prefix, plen);
+      memcpy(rpath + plen, cidstr, clen + 1);
+   }
+   free(cidstr);
    return rpath;
+}
+
+static void path_append(char *dst, size_t cap, const char *src)
+{
+   if (!dst || !src || cap == 0) return;
+   size_t len = strlen(dst);
+   if (len >= cap - 1) return;
+   snprintf(dst + len, cap - len, "%s", src);
 }
 
 char** ipfs_path_split_n (char *p, char *delim, int n)
@@ -118,15 +132,15 @@ char *ipfs_path_clean_path(char *str)
 {
     char *buf;
     char **path, **p, *r, *s;
-    int l;
+    size_t l;
 
+    if (!str) return NULL;
     l = strlen(str)+3;
     r = buf = malloc(l);
-    *r = '\0';
     if (!r) {
         return NULL;
     }
-    buf[--l] = '\0';
+    *r = '\0';
 
     path = ipfs_path_split_n(str, "/", -1);
     if (!path) {
@@ -137,7 +151,7 @@ char *ipfs_path_clean_path(char *str)
 
     for (p = path; *p ; p++) {
         if (**p == '\0' && r[0] == '\0') {
-            strncpy(r, "/", l);
+            path_append(r, l, "/");
         } else {
             if (strcmp(*p, "..") == 0) {
                 s = strrchr(r, '/');
@@ -146,11 +160,11 @@ char *ipfs_path_clean_path(char *str)
                 }
             } else if (**p != '\0' && **p != '/' && strcmp(*p, ".")) {
                 if (*r == '\0') {
-                    strncat(r, "./", l - strlen(r));
+                    path_append(r, l, "./");
                 } else if (r[strlen(r)-1] != '/') {
-                    strncat(r, "/", l - strlen(r));
+                    path_append(r, l, "/");
                 }
-                strncat(r, *p, l - strlen(r));
+                path_append(r, l, *p);
             }
         }
     }
@@ -266,7 +280,8 @@ int ipfs_path_parse (char *dst, char *txt)
 
    c = txt;
    for (i = 0 ; (c = strchr(c, '/')) ; i++) c++;
-   if (i < 3) return ErrBadPath;
+   /* "/ipns/<name>" and "/ipfs/<cid>" carry two slashes (namespace + name) */
+   if (i < 2) return ErrBadPath;
 
    if (strcmp (txt, prefix) == 0) {
       char *buf;
@@ -284,7 +299,7 @@ int ipfs_path_parse (char *dst, char *txt)
       err = ipfs_path_parse_from_cid(dst, buf);
       free (buf);
       return err;
-   } else if (strcmp (txt, "/ipns/") != 0) {
+   } else if (strncmp (txt, "/ipns/", 6) != 0) {
       return ErrBadPath;
    }
    return 0;
