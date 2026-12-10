@@ -5,11 +5,13 @@
  * hierarchy of the keys. Modeled after go-ds-flatfs
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #include "libp2p/os/utils.h"
+#include "ipfs/flatfs/flatfs.h"
 
 #define FLATFS_MAX_PREFIX_LENGTH 16
 
@@ -25,14 +27,17 @@
  * @returns true(1) on success
  */
 int ipfs_flatfs_remove_preceeding_slash(const char* in, char* out, size_t max_size) {
-	// make sure max_size is reasonable
-	if (max_size < strlen(in) + 1)
+	if (in == NULL || out == NULL)
 		return 0;
-	int pos = 0;
+	// make sure max_size is reasonable
+	size_t in_len = strlen(in);
+	if (max_size < in_len + 1)
+		return 0;
+	size_t pos = 0;
 	while (in[pos] == '/')
 		pos++;
-	strncpy(out, &in[pos], strlen(in) - pos);
-	out[strlen(in) - pos] = 0;
+	memmove(out, &in[pos], in_len - pos);
+	out[in_len - pos] = 0;
 	return 1;
 }
 
@@ -42,6 +47,8 @@ int ipfs_flatfs_remove_preceeding_slash(const char* in, char* out, size_t max_si
  * @returns true(1) on successful create or if it already exists and is writable. false(0) otherwise.
  */
 int ipfs_flatfs_create_directory(const char* full_directory) {
+	if (full_directory == NULL)
+		return 0;
 	// shortcut
 	if (os_utils_directory_writeable(full_directory))
 		return 1;
@@ -51,11 +58,15 @@ int ipfs_flatfs_create_directory(const char* full_directory) {
 	}
 	// it is not there, create it
 #ifdef __MINGW32__
-	if (mkdir(full_directory) == -1)
-		return 0;
+	if (mkdir(full_directory) == -1) {
+		if (errno != ENOENT || !os_mkdir((char*)full_directory))
+			return 0;
+	}
 #else
-	if (mkdir(full_directory, S_IRWXU) == -1)
-		return 0;
+	if (mkdir(full_directory, S_IRWXU) == -1) {
+		if (errno != ENOENT || !os_mkdir((char*)full_directory))
+			return 0;
+	}
 #endif
 
 	return 1;
@@ -76,6 +87,8 @@ int ipfs_flatfs_create_directory(const char* full_directory) {
 int ipfs_flatfs_get_directory(const char* datastore_path, const char* proposed_filename,
 		char* derived_path, size_t max_derived_path_length) {
 	// make sure max_derived_path_length is a reasonable number
+	if (datastore_path == NULL || proposed_filename == NULL || derived_path == NULL)
+		return 0;
 	if (max_derived_path_length < strlen(datastore_path) + 17)
 		return 0;
 
@@ -86,10 +99,10 @@ int ipfs_flatfs_get_directory(const char* datastore_path, const char* proposed_f
 		return 0;
 
 	// make it 16 characters
-	if (strlen(buffer) < 16) {
-		int pos = strlen(buffer);
-		int lacking = 16 - pos; // how many we should add
-		memset(&buffer[strlen(buffer)], '_', lacking);
+	size_t pos = strlen(buffer);
+	if (pos < 16) {
+		size_t lacking = 16 - pos; // how many we should add
+		memset(&buffer[pos], '_', lacking);
 		buffer[pos + lacking] = 0;
 	}
 	// it may be too long, cut it
@@ -107,6 +120,8 @@ int ipfs_flatfs_get_directory(const char* datastore_path, const char* proposed_f
  * @returns true(1) on success
  */
 int ipfs_flatfs_get_filename(const char* proposed_filename, char* derived_filename, size_t max_derived_filename_length) {
+	if (proposed_filename == NULL || derived_filename == NULL)
+		return 0;
 	// get rid of slashes
 	char buffer[max_derived_filename_length];
 	int retVal = ipfs_flatfs_remove_preceeding_slash(proposed_filename, buffer, max_derived_filename_length);
@@ -118,7 +133,8 @@ int ipfs_flatfs_get_filename(const char* proposed_filename, char* derived_filena
 		return 0;
 
 	// add the suffix
-	strncat(buffer, ".data", 6);
+	size_t blen = strlen(buffer);
+	memcpy(buffer + blen, ".data", 6);
 
 	// put it in the result buffer
 	strncpy(derived_filename, buffer, strlen(buffer) + 1);
@@ -138,6 +154,8 @@ int ipfs_flatfs_get_filename(const char* proposed_filename, char* derived_filena
 int ipfs_flatfs_get_full_filename(const char* datastore_path, const char* proposed_filename,
 		char* derived_full_filename, size_t max_derived_filename_length) {
 	// get rid of preceeding /
+	if (datastore_path == NULL || proposed_filename == NULL || derived_full_filename == NULL)
+		return 0;
 	char directory[max_derived_filename_length];
 	int retVal = ipfs_flatfs_remove_preceeding_slash(proposed_filename, directory, max_derived_filename_length);
 	if (retVal == 0)
@@ -169,6 +187,8 @@ int ipfs_flatfs_get_full_filename(const char* datastore_path, const char* propos
  * @param num_bytes the length of the byte array
  */
 int ipfs_flatfs_put(const char* datastore_path, const char* key, unsigned char* byte, size_t num_bytes) {
+	if (datastore_path == NULL || key == NULL || (byte == NULL && num_bytes > 0))
+		return 0;
 	size_t filename_length = strlen(datastore_path) + strlen(key) + 24; // subdirectory is 16, 2 slashes, .data suffix, terminating null
 	// subdirectory
 	char full_filename[filename_length];
@@ -188,25 +208,27 @@ int ipfs_flatfs_put(const char* datastore_path, const char* key, unsigned char* 
 	char temp_filename[filename_length + 5];
 	strncpy(temp_filename, full_filename, strlen(full_filename) + 1);
 	strcat(temp_filename, ".tmp");
-	FILE* out = fopen(temp_filename, "w");
+	FILE* out = fopen(temp_filename, "wb");
 	if (out == NULL) {
 		return 0;
 	}
-	size_t bytes_written = fwrite(byte, num_bytes, 1, out);
-	if (bytes_written != 1) {
-		fclose(out);
-		remove(temp_filename);
+	size_t bytes_written = num_bytes > 0 ? fwrite(byte, 1, num_bytes, out) : 0;
+	if (bytes_written != num_bytes) {
+		(void)fclose(out);
+		(void)remove(temp_filename);
 		return 0;
 	}
 	if (fclose(out) != 0) {
-		remove(temp_filename);
+		(void)remove(temp_filename);
 		return 0;
 	}
 
 	// rename temp file to real name
 	retVal = rename(temp_filename, full_filename);
-	if (retVal != 0)
+	if (retVal != 0) {
+		(void)remove(temp_filename);
 		return 0;
+	}
 
-	return bytes_written == num_bytes;
+	return 1;
 }

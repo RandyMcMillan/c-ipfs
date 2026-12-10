@@ -250,6 +250,7 @@ int build_test_collection() {
 	add_test("test_flatfs_get_directory", test_flatfs_get_directory, 1);
 	add_test("test_flatfs_get_filename", test_flatfs_get_filename, 1);
 	add_test("test_flatfs_get_full_filename", test_flatfs_get_full_filename, 1);
+	add_test("test_flatfs_put_and_verify", test_flatfs_put_and_verify, 1);
 	add_test("test_ds_key_from_binary", test_ds_key_from_binary, 1);
 	add_test("test_blocks_new", test_blocks_new, 3);
 	add_test("test_block_new_raw", test_block_new_raw, 3);

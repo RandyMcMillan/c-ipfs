@@ -1,9 +1,17 @@
+#pragma once
+
+#include <stddef.h>
+
 /**
  * a datastore implementation that stores all
  * objects in a 2 level directory structure in
  * the local file system, regardless of the
  * hierarchy of the keys. Modeled after go-ds-flatfs
  */
+
+int ipfs_flatfs_remove_preceeding_slash(const char* in, char* out, size_t max_size);
+int ipfs_flatfs_create_directory(const char* full_directory);
+int ipfs_flatfs_put(const char* datastore_path, const char* key, unsigned char* byte, size_t num_bytes);
 
 /**
  * Given a filename (usually a long hash), derive a subdirectory name

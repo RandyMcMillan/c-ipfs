@@ -1,3 +1,7 @@
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+
 #include "ipfs/flatfs/flatfs.h"
 
 int test_flatfs_get_directory() {
@@ -77,4 +81,52 @@ int test_flatfs_get_full_filename() {
 		return 0;
 
 	return 1;
+}
+
+int test_flatfs_put_and_verify(void) {
+	const char* root = "./tmp/flatfs_put_test";
+	const char* key = "QmFlatFsPutKey0123456789";
+	char full[512];
+	unsigned char payload[4096];
+	for (size_t i = 0; i < sizeof(payload); i++)
+		payload[i] = (unsigned char)(i * 31 + 7);
+
+	const size_t sizes[] = { 0, 1, 4096 };
+	for (size_t t = 0; t < sizeof(sizes) / sizeof(sizes[0]); t++) {
+		size_t n = sizes[t];
+		if (!ipfs_flatfs_put(root, key, n > 0 ? payload : NULL, n)) {
+			fprintf(stderr, "flatfs_put failed for size %zu\n", n);
+			return 0;
+		}
+		if (!ipfs_flatfs_get_full_filename(root, key, full, sizeof(full)))
+			return 0;
+		FILE* f = fopen(full, "rb");
+		if (f == NULL)
+			return 0;
+		unsigned char readback[4096];
+		size_t got = fread(readback, 1, sizeof(readback), f);
+		int extra = fgetc(f);
+		fclose(f);
+		if (got != n || extra != EOF)
+			return 0;
+		if (n > 0 && memcmp(readback, payload, n) != 0)
+			return 0;
+	}
+
+	/* leave no .tmp files behind */
+	char dir[512];
+	if (!ipfs_flatfs_get_directory(root, key, dir, sizeof(dir)))
+		return 0;
+	DIR* d = opendir(dir);
+	if (d == NULL)
+		return 0;
+	struct dirent* ent;
+	int ok = 1;
+	while ((ent = readdir(d)) != NULL) {
+		const char* dot = strrchr(ent->d_name, '.');
+		if (dot != NULL && strcmp(dot, ".tmp") == 0)
+			ok = 0;
+	}
+	closedir(d);
+	return ok;
 }
