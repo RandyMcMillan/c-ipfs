@@ -23,6 +23,11 @@
 #include <pthread.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <netdb.h>
+#include <resolv.h>
+#include <arpa/nameser.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 
 #include <curl/curl.h>
 #include "lmdb.h"
@@ -1805,7 +1810,100 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 /* ------------------------------------------------------------------ */
 
 /* render the persisted catalog (scores included) as the relay-directory
- * JSON document: {"generated_at":...,"relays":[...]}. The import/CAR/IPNS
+ * JSON document (now with per-relay ASN topology). */
+
+/* ASN topology lookup (relay-swarm phase 6): resolve a relay's host to its
+ * originating ASN via the Team Cymru DNS TXT service
+ * (<reversed-v4>.origin.asn.cymru.com) — no API key, UDP DNS. IPv6-only
+ * hosts and resolution failures yield an empty string. Mutates the
+ * process-wide _res retransmission budget (2s/1 retry); the export path
+ * is single-threaded CLI use. */
+static int crawl_lookup_asn(const char* url, char* asn, size_t cap)
+{
+	if (asn != NULL && cap > 0)
+		asn[0] = '\0';
+	if (url == NULL || asn == NULL || cap < 8)
+		return 0;
+
+	char host[256];
+	const char* p = url;
+	if (strncmp(p, "ws://", 5) == 0)
+		p += 5;
+	else if (strncmp(p, "wss://", 6) == 0)
+		p += 6;
+	else if (strncmp(p, "http://", 7) == 0)
+		p += 7;
+	else if (strncmp(p, "https://", 8) == 0)
+		p += 8;
+	else
+		return 0;
+	size_t h = 0;
+	while (p[h] != '\0' && p[h] != ':' && p[h] != '/' && h + 1 < sizeof(host)) {
+		host[h] = p[h];
+		h++;
+	}
+	host[h] = '\0';
+	if (h == 0)
+		return 0;
+
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_family = AF_INET; /* Cymru origin6 exists; v1 covers v4 */
+	if (getaddrinfo(host, NULL, &hints, &res) != 0 || res == NULL)
+		return 0;
+	struct sockaddr_in* sin = (struct sockaddr_in*)res->ai_addr;
+	char dq[16];
+	if (inet_ntop(AF_INET, &sin->sin_addr, dq, sizeof(dq)) == NULL) {
+		freeaddrinfo(res);
+		return 0;
+	}
+	freeaddrinfo(res);
+
+	unsigned int a, b, c, d;
+	if (sscanf(dq, "%u.%u.%u.%u", &a, &b, &c, &d) != 4)
+		return 0;
+	char q[256];
+	snprintf(q, sizeof(q), "%u.%u.%u.%u.origin.asn.cymru.com", d, c, b, a);
+
+	_res.retrans = 2;
+	_res.retry = 1;
+	unsigned char resp[1500];
+	int len = res_query(q, ns_c_in, ns_t_txt, resp, sizeof(resp));
+	if (len < 0)
+		return 0;
+	/* first TXT string of the first answer: "ASnnn | prefix | cc | ..." */
+	ns_msg msg;
+	if (ns_initparse(resp, len, &msg) != 0)
+		return 0;
+	for (int i = 0; i < ns_msg_count(msg, ns_s_an); i++) {
+		ns_rr rr;
+		if (ns_parserr(&msg, ns_s_an, i, &rr) != 0)
+			continue;
+		if (ns_rr_type(rr) != ns_t_txt)
+			continue;
+		const unsigned char* rdata = ns_rr_rdata(rr);
+		int rdlen = ns_rr_rdlen(rr);
+		if (rdlen < 4)
+			continue;
+		char txt[256];
+		int tl = rdata[0];
+		if (tl > rdlen - 1)
+			tl = rdlen - 1;
+		if (tl >= (int)sizeof(txt))
+			tl = (int)sizeof(txt) - 1;
+		memcpy(txt, rdata + 1, (size_t)tl);
+		txt[tl] = '\0';
+		char* sp = strchr(txt, ' ');
+		if (sp != NULL)
+			*sp = '\0';
+		snprintf(asn, cap, "%s", txt);
+		return asn[0] != '\0';
+	}
+	return 0;
+}
+
+/* Catalog JSON: {"generated_at":...,"relays":[...]}. The import/CAR/IPNS
  * machinery lives in the CLI (cmd/ipfs/crawl_export.c) where the node-side
  * headers compile without the c-libnostr include collision. Caller frees. */
 char* ipfs_nostr_crawl_catalog_json(const char* repo_path)
@@ -1824,7 +1922,7 @@ char* ipfs_nostr_crawl_catalog_json(const char* repo_path)
 		return NULL;
 	}
 
-	size_t cap = 256 + rows.count * (CRAWL_MAX_URL * 2 + CRAWL_MAX_FIELD * 4 + 256);
+	size_t cap = 256 + rows.count * (CRAWL_MAX_URL * 2 + CRAWL_MAX_FIELD * 4 + 288);
 	char* out = malloc(cap);
 	if (!out) {
 		crawl_rows_free(&rows);
@@ -1840,15 +1938,17 @@ char* ipfs_nostr_crawl_catalog_json(const char* repo_path)
 		crawl_json_escape(rows.software[i], e_sw, sizeof(e_sw));
 		crawl_json_escape(rows.name[i], e_name, sizeof(e_name));
 		crawl_json_escape(rows.from[i], e_from, sizeof(e_from));
+		char asn[24] = "";
+		crawl_lookup_asn(rows.url[i], asn, sizeof(asn));
 		long attempts = rows.probes_ok[i] + rows.probes_fail[i];
 		long up = attempts > 0 ? rows.probes_ok[i] * 100 / attempts : -1;
 		o += snprintf(out + o, cap - o,
 		              "%s{\"url\":\"%s\",\"software\":\"%s\",\"name\":\"%s\","
-		              "\"discovered_from\":\"%s\","
+		              "\"discovered_from\":\"%s\",\"asn\":\"%s\","
 		              "\"probes_ok\":%ld,\"probes_fail\":%ld,\"uptime_pct\":%ld,"
 		              "\"latency_ms\":%ld,\"events_seen\":%ld,"
 		              "\"last_seen\":%lld}",
-		              i ? "," : "", e_url, e_sw, e_name, e_from,
+		              i ? "," : "", e_url, e_sw, e_name, e_from, asn,
 		              rows.probes_ok[i], rows.probes_fail[i], up,
 		              rows.latency_ms[i], rows.events_seen[i],
 		              (long long)rows.fetched_at[i]);

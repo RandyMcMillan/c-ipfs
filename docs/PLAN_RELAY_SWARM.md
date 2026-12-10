@@ -48,6 +48,17 @@ the block having arrived) — normalized to the bare 32-byte digest.
 Verified: two nodes, blob uploaded to A, B GET 200 in 1s via bitswap,
 A killed, B still serves from the pin.
 
+§4 crawler+asmap landed (v0.4.15): the scored catalog JSON now carries
+per-relay `"asn"` — resolved via Team Cymru DNS TXT
+(<reversed-v4>.origin.asn.cymru.com, no API key; IPv4 hosts, bounded
+retransmission budget) at export time — and the CAR export gains
+asmap.json: relays aggregated by ASN, sorted by count, "unresolved"
+counted separately. The topology data is now content-addressed swarm
+state alongside relays.json (censorship-resistance placement + sync
+peer selection feed off it). Verified live: 3 relays crawled, ASNs
+resolved (24940 Hetzner, 13335 Cloudflare), asmap.json correct and
+riding inside relay-directory.car.
+
 ## The core idea
 
 A nostr relay is a replicated event store with a gossip problem. c-ipfs

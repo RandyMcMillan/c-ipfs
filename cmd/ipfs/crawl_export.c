@@ -157,6 +157,121 @@ static int export_write_html(FILE* hf, const char* catalog_json)
 	return idx > 0;
 }
 
+/* minimal JSON string escape (quotes/backslash) for aggregated values */
+static void export_json_escape_str(const char* in, char* out, size_t cap)
+{
+	size_t o = 0;
+	for (const char* p = in; *p && o + 2 < cap; p++) {
+		if (*p == '"' || *p == '\\') {
+			if (o + 3 >= cap)
+				break;
+			out[o++] = '\\';
+		}
+		out[o++] = *p;
+	}
+	out[o] = '\0';
+}
+
+/* asmap.json (relay-swarm phase 6): aggregate the scored catalog by
+ * originating ASN — the censorship-resistance / sync-efficiency view of
+ * the relay swarm (place replicas in distinct ASes; prefer low
+ * AS-diversity peers for sync). Relays without an ASN are counted under
+ * "unresolved". */
+struct asmap_group {
+	char asn[24];
+	int count;
+	char urls[4096];
+	size_t urls_len;
+};
+
+static int export_write_asmap(FILE* af, const char* catalog_json)
+{
+	struct asmap_group groups[256];
+	int ng = 0, unresolved = 0;
+	memset(groups, 0, sizeof(groups));
+
+	const char* p = strstr(catalog_json, "\"relays\":[");
+	if (p == NULL)
+		return 0;
+	p += strlen("\"relays\":[");
+	while (*p) {
+		while (*p && (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t'))
+			p++;
+		if (*p != '{')
+			break;
+		const char* obj_start = p;
+		int depth = 0;
+		while (*p) {
+			if (*p == '{') depth++;
+			else if (*p == '}') { depth--; if (depth == 0) { p++; break; } }
+			p++;
+		}
+		size_t obj_len = (size_t)(p - obj_start);
+		char obj[4096];
+		if (obj_len >= sizeof(obj))
+			obj_len = sizeof(obj) - 1;
+		memcpy(obj, obj_start, obj_len);
+		obj[obj_len] = '\0';
+
+		char url[1024] = "", asn[24] = "";
+		const char* f;
+		if ((f = strstr(obj, "\"url\":\"")) != NULL) {
+			f += 7;
+			size_t o = 0;
+			while (*f && *f != '"' && o < sizeof(url) - 1)
+				url[o++] = *f++;
+			url[o] = '\0';
+		}
+		if ((f = strstr(obj, "\"asn\":\"")) != NULL) {
+			f += 7;
+			size_t o = 0;
+			while (*f && *f != '"' && o < sizeof(asn) - 1)
+				asn[o++] = *f++;
+			asn[o] = '\0';
+		}
+		if (asn[0] == '\0') {
+			unresolved++;
+			continue;
+		}
+		int gi;
+		for (gi = 0; gi < ng; gi++)
+			if (strcmp(groups[gi].asn, asn) == 0)
+				break;
+		if (gi == ng) {
+			if (ng >= 256)
+				continue;
+			snprintf(groups[ng].asn, sizeof(groups[ng].asn), "%s", asn);
+			ng++;
+		}
+		struct asmap_group* g = &groups[gi];
+		g->count++;
+		char esc[2100];
+		export_json_escape_str(url, esc, sizeof(esc));
+		int n = snprintf(g->urls + g->urls_len, sizeof(g->urls) - g->urls_len,
+		                 "%s\"%s\"", g->urls_len ? "," : "", esc);
+		if (n > 0)
+			g->urls_len += (size_t)n;
+	}
+	if (ng == 0)
+		return 0;
+	for (int i = 1; i < ng; i++) { /* insertion sort, count desc */
+		struct asmap_group tmp = groups[i];
+		int j = i - 1;
+		while (j >= 0 && groups[j].count < tmp.count) {
+			groups[j + 1] = groups[j];
+			j--;
+		}
+		groups[j + 1] = tmp;
+	}
+	fprintf(af, "{\"generated_at\":%lld,\"unresolved\":%d,\"asns\":[",
+	        (long long)time(NULL), unresolved);
+	for (int i = 0; i < ng; i++)
+		fprintf(af, "%s{\"asn\":\"%s\",\"relays\":%d,\"urls\":[%s]}",
+		        i ? "," : "", groups[i].asn, groups[i].count, groups[i].urls);
+	fprintf(af, "]}\n");
+	return 1;
+}
+
 int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, size_t out_cid_cap)
 {
 	if (out_cid && out_cid_cap > 0)
@@ -198,6 +313,16 @@ int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, siz
 	}
 	int rows = export_write_html(hf, catalog);
 	fclose(hf);
+
+	char asmap_path[1200];
+	snprintf(asmap_path, sizeof(asmap_path), "%s/asmap.json", dir);
+	FILE* af = fopen(asmap_path, "wb");
+	if (af != NULL) {
+		if (export_write_asmap(af, catalog))
+			printf("crawl: asmap %s\n", asmap_path);
+		fclose(af);
+	}
+
 	free(catalog);
 	if (!rows) {
 		fprintf(stderr, "crawl: catalog JSON had no relay rows\n");
