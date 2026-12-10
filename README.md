@@ -45,9 +45,14 @@ be put on PATH; `BIN_NAME=ipfs` if you want the plain name.
   (client + hop/serve), DCUtR hole punching (verified kubo↔c-ipfs over real
   NATs in CI), autorelay, mDNS, gossipsub mini-hub.
 
-- **Terminal dashboard**: `c-ipfs tui` — responsive multi-tab UI (bandwidth
-  sparklines, peers master/detail, pubsub, node lifecycle keys), works
-  against a live daemon or offline repo stats. (`ipfs watch` is an alias.)
+- **Terminal dashboard (Rust + ratatui)**: `cipfs-tui <repo> [--online]`
+  (`--features tui` in `rust/`) — Node, Swarm, Pubsub, and Logs tabs with
+  log severity/source filters, follow mode, `?` keybind help, and `q` /
+  `Ctrl+C` quit. `--demo` runs a deterministic offline fixture;
+  `--screenshot <dir>` exports all tabs headlessly. The legacy C
+  `c-ipfs tui` (tuibox) is frozen and disabled in the CLI. See
+  [`rust/README.md`](rust/README.md) and
+  [`docs/screenshots/`](docs/screenshots/).
 
 - **ipfswatch**: `c-ipfswatch <path>...` — kubo-semantics filesystem
   watcher: adds changed files through the daemon's HTTP API and prints
@@ -67,11 +72,21 @@ be put on PATH; `BIN_NAME=ipfs` if you want the plain name.
 
 - **Blossom server** (BUD-01/04/05/06) on the gateway port: nostr-authed
   blob upload/serve where small blobs' CIDv1 IS their sha256 — Blossom
-  blobs are ordinary IPFS content.
+  blobs are ordinary IPFS content, with bitswap fetch-through + pin on
+  cache miss.
 
 - **NIP-01 nostr relay** built in, plus `/nostr/1.0.0` (nostr events as a
   libp2p stream) bridged to a gossipsub topic, all on one verified event
-  store.
+  store. Includes NIP-11 metadata, NIP-50 `search`, negentropy set
+  reconciliation (`ipfs nostr negsync`, differential-tested against
+  strfry), CAR snapshot export/import (`ipfs nostr store-export` /
+  `store-import`), and a relay crawler with Team Cymru ASN / `asmap.json`
+  export. Multi-region droplet fleets: `scripts/do-fleet.sh`.
+
+- **Rust workspace** (`rust/`): safe `cipfs` crate + `cipfs-sys` FFI over
+  `libipfs.a`, shipping `cipfs`, `cipfswatch`, `cgnostr`, and git remote
+  helpers (`cargo binstall cipfs`), plus the `cipfs-tui` dashboard and the
+  `TUI Screenshots` workflow. See [`rust/README.md`](rust/README.md).
 
 ## Testing
 
@@ -81,7 +96,7 @@ make test-all NETWORK=1    # + public-network suites
 make nat-test ROLE=relay   # two-machine NAT/relay/DCUtR test (see scripts/nat-test.sh)
 ```
 
-`make test-all` runs the C battery (157 tests) plus the sync/tui/nostr/
+`make test-all` runs the C battery (185 tests) plus the sync/tui/nostr/
 blossom/webui/ipfswatch gates, the pubsub surface + mesh gates
 (pubsub-http and pubsub-mesh, both with kubo as the differential control),
 kubo-interop suites (noise, swarm, relay, IPNS-pubsub,
@@ -159,7 +174,7 @@ works, what's partial, and what's next.
 * [c-multiaddr](https://github.com/Agorise/c-multiaddr)
 * [c-libp2p](https://github.com/Agorise/c-libp2p)
 
-And of course this project at https://github.com/Agorise/c-ipfs
+And of course this project at https://github.com/RandyMcMillan/c-ipfs
 
 ## How to compile the C version:
 ```
