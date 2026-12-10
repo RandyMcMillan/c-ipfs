@@ -6,7 +6,7 @@
 #include "protobuf.h"
 
 struct JournalEntry* ipfs_journal_entry_new() {
-	struct JournalEntry* journal_entry = (struct JournalEntry*) malloc(sizeof(struct JournalEntry));
+	struct JournalEntry* journal_entry = (struct JournalEntry*)malloc(sizeof(struct JournalEntry));
 	if (journal_entry != NULL) {
 		journal_entry->hash = NULL;
 		journal_entry->hash_size = 0;
@@ -51,7 +51,7 @@ int ipfs_journal_entry_encode_size(struct JournalEntry* entry) {
  * @param bytes_used the amount of the buffer used
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_entry_encode(struct JournalEntry* entry, uint8_t *buffer, size_t max_buffer_size, size_t *bytes_written) {
+int ipfs_journal_entry_encode(struct JournalEntry* entry, uint8_t* buffer, size_t max_buffer_size, size_t* bytes_written) {
 	/*
 	message JournalEntry {
 		int32 timestamp = 1;
@@ -88,14 +88,15 @@ int ipfs_journal_entry_encode(struct JournalEntry* entry, uint8_t *buffer, size_
  * @param results where to put the new JournalEntry
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_entry_decode(uint8_t *incoming, size_t incoming_size, struct JournalEntry **out) {
+int ipfs_journal_entry_decode(uint8_t* incoming, size_t incoming_size, struct JournalEntry** out) {
 	size_t pos = 0;
-	int retVal = 0, got_something = 0;;
+	int retVal = 0, got_something = 0;
+	;
 
-	if ( (*out = ipfs_journal_entry_new()) == NULL)
+	if ((*out = ipfs_journal_entry_new()) == NULL)
 		goto exit;
 
-	while(pos < incoming_size) {
+	while (pos < incoming_size) {
 		size_t bytes_read = 0;
 		int field_no;
 		enum WireType field_type;
@@ -106,28 +107,28 @@ int ipfs_journal_entry_decode(uint8_t *incoming, size_t incoming_size, struct Jo
 			libp2p_logger_error("journal_entry", "Invalid character in journal_entry protobuf at position %lu. Value: %02x\n", pos, incoming[pos]);
 		}
 		pos += bytes_read;
-		switch(field_no) {
-			case (1): // timestamp
-				if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->timestamp, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				got_something = 1;
-				break;
-			case (2): // hash
-				if (protobuf_decode_length_delimited(&incoming[pos], incoming_size - pos, (char**)&(*out)->hash, &(*out)->hash_size, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				got_something = 1;
-				break;
-			case (3): { // pin
-				unsigned long long temp;
-				if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &temp, &bytes_read) == 0)
-					goto exit;
-				(*out)->pin = (temp == 1);
-				pos += bytes_read;
-				got_something = 1;
-				break;
-			}
+		switch (field_no) {
+		case (1): // timestamp
+			if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->timestamp, &bytes_read) == 0)
+				goto exit;
+			pos += bytes_read;
+			got_something = 1;
+			break;
+		case (2): // hash
+			if (protobuf_decode_length_delimited(&incoming[pos], incoming_size - pos, (char**)&(*out)->hash, &(*out)->hash_size, &bytes_read) == 0)
+				goto exit;
+			pos += bytes_read;
+			got_something = 1;
+			break;
+		case (3): { // pin
+			unsigned long long temp;
+			if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &temp, &bytes_read) == 0)
+				goto exit;
+			(*out)->pin = (temp == 1);
+			pos += bytes_read;
+			got_something = 1;
+			break;
+		}
 		}
 	}
 

@@ -4,7 +4,7 @@
 #include "protobuf.h"
 
 struct JournalMessage* ipfs_journal_message_new() {
-	struct JournalMessage *message = (struct JournalMessage*) malloc(sizeof(struct JournalMessage));
+	struct JournalMessage* message = (struct JournalMessage*)malloc(sizeof(struct JournalMessage));
 	if (message != NULL) {
 		message->current_epoch = 0;
 		message->end_epoch = 0;
@@ -17,8 +17,8 @@ struct JournalMessage* ipfs_journal_message_new() {
 int ipfs_journal_message_free(struct JournalMessage* message) {
 	if (message != NULL) {
 		if (message->journal_entries != NULL) {
-			for(int i = 0; i < message->journal_entries->total; i++) {
-				struct JournalEntry* entry = (struct JournalEntry*) libp2p_utils_vector_get(message->journal_entries, i);
+			for (int i = 0; i < message->journal_entries->total; i++) {
+				struct JournalEntry* entry = (struct JournalEntry*)libp2p_utils_vector_get(message->journal_entries, i);
 				ipfs_journal_entry_free(entry);
 			}
 			libp2p_utils_vector_free(message->journal_entries);
@@ -39,7 +39,7 @@ int ipfs_journal_message_encode_size(struct JournalMessage* message) {
 	int sz = 33;
 	// journal entries
 	for (int i = 0; i < message->journal_entries->total; i++) {
-		struct JournalEntry* entry = (struct JournalEntry*) libp2p_utils_vector_get(message->journal_entries, i);
+		struct JournalEntry* entry = (struct JournalEntry*)libp2p_utils_vector_get(message->journal_entries, i);
 		sz += ipfs_journal_entry_encode_size(entry);
 	}
 	return sz;
@@ -53,7 +53,7 @@ int ipfs_journal_message_encode_size(struct JournalMessage* message) {
  * @param bytes_used the amount of the buffer used
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_message_encode(struct JournalMessage* message, uint8_t *buffer, size_t max_buffer_size, size_t *bytes_written) {
+int ipfs_journal_message_encode(struct JournalMessage* message, uint8_t* buffer, size_t max_buffer_size, size_t* bytes_written) {
 	/*
 	message JournalMessage {
 		int32 current_epoch = 1;
@@ -83,7 +83,7 @@ int ipfs_journal_message_encode(struct JournalMessage* message, uint8_t *buffer,
 	*bytes_written += bytes_used;
 	// journal_entries
 	for (int i = 0; i < message->journal_entries->total; i++) {
-		struct JournalEntry* entry = (struct JournalEntry*) libp2p_utils_vector_get(message->journal_entries, i);
+		struct JournalEntry* entry = (struct JournalEntry*)libp2p_utils_vector_get(message->journal_entries, i);
 		// encode the journal entry
 		size_t temp_size = ipfs_journal_entry_encode_size(entry);
 		uint8_t temp[temp_size];
@@ -104,14 +104,15 @@ int ipfs_journal_message_encode(struct JournalMessage* message, uint8_t *buffer,
  * @param results where to put the new JournalMessage
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_message_decode(const uint8_t *incoming, size_t incoming_size, struct JournalMessage **out) {
+int ipfs_journal_message_decode(const uint8_t* incoming, size_t incoming_size, struct JournalMessage** out) {
 	size_t pos = 0;
-	int retVal = 0, got_something = 0;;
+	int retVal = 0, got_something = 0;
+	;
 
-	if ( (*out = ipfs_journal_message_new()) == NULL)
+	if ((*out = ipfs_journal_message_new()) == NULL)
 		goto exit;
 
-	while(pos < incoming_size) {
+	while (pos < incoming_size) {
 		size_t bytes_read = 0;
 		int field_no;
 		enum WireType field_type;
@@ -122,41 +123,41 @@ int ipfs_journal_message_decode(const uint8_t *incoming, size_t incoming_size, s
 			libp2p_logger_error("journal_message", "Invalid character in journal_message protobuf at position %lu. Value: %02x\n", pos, incoming[pos]);
 		}
 		pos += bytes_read;
-		switch(field_no) {
-			case (1): // current_epoch
-				if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->current_epoch, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				got_something = 1;
-				break;
-			case (2): // start_epoch
-				if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->start_epoch, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				got_something = 1;
-				break;
-			case (3): // end_epoch
-				if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->end_epoch, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				got_something = 1;
-				break;
-			case (4): { // journal entry
-				uint8_t *temp;
-				size_t temp_length;
-				protobuf_decode_length_delimited(&incoming[pos], incoming_size - pos, (char**)&temp, &temp_length, &bytes_read);
-				pos += bytes_read;
-				struct JournalEntry* entry = NULL;
-				if (ipfs_journal_entry_decode(&temp[0], temp_length, &entry)) {
-					libp2p_utils_vector_add((*out)->journal_entries, (void*)entry);
-					free(temp);
-				} else {
-					free(temp);
-					goto exit;
-				}
-				got_something = 1;
-				break;
+		switch (field_no) {
+		case (1): // current_epoch
+			if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->current_epoch, &bytes_read) == 0)
+				goto exit;
+			pos += bytes_read;
+			got_something = 1;
+			break;
+		case (2): // start_epoch
+			if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->start_epoch, &bytes_read) == 0)
+				goto exit;
+			pos += bytes_read;
+			got_something = 1;
+			break;
+		case (3): // end_epoch
+			if (protobuf_decode_varint(&incoming[pos], incoming_size - pos, &(*out)->end_epoch, &bytes_read) == 0)
+				goto exit;
+			pos += bytes_read;
+			got_something = 1;
+			break;
+		case (4): { // journal entry
+			uint8_t* temp;
+			size_t temp_length;
+			protobuf_decode_length_delimited(&incoming[pos], incoming_size - pos, (char**)&temp, &temp_length, &bytes_read);
+			pos += bytes_read;
+			struct JournalEntry* entry = NULL;
+			if (ipfs_journal_entry_decode(&temp[0], temp_length, &entry)) {
+				libp2p_utils_vector_add((*out)->journal_entries, (void*)entry);
+				free(temp);
+			} else {
+				free(temp);
+				goto exit;
 			}
+			got_something = 1;
+			break;
+		}
 		}
 	}
 
@@ -167,5 +168,4 @@ exit:
 		ipfs_journal_message_free(*out);
 	}
 	return retVal;
-
 }
