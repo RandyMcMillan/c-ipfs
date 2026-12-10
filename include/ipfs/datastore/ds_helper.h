@@ -18,7 +18,7 @@
  * @returns true(1) on success
  */
 int ipfs_datastore_helper_ds_key_from_binary(const unsigned char* binary_array, size_t array_length,
-		unsigned char* results, size_t max_results_length, size_t* results_length);
+                                             unsigned char* results, size_t max_results_length, size_t* results_length);
 
 /**
  * Generate a binary array based on the passed in datastore key
@@ -30,7 +30,7 @@ int ipfs_datastore_helper_ds_key_from_binary(const unsigned char* binary_array, 
  * @returns true(1) on success
  */
 int ipfs_datastore_helper_binary_from_ds_key(const unsigned char* ds_key, size_t key_length, unsigned char* binary_array,
-		size_t max_binary_array_length, size_t* completed_binary_array_length);
+                                             size_t max_binary_array_length, size_t* completed_binary_array_length);
 
 /***
  * Add a record in the datastore based on a block

@@ -16,8 +16,7 @@
  * @returns true(1) on success
  */
 int ipfs_datastore_helper_ds_key_from_binary(const unsigned char* binary_array, size_t array_length,
-		unsigned char* results, size_t max_results_length, size_t* results_length) {
-
+                                             unsigned char* results, size_t max_results_length, size_t* results_length) {
 	if (binary_array == NULL || results == NULL || results_length == NULL || array_length == 0)
 		return 0;
 	size_t encoded_length = libp2p_crypto_encoding_base32_encode_size(array_length);
@@ -46,8 +45,7 @@ int ipfs_datastore_helper_ds_key_from_binary(const unsigned char* binary_array, 
  * @returns true(1) on success
  */
 int ipfs_datastore_helper_binary_from_ds_key(const unsigned char* ds_key, size_t key_length, unsigned char* binary_array,
-		size_t max_binary_array_length, size_t* completed_binary_array_length) {
-
+                                             size_t max_binary_array_length, size_t* completed_binary_array_length) {
 	if (ds_key == NULL || binary_array == NULL || completed_binary_array_length == NULL || key_length == 0)
 		return 0;
 	/* Exact decoded length for padded or unpadded RFC 4648 base32 (the
@@ -59,12 +57,18 @@ int ipfs_datastore_helper_binary_from_ds_key(const unsigned char* ds_key, size_t
 		return 0;
 	}
 	size_t decoded_length = (key_length / 8) * 5 +
-		(rem == 2 ? 1 : rem == 4 ? 2 : rem == 5 ? 3 : rem == 7 ? 4 : 0);
+	                        (rem == 2 ? 1 : rem == 4 ? 2 :
+	                                rem == 5         ? 3 :
+	                                rem == 7         ? 4 :
+	                                                   0);
 	if (rem == 0 && key_length >= 8 && ds_key[key_length - 1] == '=') {
 		size_t pad = 0;
 		while (pad < 6 && ds_key[key_length - 1 - pad] == '=')
 			pad++;
-		size_t tail_bytes = (pad == 1) ? 4 : (pad == 3) ? 3 : (pad == 4) ? 2 : (pad == 6) ? 1 : 0;
+		size_t tail_bytes = (pad == 1) ? 4 : (pad == 3) ? 3 :
+		                             (pad == 4)         ? 2 :
+		                             (pad == 6)         ? 1 :
+		                                                  0;
 		if (tail_bytes == 0) {
 			*completed_binary_array_length = 0;
 			return 0;
@@ -98,7 +102,7 @@ int ipfs_datastore_helper_add_block_to_datastore(struct Block* block, struct Dat
 	if (rec == NULL)
 		return 0;
 	rec->key_size = block->cid->hash_length;
-	rec->key = (uint8_t*) malloc(rec->key_size);
+	rec->key = (uint8_t*)malloc(rec->key_size);
 	if (rec->key == NULL) {
 		libp2p_datastore_record_free(rec);
 		return 0;
@@ -130,4 +134,3 @@ int ipfs_datastore_helper_add_block_to_datastore(struct Block* block, struct Dat
 	libp2p_datastore_record_free(rec);
 	return retVal;
 }
-
