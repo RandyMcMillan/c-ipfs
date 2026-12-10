@@ -2,6 +2,7 @@
  * Content ID
  */
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,54 @@
 #include "mh/hashes.h"
 #include "mh/multihash.h"
 #include "varint.h"
+
+/* Bounded varint read: c-protobuf's varint_decode takes `int len` and
+ * signals truncation/malformation only via *used == 0. */
+static int cid_decode_varint(const unsigned char* buf, size_t remaining,
+                             unsigned long long* out, size_t* used)
+{
+	if (remaining == 0 || remaining > INT_MAX)
+		return 0;
+	*out = varint_decode(buf, (int)remaining, used);
+	return *used > 0;
+}
+
+static int cid_check_length_delimited(const unsigned char* buf, size_t remaining)
+{
+	unsigned long long len = 0;
+	size_t n = 0;
+	if (!cid_decode_varint(buf, remaining, &len, &n))
+		return 0;
+	return len <= remaining - n;
+}
+
+static int cid_skip_field(const unsigned char* buf, size_t remaining,
+                          enum WireType wire_type, size_t* used)
+{
+	unsigned long long val = 0;
+	size_t n = 0;
+	switch (wire_type) {
+		case WIRETYPE_VARINT:
+			return cid_decode_varint(buf, remaining, &val, used);
+		case WIRETYPE_64BIT:
+			if (remaining < 8)
+				return 0;
+			*used = 8;
+			return 1;
+		case WIRETYPE_LENGTH_DELIMITED:
+			if (!cid_decode_varint(buf, remaining, &val, &n) || val > remaining - n)
+				return 0;
+			*used = n + (size_t)val;
+			return 1;
+		case WIRETYPE_32BIT:
+			if (remaining < 4)
+				return 0;
+			*used = 4;
+			return 1;
+		default:
+			return 0;
+	}
+}
 
 enum WireType ipfs_cid_message_fields[] = { WIRETYPE_VARINT, WIRETYPE_VARINT, WIRETYPE_LENGTH_DELIMITED };
 
@@ -51,8 +100,9 @@ static int ipfs_cid_codec_supported(int version, int codec) {
 }
 
 int ipfs_cid_from_bytes(const unsigned char* incoming, size_t incoming_size, struct Cid** cid) {
-	if (incoming == NULL || incoming_size == 0)
+	if (incoming == NULL || incoming_size == 0 || cid == NULL)
 		return 0;
+	*cid = NULL;
 
 	// CIDv0 is a bare multihash.
 	if (incoming_size == 34 && incoming[0] == 18 && incoming[1] == 32) {
@@ -72,8 +122,10 @@ int ipfs_cid_from_bytes(const unsigned char* incoming, size_t incoming_size, str
 	 * consume exactly the rest of the buffer. */
 	if (incoming[0] == 0x00 && incoming_size > 2) {
 		size_t nb = 0;
-		unsigned long long digest_len = varint_decode(&incoming[1], incoming_size - 1, &nb);
-		if (nb > 0 && 1 + nb + digest_len == incoming_size) {
+		unsigned long long digest_len = 0;
+		if (!cid_decode_varint(&incoming[1], incoming_size - 1, &digest_len, &nb))
+			return 0;
+		if (1 + nb + digest_len == incoming_size) {
 			*cid = ipfs_cid_new(0, incoming, incoming_size, CID_DAG_PROTOBUF);
 			return *cid != NULL;
 		}
@@ -82,13 +134,15 @@ int ipfs_cid_from_bytes(const unsigned char* incoming, size_t incoming_size, str
 
 	size_t pos = 0;
 	size_t num_bytes = 0;
-	unsigned long long version = varint_decode(&incoming[pos], incoming_size - pos, &num_bytes);
-	if (num_bytes == 0 || version > 1 || num_bytes != (size_t)varint_encoding_length(version))
+	unsigned long long version = 0;
+	if (!cid_decode_varint(&incoming[pos], incoming_size - pos, &version, &num_bytes) ||
+	    version > 1 || num_bytes != (size_t)varint_encoding_length(version))
 		return 0;
 	pos += num_bytes;
 
-	unsigned long long codec = varint_decode(&incoming[pos], incoming_size - pos, &num_bytes);
-	if (num_bytes == 0 || codec > 255 || num_bytes != (size_t)varint_encoding_length(codec))
+	unsigned long long codec = 0;
+	if (!cid_decode_varint(&incoming[pos], incoming_size - pos, &codec, &num_bytes) ||
+	    codec > 255 || num_bytes != (size_t)varint_encoding_length(codec))
 		return 0;
 	pos += num_bytes;
 	if (pos >= incoming_size)
@@ -118,12 +172,14 @@ int ipfs_cid_digest(const struct Cid* cid, const unsigned char** digest, size_t*
 	}
 	size_t pos = 0;
 	size_t n = 0;
-	varint_decode(&cid->hash[pos], cid->hash_length - pos, &n); /* mh code */
-	if (n == 0 || n >= cid->hash_length)
+	unsigned long long code = 0;
+	if (!cid_decode_varint(&cid->hash[pos], cid->hash_length - pos, &code, &n) ||
+	    n >= cid->hash_length)
 		return 0;
 	pos += n;
-	unsigned long long len = varint_decode(&cid->hash[pos], cid->hash_length - pos, &n); /* mh len */
-	if (n == 0 || pos + n + len > cid->hash_length)
+	unsigned long long len = 0;
+	if (!cid_decode_varint(&cid->hash[pos], cid->hash_length - pos, &len, &n) ||
+	    pos + n + len > cid->hash_length)
 		return 0;
 	pos += n;
 	*digest = &cid->hash[pos];
@@ -160,50 +216,83 @@ int ipfs_cid_protobuf_encode(const struct Cid* cid, unsigned char* buffer, size_
 }
 
 int ipfs_cid_protobuf_decode(unsigned char* buffer, size_t buffer_length, struct Cid** output) {
+	if (output == NULL || (buffer == NULL && buffer_length > 0))
+		return 0;
+	*output = NULL;
 	// short cut for nulls
-	if (buffer_length == 0) {
-		*output = NULL;
+	if (buffer_length == 0)
 		return 1;
-	}
 
 	size_t pos = 0;
 	int version = 0;
-	unsigned char* hash;
-	size_t hash_length;
 	int codec = 0;
-	int retVal = 0;
+	unsigned char* hash = NULL;
+	size_t hash_length = 0;
+	int have_hash = 0;
+	struct Cid* decoded = NULL;
 
-	while(pos < buffer_length) {
+	while (pos < buffer_length) {
+		size_t tag_len = 0;
+		unsigned long long tag = 0;
+		if (!cid_decode_varint(buffer + pos, buffer_length - pos, &tag, &tag_len))
+			goto exit;
+		pos += tag_len;
+
+		int field_no = (int)(tag >> 3);
+		enum WireType field_type = (enum WireType)(tag & 0x07);
+		if (field_no <= 0)
+			goto exit;
+
+		size_t remaining = buffer_length - pos;
 		size_t bytes_read = 0;
-		int field_no;
-		enum WireType field_type;
-		if (protobuf_decode_field_and_type(&buffer[pos], buffer_length, &field_no, &field_type, &bytes_read) == 0) {
-			return 0;
-		}
-		pos += bytes_read;
-		switch(field_no) {
+		unsigned long long v = 0;
+		switch (field_no) {
 			case (1):
-				version = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+				if (field_type != WIRETYPE_VARINT ||
+				    !cid_decode_varint(buffer + pos, remaining, &v, &bytes_read) ||
+				    v > INT_MAX)
+					goto exit;
+				version = (int)v;
 				pos += bytes_read;
 				break;
 			case (2):
-				codec = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+				if (field_type != WIRETYPE_VARINT ||
+				    !cid_decode_varint(buffer + pos, remaining, &v, &bytes_read) ||
+				    v > INT_MAX)
+					goto exit;
+				codec = (int)v;
 				pos += bytes_read;
 				break;
 			case (3):
-				retVal = protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&hash, &hash_length, &bytes_read);
-				if (retVal == 0)
-					return 0;
+				if (field_type != WIRETYPE_LENGTH_DELIMITED ||
+				    !cid_check_length_delimited(buffer + pos, remaining) ||
+				    protobuf_decode_length_delimited(buffer + pos, remaining,
+				        (char**)&hash, &hash_length, &bytes_read) == 0 ||
+				    bytes_read == 0 || bytes_read > remaining)
+					goto exit;
+				have_hash = 1;
+				pos += bytes_read;
+				break;
+			default:
+				if (!cid_skip_field(buffer + pos, remaining, field_type, &bytes_read))
+					goto exit;
 				pos += bytes_read;
 				break;
 		}
-
 	}
 
-	*output = ipfs_cid_new(version, hash, hash_length, codec);
-	retVal = *output != NULL;
+	if (!have_hash)
+		goto exit;
+	decoded = ipfs_cid_new(version, hash, hash_length, codec);
+	if (decoded == NULL)
+		goto exit;
+	*output = decoded;
+	decoded = NULL;
+
+exit:
+	ipfs_cid_free(decoded);
 	free(hash);
-	return retVal;
+	return *output != NULL;
 }
 
 /**
@@ -257,17 +346,22 @@ int ipfs_cid_free(struct Cid* cid) {
  * @returns a copy of the original
  */
 struct Cid* ipfs_cid_copy(const struct Cid* original) {
+	if (original == NULL || (original->hash_length > 0 && original->hash == NULL))
+		return NULL;
 	struct Cid* copy = (struct Cid*) malloc(sizeof(struct Cid));
 	if (copy != NULL) {
 		copy->codec = original->codec;
 		copy->version = original->version;
 		copy->hash_length = original->hash_length;
-		copy->hash = (unsigned char*) malloc(original->hash_length);
-		if (copy->hash == NULL) {
-			ipfs_cid_free(copy);
-			return NULL;
+		copy->hash = NULL;
+		if (original->hash_length > 0) {
+			copy->hash = (unsigned char*) malloc(original->hash_length);
+			if (copy->hash == NULL) {
+				free(copy);
+				return NULL;
+			}
+			memcpy(copy->hash, original->hash, original->hash_length);
 		}
-		memcpy(copy->hash, original->hash, original->hash_length);
 	}
 	return copy;
 }
@@ -529,20 +623,24 @@ int ipfs_cid_cast(const unsigned char* incoming, size_t incoming_size, struct Ci
 
 	// This is not a multihash. Perhaps it is using varints. Try to peel the information out of the bytes.
 	// first the version
-	int pos = 0;
+	size_t pos = 0;
 	size_t num_bytes = 0;
-	cid->version = varint_decode(&incoming[pos], incoming_size - pos, &num_bytes);
-	if (num_bytes == 0 || cid->version > 1 || cid->version < 0)
+	unsigned long long version = 0;
+	if (!cid_decode_varint(&incoming[pos], incoming_size - pos, &version, &num_bytes) ||
+	    version > 1)
 		return 0;
-	pos = num_bytes;
+	pos += num_bytes;
 	// now the codec
 	uint32_t codec = 0;
-	codec = varint_decode(&incoming[pos], incoming_size - pos, &num_bytes);
-	if (num_bytes == 0)
+	unsigned long long codec_raw = 0;
+	if (!cid_decode_varint(&incoming[pos], incoming_size - pos, &codec_raw, &num_bytes) ||
+	    codec_raw > UINT32_MAX)
 		return 0;
-	cid->codec = codec;
+	codec = (uint32_t)codec_raw;
 	pos += num_bytes;
 	// now what is left
+	cid->version = (int)version;
+	cid->codec = (int)codec;
 	cid->hash_length = incoming_size - pos;
 	cid->hash = (unsigned char*)(&incoming[pos]);
 

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "ipfs/cid/cid.h"
+#include "libp2p/utils/debug.h"
 
 #define CID_V0_MULTIHASH_CODE 0x12
 #define CID_V0_MULTIHASH_SIZE 32
@@ -23,10 +24,13 @@ static size_t decode_uvarint(const uint8_t *buf, size_t max, uint64_t *val) {
     uint32_t shift = 0;
     while (i < max) {
         uint8_t byte = buf[i++];
+        if (shift >= 64 || (shift == 63 && (byte & 0x7F) > 1)) {
+            *val = 0;
+            return 0;
+        }
         *val |= (uint64_t)(byte & 0x7F) << shift;
         if ((byte & 0x80) == 0) return i;
         shift += 7;
-        if (shift >= 64) return 0;
     }
     return 0;
 }
@@ -42,24 +46,29 @@ static const int8_t b58_digits[] = {
     46,47,48,49,50,51,52,53,54,-1,-1,-1,-1,-1
 };
 
-static int decode_base58(const char *str, uint8_t *out, size_t *out_len) {
+static int decode_base58(const char *str, uint8_t *out, size_t out_cap, size_t *out_len) {
     size_t len = strlen(str);
     size_t zero_count = 0;
     while (zero_count < len && str[zero_count] == '1') zero_count++;
 
+    if (len - zero_count > (SIZE_MAX - 1000) / 733)
+        return -1;
     size_t b58_sz = (len - zero_count) * 733 / 1000 + 1;
+    if (b58_sz > out_cap)
+        return -1;
     uint8_t *buf = calloc(1, b58_sz);
     if (!buf) return -1;
 
     for (size_t i = zero_count; i < len; i++) {
-        if ((uint8_t)str[i] > 127 || b58_digits[(uint8_t)str[i]] < 0) {
+        uint8_t ch = (uint8_t)str[i];
+        if (ch > 127 || b58_digits[ch] < 0) {
             free(buf);
             return -1;
         }
-        int carry = b58_digits[(uint8_t)str[i]];
-        for (int j = (int)b58_sz - 1; j >= 0; j--) {
+        int carry = (int)(uint8_t)b58_digits[ch];
+        for (size_t j = b58_sz; j-- > 0;) {
             carry += 58 * buf[j];
-            buf[j] = carry % 256;
+            buf[j] = (uint8_t)(carry % 256);
             carry /= 256;
         }
     }
@@ -67,15 +76,22 @@ static int decode_base58(const char *str, uint8_t *out, size_t *out_len) {
     size_t ignore = 0;
     while (ignore < b58_sz && buf[ignore] == 0) ignore++;
 
+    if (zero_count + (b58_sz - ignore) > out_cap) {
+        free(buf);
+        return -1;
+    }
     *out_len = zero_count + (b58_sz - ignore);
-    memset(out, 0, zero_count);
-    memcpy(out + zero_count, buf + ignore, b58_sz - ignore);
+    if (zero_count > 0)
+        memset(out, 0, zero_count);
+    if (b58_sz > ignore)
+        memcpy(out + zero_count, buf + ignore, b58_sz - ignore);
     free(buf);
     return 0;
 }
 
 int cid_from_bytes(const uint8_t *buf, size_t len, cid_t **out_cid) {
     if (!buf || len == 0 || !out_cid) return 0;
+    *out_cid = NULL;
 
     cid_t *cid = calloc(1, sizeof(cid_t));
     if (!cid) return 0;
@@ -99,6 +115,7 @@ int cid_from_bytes(const uint8_t *buf, size_t len, cid_t **out_cid) {
     read = decode_uvarint(buf + offset, len - offset, &cid->codec);
     if (!read) goto error;
     offset += read;
+    if (offset >= len) goto error; /* CIDv1 must carry a multihash */
 
     cid->multihash_len = len - offset;
     cid->multihash = malloc(cid->multihash_len);
@@ -109,6 +126,7 @@ int cid_from_bytes(const uint8_t *buf, size_t len, cid_t **out_cid) {
     return 1;
 
 error:
+    free(cid->multihash);
     free(cid);
     return 0;
 }
@@ -119,14 +137,14 @@ int cid_from_string(const char *str, cid_t **out_cid) {
     if (strlen(str) == 46 && str[0] == 'Q' && str[1] == 'm') {
         uint8_t mh[64];
         size_t mh_len = 0;
-        if (decode_base58(str, mh, &mh_len) != 0 || mh_len != 34) {
+        if (decode_base58(str, mh, sizeof(mh), &mh_len) != 0 || mh_len != 34) {
             return 0;
         }
         return cid_from_bytes(mh, mh_len, out_cid);
     }
 
     if (str[0] == 'b') {
-        fprintf(stderr, "[cid] CIDv1 Multibase string conversion required: %s\n", str);
+        DBG_SCOPE("cid", "CIDv1 multibase string requires multibase decode: %s\n", str);
         return 0;
     }
 

@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "mh/hashes.h"
@@ -371,4 +373,115 @@ int test_cid_cross_language_vectors() {
 	free(rendered);
 	ipfs_cid_free(v1);
 	return retVal;
+}
+
+static int expect_cid_pb_reject(unsigned char* buf, size_t len, const char* label)
+{
+	struct Cid* out = (struct Cid*)0x1;
+	int rc = ipfs_cid_protobuf_decode(buf, len, &out);
+	if (rc != 0 || out != NULL) {
+		fprintf(stderr, "%s: expected CID protobuf rejection, got rc=%d out=%p\n",
+		        label, rc, (void*)out);
+		if (rc == 1)
+			ipfs_cid_free(out);
+		return 0;
+	}
+	return 1;
+}
+
+int test_cid_protobuf_decode_bounds(void)
+{
+	unsigned char mh[34] = { 0x12, 0x20 };
+	for (int i = 2; i < 34; i++)
+		mh[i] = (unsigned char)i;
+	struct Cid* orig = ipfs_cid_new(0, mh, sizeof(mh), CID_DAG_PROTOBUF);
+	if (orig == NULL)
+		return 0;
+	unsigned char wire[256];
+	size_t written = 0;
+	if (!ipfs_cid_protobuf_encode(orig, wire, sizeof(wire), &written)) {
+		ipfs_cid_free(orig);
+		return 0;
+	}
+	struct Cid* decoded = NULL;
+	if (!ipfs_cid_protobuf_decode(wire, written, &decoded) || decoded == NULL ||
+	    ipfs_cid_compare(orig, decoded) != 0) {
+		fprintf(stderr, "CID protobuf roundtrip failed\n");
+		ipfs_cid_free(orig);
+		ipfs_cid_free(decoded);
+		return 0;
+	}
+	ipfs_cid_free(decoded);
+	ipfs_cid_free(orig);
+
+	/* missing field 3 (hash) previously freed an uninitialized stack pointer */
+	{
+		unsigned char no_hash[] = { 0x08, 0x00, 0x10, 0x70 };
+		if (!expect_cid_pb_reject(no_hash, sizeof(no_hash), "missing hash field"))
+			return 0;
+	}
+	{
+		unsigned char trunc_tag[] = { 0x80 };
+		if (!expect_cid_pb_reject(trunc_tag, sizeof(trunc_tag), "truncated tag varint"))
+			return 0;
+	}
+	{
+		unsigned char huge_hash[] = { 0x08, 0x00, 0x10, 0x70, 0x1a, 0xff, 0xff, 0xff, 0x7f, 0x00 };
+		if (!expect_cid_pb_reject(huge_hash, sizeof(huge_hash), "oversized hash length"))
+			return 0;
+	}
+	{
+		/* valid version + codec, then truncated hash length on 2nd+ field */
+		unsigned char trunc_later[] = { 0x08, 0x00, 0x10, 0x70, 0x1a, 0x80 };
+		if (!expect_cid_pb_reject(trunc_later, sizeof(trunc_later), "truncated hash varint"))
+			return 0;
+	}
+	return 1;
+}
+
+int test_cid_set_operations(void)
+{
+	struct Cid* a = ipfs_cid_new(1, (const unsigned char*)"aaa", 3, CID_RAW);
+	struct Cid* b = ipfs_cid_new(1, (const unsigned char*)"bbb", 3, CID_RAW);
+	struct Cid* c = ipfs_cid_new(1, (const unsigned char*)"ccc", 3, CID_RAW);
+	struct CidSet* set = ipfs_cid_set_new();
+	if (!a || !b || !c || !set) {
+		ipfs_cid_free(a); ipfs_cid_free(b); ipfs_cid_free(c);
+		ipfs_cid_set_destroy(&set);
+		return 0;
+	}
+	int ok = ipfs_cid_set_add(set, a, 1) == 0 &&
+	         ipfs_cid_set_add(set, b, 1) == 0 &&
+	         ipfs_cid_set_add(set, c, 1) == 0 &&
+	         ipfs_cid_set_len(set) == 3;
+
+	/* removing the head of a 3-node list must not leave a dangling next */
+	if (ok)
+		ok = ipfs_cid_set_remove(set, a) == 1 &&
+		     ipfs_cid_set_len(set) == 2 &&
+		     !ipfs_cid_set_has(set, a) &&
+		     ipfs_cid_set_has(set, b) &&
+		     ipfs_cid_set_has(set, c);
+
+	/* ipfs_cid_set_keys previously looped forever (len++ instead of i++) */
+	if (ok) {
+		unsigned char** keys = ipfs_cid_set_keys(set);
+		ok = keys != NULL && keys[0] != NULL && keys[1] != NULL && keys[2] == NULL &&
+		     memcmp(keys[0], "bbb", 3) == 0 && memcmp(keys[1], "ccc", 3) == 0;
+		if (keys) {
+			for (int i = 0; keys[i] != NULL; i++)
+				free(keys[i]);
+			free(keys);
+		}
+	}
+
+	if (ok)
+		ok = ipfs_cid_set_remove(set, b) == 1 &&
+		     ipfs_cid_set_remove(set, c) == 1 &&
+		     ipfs_cid_set_len(set) == 0;
+	ipfs_cid_set_destroy(&set);
+	ipfs_cid_free(a);
+	ipfs_cid_free(b);
+	ipfs_cid_free(c);
+	return ok;
 }
