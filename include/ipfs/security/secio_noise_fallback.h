@@ -7,8 +7,8 @@ extern "C" {
 
 typedef struct ipfs_secure_channel ipfs_secure_channel_t;
 
-int ipfs_secure_channel_connect(int socket_fd, const char *peer_id, ipfs_secure_channel_t **out_chan);
-void ipfs_secure_channel_free(ipfs_secure_channel_t *chan);
+int ipfs_secure_channel_connect(int socket_fd, const char* peer_id, ipfs_secure_channel_t** out_chan);
+void ipfs_secure_channel_free(ipfs_secure_channel_t* chan);
 
 #ifdef __cplusplus
 }
