@@ -25,21 +25,45 @@ struct BitswapBlock* ipfs_block_to_bitswap_block(const struct Block* block) {
 	size_t written = 0;
 	if (!ipfs_cid_to_bytes(block->cid, cid_bytes, cid_size, &written))
 		goto err;
-	size_t mh_header_size = written - block->cid->hash_length;
 	size_t implicit_size = 0;
 	/* CIDv0 bytes are a bare multihash; the wire prefix still needs
 	 * <version><codec> in front of the multihash header. */
 	if (block->cid->version == 0)
 		implicit_size = 2;
-	bb->prefix_size = mh_header_size + implicit_size;
+	/* Build the prefix from the CID fields, not from byte slicing: this
+	 * codebase stores Cids with a BARE sha2-256 digest in hash (see
+	 * blocks/block.c new_raw), and ipfs_cid_to_bytes only synthesizes the
+	 * multihash header for v0 — a v1 wire CID here is <version><codec>
+	 * <digest> with no 12 20 header, so any slice of it is a bogus prefix
+	 * (01 55 — rejected by every bitswap peer, which broke blossom blob
+	 * fetch). Explicit construction yields:
+	 *   v0:          00 70 12 20   (unchanged)
+	 *   v1 raw:      01 55 12 20
+	 *   v1 dag-pb:   01 70 12 20
+	 * sha2-256 is the only multihash the blockstore/car import accept. */
+	unsigned char vbuf[2], cbuf[2];
+	size_t version_size = 0, codec_size = 0;
+	if (block->cid->version != 0) {
+		if (!varint_encode(block->cid->version, vbuf, sizeof(vbuf), &version_size) ||
+		    !varint_encode(block->cid->codec, cbuf, sizeof(cbuf), &codec_size))
+			goto err;
+	}
+	bb->prefix_size = implicit_size + version_size + codec_size + 2;
 	bb->prefix = (uint8_t*) malloc(bb->prefix_size);
 	if (bb->prefix == NULL)
 		goto err;
+	size_t po = 0;
 	if (block->cid->version == 0) {
 		bb->prefix[0] = 0x00;
 		bb->prefix[1] = 0x70;
+		po = 2;
 	}
-	memcpy(bb->prefix + implicit_size, cid_bytes, mh_header_size);
+	memcpy(bb->prefix + po, vbuf, version_size);
+	po += version_size;
+	memcpy(bb->prefix + po, cbuf, codec_size);
+	po += codec_size;
+	bb->prefix[po++] = 0x12;
+	bb->prefix[po++] = 0x20;
 	bb->bytes_size = block->data_length;
 	if (bb->bytes_size > 0) {
 		bb->bytes = (uint8_t*) malloc(bb->bytes_size);
@@ -116,6 +140,17 @@ struct Block* ipfs_bitswap_block_to_ipfs_block(const struct BitswapBlock* bb) {
 		return NULL;
 	}
 	free(cid_bytes);
+	/* Normalize to this codebase's bare-digest convention (see
+	 * blocks/block.c new_raw): a CID parsed from full wire bytes carries
+	 * the multihash header in hash (34 bytes: 12 20 <digest>), while
+	 * locally-built Cids (want entries, blossom raw Cids) hold the bare
+	 * 32-byte digest. Left un-normalized, wantlist_queue_find misses and
+	 * the synchronous GetBlock waiter sleeps to timeout even though the
+	 * block arrived. */
+	if (cid->hash_length == 34 && cid->hash[0] == 0x12 && cid->hash[1] == 0x20) {
+		memmove(cid->hash, cid->hash + 2, 32);
+		cid->hash_length = 32;
+	}
 
 	struct Block* block = ipfs_block_new();
 	if (block == NULL) {

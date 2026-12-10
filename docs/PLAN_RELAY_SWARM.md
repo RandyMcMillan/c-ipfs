@@ -34,6 +34,20 @@ call costs ~2.2MB of stack; do NOT recurse into ipfs_nostr (chkstk
 guard-page fault measured). Fix candidate: heap-allocate ev in
 ipfs_nostr.
 
+§3 blossom-CDN pin-on-fetch landed (v0.4.14): bud GET on a raw-block
+miss now asks bitswap (exchange->GetBlock, gateway-precedented), pins
+the fetched CIDv1-raw block in the local blockstore, and serves it —
+the consumer becomes a replica. Two pre-existing bugs fixed on the way:
+the bitswap sender built wire prefixes by slicing CID bytes, which
+under this codebase's bare-digest CID convention produced a bogus
+2-byte 01 55 prefix for CIDv1-raw blocks (every peer rejected them) —
+prefixes are now constructed from CID fields; and wire-parsed Cids
+kept the 34-byte multihash in hash, so wantlist_queue_find missed the
+local want (the synchronous GetBlock waiter slept to timeout despite
+the block having arrived) — normalized to the bare 32-byte digest.
+Verified: two nodes, blob uploaded to A, B GET 200 in 1s via bitswap,
+A killed, B still serves from the pin.
+
 ## The core idea
 
 A nostr relay is a replicated event store with a gossip problem. c-ipfs
