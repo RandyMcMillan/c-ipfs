@@ -38,6 +38,60 @@ connection state, composer pinned to the bottom.
   `chat_send(room, body)`; CipfsClient drains the daemon's chatlog ring
   (the bridge below appends both legs into one per-node ring).
 
+### Adopted from nostui (re-verified in ../nostui source, 2026-12-10)
+
+1. **Central event store + per-room sorted ID lists** (`model/timeline.rs`):
+   `notes: HashMap<EventId, TextNote>` stores each event once; each tab
+   holds sorted `(created_at, EventId)` references (`SortableEventId`).
+   For hybrid chat: key messages by nostr `eid` (or `(npub, ts, body)`
+   hash for pubsub-only), so cross-leg bridge dedup AND out-of-order relay
+   backfill fall out of one structure.
+2. **Selection as `Option<usize>` (`None` = live tail)** (`timeline/selection.rs`):
+   `j`/`k` selects a message (pausing follow), `g`/`G` (Home/End) jump to
+   oldest/newest and `G` resumes live tail. Hitting the oldest edge sets
+   `is_loading_more` and issues a relay REQ with `until = oldest_timestamp`
+   (`timeline/pagination.rs`).
+3. **NIP-10 reply threading** (`domain/nostr/nip10.rs`): `r` on a selected
+   message sets `reply_to` (composer title shows `"Replying to <name>"`)
+   and tags the nostr leg with `e`/`p` (`find_event_id_from_last_e_tag`).
+4. **Draft-preserving composer** (`model/editor.rs`): `Esc` blurs/hides the
+   composer WITHOUT discarding the draft (regression-tested there). Avoid
+   `tui-textarea` (nostui hit its Ctrl+U undo cursor panic, issue #121):
+   our single-line composer is a small hand-rolled cursor+scroll widget
+   with zero new deps. Cursor math MUST use display width (`unicode-width`
+   / ratatui `Span::width()`), not `.chars().count()`, for CJK/emoji.
+5. **Single-line `[label] status` footer** (`model/status_bar.rs`):
+   `[mesh: 3 peers | relays: 2/3 ok] sent queued message`, newlines flattened.
+
+### Adopted from gnostr/chat (reviewed ../gnostr/chat source, 2026-12-10)
+
+1. **Explicit `Focus::{Composer, Timeline}` state machine** (`src/tui.rs:229`):
+   - Composer focused: `Enter` sends, `Esc`/`Tab` moves to timeline, `/`
+     prefix runs commands (`/crawler <nip>` there → `/join <room>`,
+     `/msg <npub>`, `/search <q>` (NIP-50), `/relay <url>` for us).
+   - Timeline focused: `j`/`k` scroll, `g`/`G`, `PageUp`/`PageDown`,
+     `Esc`/`Tab`/`i` returns to composer, `q` quits (in composer `q` types
+     `q`). `Ctrl+C` always quits (our `is_ctrl_c` already runs first).
+2. **Pending-publish queue on gossipsub "insufficient peers"** (`src/p2p.rs:42-105`):
+   right after joining a topic, `gossipsub.publish` fails with
+   *insufficient peers* until the mesh forms. gnostr/chat catches that
+   error, pushes onto `pending_chat_messages: VecDeque`, and retries every
+   1s (`flush_pending_chat_messages`) and on `ConnectionEstablished`.
+   **Our bridge MUST do this** or the first message typed in a fresh room
+   is silently dropped. Add a loopback test: send immediately on join
+   before peering completes, assert delivery once the mesh forms.
+3. **Optimistic local echo + system rows** (`src/tui.rs:267`, `src/msg.rs:21`):
+   push our own message into the timeline immediately with a `"queued"`
+   status, then confirm on publish; render `Join`/`Leave`/`System`/`Error`
+   as dimmed system lines rather than chat messages.
+4. **Content-addressed attachments** (`src/msg.rs:48`): optional
+   `attachments: [{cid, name, mime}]` added via `ipfs add` / Blossom and
+   fetched over bitswap/gateway — keeps the 8 KiB chat envelope cap intact
+   while letting chat carry files natively.
+5. **Terminal restore on exit**: their `TerminalGuard` calls
+   `disable_raw_mode`, `LeaveAlternateScreen`, and `show_cursor` — already
+   matched by our `tui::runner::TerminalGuard`.
+
 ## Hybrid chat protocol v0
 
 Goal: one room namespace over two transports — gossipsub (LAN-live,
