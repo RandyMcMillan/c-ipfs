@@ -10,6 +10,126 @@
  * libwebsockets + BoringSSL — the same stack the /ws libp2p transport
  * uses). Text frames are required by the nostr spec. */
 
+#define NOSTR_CLIENT_RX_MAX (4 * 1024 * 1024)
+
+/* Incremental JSON root-value framer. ws_dial_stream_read returns whatever
+ * TCP chunk LWS_CALLBACK_CLIENT_RECEIVE just appended — NOT a whole
+ * websocket message — so a 1.5 KB+ EVENT/NEG-MSG frame routinely splits
+ * across two reads over WAN. Feeding each read straight into a JSON scanner
+ * dropped the first half (unbalanced braces) and the second half (no
+ * ["EVENT" prefix). Buffer across reads and emit only complete root values. */
+struct ipfs_nostr_rx {
+    char* buf;
+    size_t len;
+    size_t cap;
+    int (*on_msg)(const char* msg, size_t len, void* ctx);
+    void* ctx;
+};
+
+struct ipfs_nostr_rx* ipfs_nostr_rx_new(int (*on_msg)(const char* msg, size_t len, void* ctx),
+                                        void* ctx) {
+    struct ipfs_nostr_rx* rx = (struct ipfs_nostr_rx*)calloc(1, sizeof(*rx));
+    if (rx != NULL) {
+        rx->on_msg = on_msg;
+        rx->ctx = ctx;
+    }
+    return rx;
+}
+
+void ipfs_nostr_rx_free(struct ipfs_nostr_rx* rx) {
+    if (rx == NULL)
+        return;
+    free(rx->buf);
+    free(rx);
+}
+
+/* Length of the complete JSON value starting at s[0] (whitespace skipped),
+ * or 0 when the buffer ends before the value closes. String/escape aware so
+ * brackets inside event content do not affect nesting depth. */
+static size_t nostr_json_value_span(const char* s, size_t n) {
+    size_t i = 0;
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+        i++;
+    if (i >= n)
+        return n; /* whitespace only: consumed */
+    if (s[i] != '[' && s[i] != '{') {
+        /* not JSON: skip to the next plausible root opener */
+        size_t j = i + 1;
+        while (j < n && s[j] != '[' && s[j] != '{')
+            j++;
+        return j;
+    }
+    int depth = 0, in_str = 0, esc = 0;
+    for (size_t j = i; j < n; j++) {
+        char c = s[j];
+        if (in_str) {
+            if (esc)
+                esc = 0;
+            else if (c == '\\')
+                esc = 1;
+            else if (c == '"')
+                in_str = 0;
+            continue;
+        }
+        if (c == '"') {
+            in_str = 1;
+        } else if (c == '[' || c == '{') {
+            depth++;
+        } else if (c == ']' || c == '}') {
+            if (--depth == 0)
+                return j + 1;
+        }
+    }
+    return 0;
+}
+
+int ipfs_nostr_rx_feed(struct ipfs_nostr_rx* rx, const char* data, size_t len) {
+    if (rx == NULL || (data == NULL && len > 0))
+        return -1;
+    if (len == 0)
+        return 0;
+    if (rx->len + len > NOSTR_CLIENT_RX_MAX)
+        return -1;
+    if (rx->len + len + 1 > rx->cap) {
+        size_t ncap = rx->cap ? rx->cap : 65536;
+        while (ncap < rx->len + len + 1)
+            ncap *= 2;
+        char* nb = (char*)realloc(rx->buf, ncap);
+        if (nb == NULL)
+            return -1;
+        rx->buf = nb;
+        rx->cap = ncap;
+    }
+    memcpy(rx->buf + rx->len, data, len);
+    rx->len += len;
+    rx->buf[rx->len] = '\0';
+
+    size_t pos = 0;
+    int delivered = 0;
+    while (pos < rx->len) {
+        size_t span = nostr_json_value_span(rx->buf + pos, rx->len - pos);
+        if (span == 0)
+            break; /* incomplete tail: wait for more bytes */
+        const char* start = rx->buf + pos;
+        while ((size_t)(start - rx->buf) < pos + span &&
+               (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n'))
+            start++;
+        size_t mlen = (size_t)(rx->buf + pos + span - start);
+        pos += span;
+        if (mlen == 0)
+            continue;
+        delivered++;
+        if (rx->on_msg != NULL && rx->on_msg(start, mlen, rx->ctx) != 0)
+            break;
+    }
+    if (pos > 0) {
+        memmove(rx->buf, rx->buf + pos, rx->len - pos);
+        rx->len -= pos;
+        rx->buf[rx->len] = '\0';
+    }
+    return delivered;
+}
+
 struct relay_url {
     char host[256];
     uint16_t port;
@@ -66,6 +186,62 @@ char *ipfs_nostr_sign_event(void *event_json, const char *secp256k1_privkey) {
     return NULL;
 }
 
+/* Extract the third element (the event object) of ["EVENT", "<sub>", {...}]
+ * from a complete, NUL-terminated envelope. Returns malloc'd JSON or NULL. */
+static char* nostr_envelope_event(const char* msg, size_t len) {
+    const char* end = msg + len;
+    const char* p = msg;
+    for (int comma = 0; comma < 2; comma++) {
+        p = memchr(p, ',', (size_t)(end - p));
+        if (p == NULL)
+            return NULL;
+        p++;
+    }
+    while (p < end && (*p == ' ' || *p == '\t'))
+        p++;
+    if (p >= end || *p != '{')
+        return NULL;
+    size_t span = nostr_json_value_span(p, (size_t)(end - p));
+    if (span == 0 || span > (size_t)(end - p))
+        return NULL;
+    char* obj = (char*)malloc(span + 1);
+    if (obj == NULL)
+        return NULL;
+    memcpy(obj, p, span);
+    obj[span] = '\0';
+    return obj;
+}
+
+struct publish_rx_ctx {
+    int ok;
+};
+
+static int publish_on_msg(const char* msg, size_t len, void* vctx) {
+    struct publish_rx_ctx* pc = vctx;
+    char* m = strndup(msg, len);
+    if (m == NULL)
+        return 0;
+    int stop = 0;
+    if (strncmp(m, "[\"OK\"", 5) == 0) {
+        const char* p = strchr(m, ',');
+        if (p != NULL)
+            p = strchr(p + 1, ',');
+        if (p != NULL) {
+            pc->ok = strstr(p, "true") != NULL ? 0 : 1;
+            const char* r = strchr(p + 1, ',');
+            if (r != NULL && pc->ok != 0)
+                fprintf(stderr, "relay says: %s\n", r + 1);
+        }
+        if (pc->ok == -1)
+            pc->ok = 0;
+        stop = 1;
+    } else if (strncmp(m, "[\"NOTICE\"", 9) == 0) {
+        fprintf(stderr, "relay notice: %s\n", m);
+    }
+    free(m);
+    return stop;
+}
+
 int ipfs_nostr_relay_publish(const char *relay_url, const char *signed_event_json) {
     struct relay_url ru;
     if (relay_url == NULL || signed_event_json == NULL || !parse_relay_url(relay_url, &ru))
@@ -92,8 +268,13 @@ int ipfs_nostr_relay_publish(const char *relay_url, const char *signed_event_jso
 
     /* expect ["OK", <id>, true|false, "msg"] within 10s; the message goes
      * to stderr so rejections explain themselves */
+    struct publish_rx_ctx pc = { -1 };
+    struct ipfs_nostr_rx* rx = ipfs_nostr_rx_new(publish_on_msg, &pc);
+    if (rx == NULL) {
+        s->close(s);
+        return -1;
+    }
     char buf[4096];
-    int ok = -1;
     time_t deadline = time(NULL) + 10;
     while (time(NULL) < deadline) {
         int n = relay_read(s, buf, sizeof(buf), 1000);
@@ -101,26 +282,25 @@ int ipfs_nostr_relay_publish(const char *relay_url, const char *signed_event_jso
             break;
         if (n == 0)
             continue;
-        if (strstr(buf, "\"OK\"") != NULL) {
-            const char *p = strchr(buf, ',');
-            if (p != NULL) {
-                p = strchr(p + 1, ',');
-                if (p != NULL) {
-                    ok = strstr(p, "true") != NULL ? 0 : 1;
-                    const char *m = strchr(p + 1, ',');
-                    if (m != NULL && ok != 0)
-                        fprintf(stderr, "relay says: %s\n", m + 1);
-                }
-            }
-            if (ok == -1)
-                ok = 0;
+        if (ipfs_nostr_rx_feed(rx, buf, (size_t)n) > 0 && pc.ok != -1)
             break;
-        }
-        if (strstr(buf, "\"NOTICE\"") != NULL)
-            fprintf(stderr, "relay notice: %s\n", buf);
     }
+    ipfs_nostr_rx_free(rx);
     s->close(s);
-    return ok;
+    return pc.ok;
+}
+
+struct single_rx_ctx {
+    char* result;
+};
+
+static int single_on_msg(const char* msg, size_t len, void* vctx) {
+    struct single_rx_ctx* sc = vctx;
+    if (len >= 8 && memcmp(msg, "[\"EVENT\"", 8) == 0) {
+        sc->result = nostr_envelope_event(msg, len);
+        return sc->result != NULL;
+    }
+    return len >= 7 && memcmp(msg, "[\"EOSE\"", 7) == 0;
 }
 
 char *ipfs_nostr_relay_query_single(const char *relay_url, const char *filter_json) {
@@ -146,94 +326,58 @@ char *ipfs_nostr_relay_query_single(const char *relay_url, const char *filter_js
         s->close(s);
         return NULL;
     }
-    char *result = NULL;
+    struct single_rx_ctx sc = { NULL };
+    struct ipfs_nostr_rx* rx = ipfs_nostr_rx_new(single_on_msg, &sc);
+    if (rx == NULL) {
+        s->close(s);
+        return NULL;
+    }
     char buf[65536];
     time_t deadline = time(NULL) + 15;
-    while (time(NULL) < deadline && result == NULL) {
+    while (time(NULL) < deadline && sc.result == NULL) {
         int n = relay_read(s, buf, sizeof(buf), 1000);
         if (n < 0)
             break;
         if (n == 0)
             continue;
-        if (strstr(buf, "\"EVENT\"") != NULL) {
-            /* extract the event object: the third array element */
-            const char *p = strchr(buf, ',');
-            if (p != NULL) {
-                p = strchr(p + 1, ',');
-                if (p != NULL) {
-                    p++;
-                    /* strip the trailing ] of the REQ envelope */
-                    size_t len = strlen(p);
-                    while (len > 0 && (p[len-1] == ']' || p[len-1] == '\n' || p[len-1] == ' '))
-                        len--;
-                    result = (char *)malloc(len + 1);
-                    if (result != NULL) {
-                        memcpy(result, p, len);
-                        result[len] = '\0';
-                    }
-                }
-            }
-        } else if (strstr(buf, "\"EOSE\"") != NULL) {
-            break;
-        }
+        ipfs_nostr_rx_feed(rx, buf, (size_t)n);
     }
+    ipfs_nostr_rx_free(rx);
     s->close(s);
-    return result;
+    return sc.result;
 }
 
-/* Extract every complete event object from a read buffer that may hold
- * several concatenated ws messages (the v2 ws stream read is not
- * frame-aligned — one read can carry ["EVENT",..]["EVENT",..][..EOSE..]).
- * Balanced-brace walk, string/escape aware; a truncated tail is dropped. */
-static int nostr_scan_events(const char *buf, ipfs_nostr_event_cb cb, void *ctx) {
-    int count = 0;
-    const char *p = buf;
-    while ((p = strstr(p, "[\"EVENT\"")) != NULL) {
-        const char *q = strchr(p, ',');
-        if (q == NULL)
-            break;
-        q = strchr(q + 1, ',');
-        if (q == NULL)
-            break;
-        q++;
-        while (*q == ' ')
-            q++;
-        if (*q != '{') {
-            p = q;
-            continue;
+struct query_rx_ctx {
+    ipfs_nostr_event_cb cb;
+    void* cb_ctx;
+    int count;
+    int done;
+};
+
+static int query_on_msg(const char* msg, size_t len, void* vctx) {
+    struct query_rx_ctx* qc = vctx;
+    if (len >= 8 && memcmp(msg, "[\"EVENT\"", 8) == 0) {
+        char* ev = nostr_envelope_event(msg, len);
+        if (ev != NULL) {
+            if (qc->cb != NULL)
+                qc->cb(ev, qc->cb_ctx);
+            free(ev);
+            qc->count++;
         }
-        int depth = 0, in_str = 0, esc = 0;
-        const char *r = q;
-        for (; *r; r++) {
-            char c = *r;
-            if (esc) { esc = 0; continue; }
-            if (in_str) {
-                if (c == '\\') esc = 1;
-                else if (c == '"') in_str = 0;
-                continue;
-            }
-            if (c == '"') in_str = 1;
-            else if (c == '{') depth++;
-            else if (c == '}') {
-                depth--;
-                if (depth == 0) { r++; break; }
-            }
-        }
-        if (depth != 0)
-            break;
-        size_t len = (size_t)(r - q);
-        char *event = (char *)malloc(len + 1);
-        if (event == NULL)
-            break;
-        memcpy(event, q, len);
-        event[len] = '\0';
-        if (cb != NULL)
-            cb(event, ctx);
-        free(event);
-        count++;
-        p = r;
+        return 0;
     }
-    return count;
+    if (len >= 7 && memcmp(msg, "[\"EOSE\"", 7) == 0) {
+        qc->done = 1;
+        return 1;
+    }
+    if (len >= 9 && memcmp(msg, "[\"NOTICE\"", 9) == 0) {
+        char* m = strndup(msg, len);
+        if (m != NULL) {
+            fprintf(stderr, "relay notice: %s\n", m);
+            free(m);
+        }
+    }
+    return 0;
 }
 
 int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
@@ -261,28 +405,29 @@ int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
         return -1;
     }
 
-    int count = 0;
+    struct query_rx_ctx qc = { cb, ctx, 0, 0 };
+    struct ipfs_nostr_rx* rx = ipfs_nostr_rx_new(query_on_msg, &qc);
+    if (rx == NULL) {
+        s->close(s);
+        return -1;
+    }
     char buf[65536];
     time_t deadline = time(NULL) + 20;
-    while (time(NULL) < deadline) {
+    while (time(NULL) < deadline && !qc.done) {
         int n = relay_read(s, buf, sizeof(buf), 1000);
         if (n < 0)
             break;
         if (n == 0)
             continue;
-        if (strstr(buf, "\"NOTICE\"") != NULL && strstr(buf, "\"EVENT\"") == NULL) {
-            fprintf(stderr, "relay notice: %s\n", buf);
-            continue;
-        }
-        count += nostr_scan_events(buf, cb, ctx);
-        if (strstr(buf, "\"EOSE\"") != NULL)
+        if (ipfs_nostr_rx_feed(rx, buf, (size_t)n) < 0)
             break;
     }
+    ipfs_nostr_rx_free(rx);
     /* best-effort CLOSE; the relay does not owe us a reply */
     const char *close_msg = "[\"CLOSE\",\"cipfs-req\"]";
     s->write(s, (unsigned char *)close_msg, strlen(close_msg));
     s->close(s);
-    return count;
+    return qc.count;
 }
 
 /* Extract the third element of ["NEG-MSG","sub","hex"] — the payload hex.
@@ -307,6 +452,57 @@ static int neg_extract_payload(const char *buf, char *hex_out, size_t hex_cap) {
 	}
 	hex_out[n] = '\0';
 	return 1;
+}
+
+struct neg_rx_ctx {
+    struct Libp2pV2Stream* stream;
+    ipfs_nostr_neg_step step;
+    void* step_ctx;
+    int rc;
+    int complete;
+    char their[524288];
+};
+
+static int neg_on_msg(const char* msg, size_t len, void* vctx) {
+    struct neg_rx_ctx* nc = vctx;
+    if (len >= 10 && memcmp(msg, "[\"NEG-ERR\"", 10) == 0) {
+        char* m = strndup(msg, len);
+        if (m != NULL) {
+            fprintf(stderr, "relay NEG-ERR: %s\n", m);
+            free(m);
+        }
+        nc->rc = -2;
+        return 1;
+    }
+    if (len < 10 || memcmp(msg, "[\"NEG-MSG\"", 10) != 0)
+        return 0;
+    char* m = strndup(msg, len);
+    if (m == NULL || !neg_extract_payload(m, nc->their, sizeof(nc->their))) {
+        free(m);
+        nc->rc = -1;
+        return 1;
+    }
+    free(m);
+    char* ours = nc->step(nc->their, nc->step_ctx);
+    if (ours == NULL) {
+        nc->complete = 1;
+        return 1; /* sync complete (empty response) */
+    }
+    size_t olen = strlen(ours);
+    size_t ncap = olen + 32;
+    char* nmsg = (char*)malloc(ncap);
+    if (nmsg == NULL) {
+        free(ours);
+        nc->rc = -1;
+        return 1;
+    }
+    snprintf(nmsg, ncap, "[\"NEG-MSG\",\"cipfs\",\"%s\"]", ours);
+    free(ours);
+    ssize_t w = nc->stream->write(nc->stream, (unsigned char*)nmsg, strlen(nmsg));
+    free(nmsg);
+    if (w <= 0)
+        nc->rc = -1;
+    return nc->rc != 0;
 }
 
 int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
@@ -335,52 +531,41 @@ int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
 		return -1;
 	}
 
-	int rc = 0;
+    struct neg_rx_ctx* nc = (struct neg_rx_ctx*)calloc(1, sizeof(*nc));
+    if (nc == NULL) {
+        s->close(s);
+        return -1;
+    }
+    nc->stream = s;
+    nc->step = step;
+    nc->step_ctx = ctx;
+    struct ipfs_nostr_rx* rx = ipfs_nostr_rx_new(neg_on_msg, nc);
+    if (rx == NULL) {
+        free(nc);
+        s->close(s);
+        return -1;
+    }
 	char buf[65536];
-	char their[524288];
 	time_t deadline = time(NULL) + 60;
-	for (;;) {
+	while (!nc->complete && nc->rc == 0) {
 		int n = relay_read(s, buf, sizeof(buf), 1000);
 		if (n < 0)
 			break;
 		if (n == 0) {
-			if (time(NULL) > deadline) {
-				rc = -1;
+			if (time(NULL) > deadline)
 				break;
-			}
 			continue;
 		}
-		if (strstr(buf, "\"NEG-ERR\"") != NULL) {
-			fprintf(stderr, "relay NEG-ERR: %s\n", buf);
-			rc = -2;
-			break;
-		}
-		if (strstr(buf, "\"NEG-MSG\"") == NULL)
-			continue;
-		if (!neg_extract_payload(buf, their, sizeof(their))) {
-			rc = -1;
-			break;
-		}
-		char *ours = step(their, ctx);
-		if (ours == NULL)
-			break; /* sync complete (empty response) */
-		size_t olen = strlen(ours);
-		size_t ncap = olen + 32;
-		char *nmsg = (char *)malloc(ncap);
-		if (nmsg == NULL) {
-			free(ours);
-			rc = -1;
-			break;
-		}
-		snprintf(nmsg, ncap, "[\"NEG-MSG\",\"cipfs\",\"%s\"]", ours);
-		free(ours);
-		w = s->write(s, (unsigned char *)nmsg, strlen(nmsg));
-		free(nmsg);
-		if (w <= 0) {
-			rc = -1;
+		if (ipfs_nostr_rx_feed(rx, buf, (size_t)n) < 0) {
+			nc->rc = -1;
 			break;
 		}
 	}
+    if (!nc->complete && nc->rc == 0)
+        nc->rc = -1; /* EOF or deadline before reconciliation finished */
+    int rc = nc->rc;
+    ipfs_nostr_rx_free(rx);
+    free(nc);
 	const char *close_msg = "[\"NEG-CLOSE\",\"cipfs\"]";
 	s->write(s, (unsigned char *)close_msg, strlen(close_msg));
 	s->close(s);

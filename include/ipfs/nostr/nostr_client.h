@@ -28,6 +28,16 @@ typedef char *(*ipfs_nostr_neg_step)(const char *their_hex, void *ctx);
 int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
                               const char *initial_hex, ipfs_nostr_neg_step step, void *ctx);
 
+/* Incremental NIP-01 root-value framer: ws stream reads are TCP-chunk
+ * aligned (not websocket-message aligned), so feed() buffers across reads
+ * and invokes on_msg once per complete root JSON value (incomplete tails
+ * are retained for the next feed). on_msg returns nonzero to stop early. */
+struct ipfs_nostr_rx;
+struct ipfs_nostr_rx* ipfs_nostr_rx_new(int (*on_msg)(const char* msg, size_t len, void* ctx),
+                                        void* ctx);
+int ipfs_nostr_rx_feed(struct ipfs_nostr_rx* rx, const char* data, size_t len);
+void ipfs_nostr_rx_free(struct ipfs_nostr_rx* rx);
+
 #ifdef __cplusplus
 }
 #endif

@@ -152,6 +152,30 @@ GOLOG_LOG_LEVEL="*=error,dht=debug,ipns=debug" ipfs daemon
   boundary when you need wire truth (see "Wire-level truth" above).
 - Logs containing binary keys are binary files: `grep -a`.
 
+### Verbose logging on the CLI (env vars, no rebuild)
+
+`DBG_SCOPE` checks `DEBUG_<SCOPE>` (`true` / `1` / `yes`) and falls back to
+`DEBUG` (`1` / `true` / `all`). All debug lines go to **stderr**, so stdout
+JSON (e.g. `nostr req` / `nostr note`) stays pipeable.
+
+Crawler / seeder / NIP-11 fetch detail:
+
+```bash
+DEBUG_crawl=true ./main/ipfs nostr crawl --offline --seeder ws://209.38.92.146:7777 --workers 8
+```
+
+All debug scopes at once (noisy — includes Noise/yamux frame chatter):
+
+```bash
+DEBUG=1 ./main/ipfs nostr crawl --offline --seeder ws://209.38.92.146:7777 --workers 8
+```
+
+Useful scopes here: `crawl`, `ws-dial`, `nostr-relay`, `identify`, `pubsub`.
+GOTCHA: in the legacy header (`c-libp2p/include/libp2p/utils/debug.h`)
+`DEBUG_PRINTF` fires for ANY non-empty `DEBUG` — even `DEBUG=0` or
+`DEBUG=false`. Unset `DEBUG` (`env -u DEBUG ...`) to silence it; the v2
+`DBG_SCOPE` macro treats `0`/`false` as off.
+
 ### 3. Clean-room probes — and their traps
 
 Two daemons, fixed ports, both logs captured, minimal repro in /tmp.
