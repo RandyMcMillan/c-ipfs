@@ -19,7 +19,7 @@ struct MockClient {
 
 impl Client for MockClient {
     fn node_info(&self) -> Vec<String> {
-        vec!["version: 0.4.21".into(), "peer id: 12D3KooWMock".into()]
+        vec!["version: 0.4.22".into(), "peer id: 12D3KooWMock".into()]
     }
     fn peers(&self) -> Vec<String> {
         self.peers.clone()
@@ -76,7 +76,7 @@ fn node_tab_renders_identity() {
     app.tab = Tab::Node;
     let out = render(&mut app, 80, 24);
     assert!(
-        out.contains("version: 0.4.21"),
+        out.contains("version: 0.4.22"),
         "node version shown:\n{out}"
     );
     assert!(
