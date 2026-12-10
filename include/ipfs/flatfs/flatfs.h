@@ -22,7 +22,7 @@ int ipfs_flatfs_put(const char* datastore_path, const char* key, unsigned char* 
  * @returns true(1) on success
  */
 int ipfs_flatfs_get_directory(const char* datastore_path, const char* proposed_filename,
-		char* derived_path, size_t max_derived_path_length);
+                              char* derived_path, size_t max_derived_path_length);
 
 /**
  * Given the proposed filename, return the acutal filename on the disk (clean the name and add .data suffix)
@@ -43,4 +43,4 @@ int ipfs_flatfs_get_filename(const char* proposed_filename, char* derived_filena
  * @returns true(1) on success
  */
 int ipfs_flatfs_get_full_filename(const char* datastore_path, const char* proposed_filename,
-		char* derived_full_filename, size_t max_derived_filename_length);
+                                  char* derived_full_filename, size_t max_derived_filename_length);

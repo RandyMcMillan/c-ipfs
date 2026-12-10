@@ -85,7 +85,7 @@ int ipfs_flatfs_create_directory(const char* full_directory) {
  * @returns true(1) on success
  */
 int ipfs_flatfs_get_directory(const char* datastore_path, const char* proposed_filename,
-		char* derived_path, size_t max_derived_path_length) {
+                              char* derived_path, size_t max_derived_path_length) {
 	// make sure max_derived_path_length is a reasonable number
 	if (datastore_path == NULL || proposed_filename == NULL || derived_path == NULL)
 		return 0;
@@ -152,7 +152,7 @@ int ipfs_flatfs_get_filename(const char* proposed_filename, char* derived_filena
  * @returns true(1) on success
  */
 int ipfs_flatfs_get_full_filename(const char* datastore_path, const char* proposed_filename,
-		char* derived_full_filename, size_t max_derived_filename_length) {
+                                  char* derived_full_filename, size_t max_derived_filename_length) {
 	// get rid of preceeding /
 	if (datastore_path == NULL || proposed_filename == NULL || derived_full_filename == NULL)
 		return 0;
