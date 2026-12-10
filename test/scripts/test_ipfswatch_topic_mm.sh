@@ -66,11 +66,15 @@ trap cleanup EXIT
 
 say "local daemon (repo $IPFS_PATH, topic $TOPIC)"
 "$IPFS_BIN" init >/dev/null 2>&1 || fail "init"
-python3 - "$IPFS_PATH/config" <<'PY'
+python3 - "$IPFS_PATH/config" "$LOCAL_API" <<'PY'
 import json, sys
-p = sys.argv[1]
+p, api = sys.argv[1], sys.argv[2]
+host, port = api.rsplit(":", 1)
 c = json.load(open(p))
 c["Bootstrap"] = []
+c["Addresses"]["API"] = "/ip4/%s/tcp/%s" % (host, port)
+c["Addresses"]["Swarm"] = ["/ip4/0.0.0.0/tcp/0"]
+c.setdefault("Discovery", {}).setdefault("MDNS", {})["Enabled"] = False
 json.dump(c, open(p, "w"))
 PY
 "$IPFS_BIN" daemon > "$WORK/daemon.log" 2>&1 &
