@@ -21,25 +21,25 @@
 #   API=127.0.0.1:5511 ./scripts/log-gossip.sh follow cipfs-ops-debug
 # ).
 #
-# Needs: network, nak (NAK env or PATH), ssh access to DROPLET_SSH running a
-# c-ipfs daemon with the API on its loopback:5011. Not hermetic — manual /
-# multi-machine runs only, not CI.
+# Needs: network, built c-ipfs + c-gnostr binaries, and ssh access to
+# DROPLET_SSH running a c-ipfs daemon with the API on its loopback:5011.
+# Not hermetic — manual / multi-machine runs only, not CI.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 IPFS_BIN="${IPFS_BIN:-${REPO_ROOT}/main/ipfs}"
-# nostril submodule removed; the DM leg uses pinned upstream jb55/nostril
-NOSTRIL="${NOSTRIL:-$(bash "${SCRIPT_DIR}/nostril_upstream.sh" 2>/dev/null || true)}"
 DROPLET_SSH="${DROPLET_SSH:-root@209.38.92.146}"
 DROPLET_API="${DROPLET_API:-localhost:5011}"
 RELAY="${COMMS_RELAY:-wss://offchain.pub}"
+# offchain.pub Web-of-Trust-blocks fresh kind-4 pubkeys; use our own syd1
+# relay (or wss://nos.lol) for the NIP-04 DM publish + fetch + decrypt leg.
+DM_RELAY="${COMMS_DM_RELAY:-ws://209.38.92.146:7777}"
 # Per-run throwaway identities: fresh keys dodge per-pubkey relay
 # throttles (offchain.pub rate-limits chatty repeat publishers — the
 # channel-1 flake that survived every retry-width bump).
 KEY1=$(openssl rand -hex 32)
 KEY2=$(openssl rand -hex 32)
-NAK="${NAK:-$(command -v nak || true)}"
 
 FAILURES=0
 WORK="$(mktemp -d)"
@@ -79,11 +79,11 @@ trap cleanup EXIT
 export IPFS_PATH="$WORK/repo"
 
 [ -x "$IPFS_BIN" ] || { echo "error: $IPFS_BIN not built"; exit 1; }
-[ -n "$NAK" ] || { echo "error: nak not found (set NAK=)"; exit 1; }
-PUB1=$("$NAK" key public "$KEY1" </dev/null 2>/dev/null)
-[ -n "$PUB1" ] || { echo "error: could not derive pubkey"; exit 1; }
+PUB1=$("$IPFS_BIN" nostr note --seckey "$KEY1" --content key-probe 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["pubkey"])')
+PUB2=$("$IPFS_BIN" nostr note --seckey "$KEY2" --content key-probe 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["pubkey"])')
+[ -n "$PUB1" ] && [ -n "$PUB2" ] || { echo "error: could not derive pubkeys"; exit 1; }
 
-# --- channel 1: nostr note, publish + independent read-back ---------------
+# --- channel 1: nostr note, publish + NIP-01 REQ read-back -----------------
 say "channel 1: nostr note via $RELAY"
 TS=$(date +%s)
 PUB_OK=1
@@ -99,21 +99,34 @@ done
 READ_OK=1
 for _ in 1 2 3 4 5 6; do
     sleep 3
-    if "$NAK" req -k 1 -a "$PUB1" -l 10 "$RELAY" </dev/null 2>/dev/null | grep -q "comms gate probe $TS"; then
+    if "$IPFS_BIN" nostr req --author "$PUB1" --kind 1 --limit 10 --relay "$RELAY" 2>/dev/null | grep -q "comms gate probe $TS"; then
         READ_OK=0; break
     fi
 done
 [ $PUB_OK = 0 ] && [ $READ_OK = 0 ] && R=1 || R=0
-check "nostr note publish + read-back" "$R"
+check "nostr note publish + nostr req read-back" "$R"
 
-# --- channel 2: NIP-04 DM, cross-implementation decrypt -------------------
-say "channel 2: nostr DM (NIP-04) nostril -> nak decrypt"
-PUB2=$("$NAK" key public "$KEY2" </dev/null 2>/dev/null)
-DM=$("$NOSTRIL" --sec "$KEY1" --dm "$PUB2" --content "dm probe $TS" 2>/dev/null)
-CT=$(printf '%s' "$DM" | python3 -c "import json,sys; print(json.load(sys.stdin)['content'])" 2>/dev/null)
-PLAIN=$(printf '%s' "$CT" | "$NAK" decrypt --sec "$KEY2" --sender-pubkey "$PUB1" --nip04 "$(cat)" </dev/null 2>/dev/null)
-[ "$PLAIN" = "dm probe $TS" ] && R=1 || R=0
-check "NIP-04 DM encrypt(nostril)/decrypt(nak)" "$R"
+# --- channel 2: NIP-04 DM, publish + relay fetch + decrypt ----------------
+say "channel 2: nostr DM (NIP-04) dm send -> $DM_RELAY -> dm recv decrypt"
+DM_OK=1
+for _ in 1 2 3; do
+    "$IPFS_BIN" nostr dm send --seckey "$KEY1" --to "$PUB2" --text "dm probe $TS" \
+        --kind 4 --relay "$DM_RELAY" > "$WORK/dm.out" 2>&1
+    if grep -q "published (relay OK)" "$WORK/dm.out"; then
+        DM_OK=0; break
+    fi
+    sleep 5
+done
+DM_READ=1
+for _ in 1 2 3 4 5 6; do
+    sleep 3
+    if "$IPFS_BIN" nostr dm recv --seckey "$KEY2" --with "$PUB1" --limit 10 --relay "$DM_RELAY" 2>/dev/null | grep -q "dm probe $TS"; then
+        DM_READ=0; break
+    fi
+done
+[ "$DM_OK" = 0 ] || { echo "last dm send output:"; tail -3 "$WORK/dm.out"; }
+[ $DM_OK = 0 ] && [ $DM_READ = 0 ] && R=1 || R=0
+check "NIP-04 DM send + relay fetch + decrypt" "$R"
 
 # --- channel 3: libp2p pubsub over WAN, duplex -----------------------------
 say "channel 3: libp2p pubsub local <-> $DROPLET_SSH"

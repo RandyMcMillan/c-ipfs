@@ -471,6 +471,41 @@ nat-test:
 webui-test:
 	./test/scripts/test_webui_full.sh
 
+# Multi-machine gates (manual LAN / droplet — not hermetic, not in CI):
+#   make mm-comms [PIPE_DEBUG=1]   3-channel comms (nostr note + DM + WAN pubsub)
+#   make mm-git                    git-remote-ipfs clone/push/republish matrix
+#   make mm-watch MM_PEER_ADDR=... ipfswatch --topic announce + remote cat
+#   make mm-matrix [PIPE_DEBUG=1]  comms + git (+ watch when MM_PEER_ADDR set)
+PIPE_DEBUG ?= 0
+MM_SSH ?= git@192.168.1.75
+MM_API_REMOTE ?= 127.0.0.1:15511
+mm-comms: main
+	PIPE_DEBUG=$(PIPE_DEBUG) ./test/scripts/test_multimachine_comms.sh
+
+mm-git: main
+	CIPFS="$(CURDIR)/main/ipfs" IPFS_PATH="$${IPFS_PATH:-/tmp/ipfs-gitrt-mm}" ./test/scripts/test_git_remote_ipfs_mm.sh
+
+mm-watch: main
+	@test -n "$(MM_PEER_ADDR)" || { echo "error: MM_PEER_ADDR=/ip4/<ip>/tcp/<port>/p2p/<peer> required"; exit 2; }
+	IPFS_BIN="$(CURDIR)/main/ipfs" MM_PEER_ADDR="$(MM_PEER_ADDR)" MM_SSH="$(MM_SSH)" MM_API_REMOTE="$(MM_API_REMOTE)" ./test/scripts/test_ipfswatch_topic_mm.sh
+
+mm-matrix: mm-comms mm-git
+	@if [ -n "$(MM_PEER_ADDR)" ]; then $(MAKE) mm-watch MM_PEER_ADDR="$(MM_PEER_ADDR)"; fi
+
+# Nostr relay crawler + ASMap (docs/PLAN_NOSTR_CRAWLER.md):
+#   make crawl CRAWL_ARGS='--report'   run the relay crawler (uses IPFS_PATH)
+#   make asmap                         show RIS/quorum asmap artifacts/status
+ASMAP_QUORUM_DIR ?= $(CURDIR)/../bitcoin-asmap-quorum
+crawl: main
+	./main/ipfs nostr crawl $(CRAWL_ARGS)
+
+asmap:
+	@test -d "$(ASMAP_QUORUM_DIR)" || { echo "bitcoin-asmap-quorum checkout not found at $(ASMAP_QUORUM_DIR)"; exit 1; }
+	@echo "== local c-ipfs crawler asmap note =="
+	@echo "syd1 cron: hourly 'nostr crawl' (:23) + daily '--export --publish' (00:41) -> Team Cymru DNS asmap.json"
+	@echo "== bitcoin-asmap-quorum (RIS -> quorum binary asmap) =="
+	@ls -lh "$(ASMAP_QUORUM_DIR)"/data/*asmap* 2>/dev/null || echo "no local consensus asmap artifacts (see $(ASMAP_QUORUM_DIR)/BITCOIN.md for release-round.sh)"
+
 # ---------------------------------------------------------------------------
 # Help  (act targets live in ACT.mk: make act-help)
 # ---------------------------------------------------------------------------
@@ -520,6 +555,16 @@ help:
 	@echo "Two-machine NAT test (docs/TESTING_REAL_NAT.md):"
 	@echo "  make nat-test           Show role usage (relay / client / dial)"
 	@echo ""
+	@echo "Multi-machine (LAN / droplet) gates:"
+	@echo "  make mm-comms [PIPE_DEBUG=1]   nostr note + NIP-04 DM + WAN pubsub comms gate"
+	@echo "  make mm-git                    git-remote-ipfs clone/push/republish matrix"
+	@echo "  make mm-watch MM_PEER_ADDR=... ipfswatch --topic announce + remote cat"
+	@echo "  make mm-matrix [PIPE_DEBUG=1]  comms + git (+ watch when MM_PEER_ADDR set)"
+	@echo ""
+	@echo "Nostr crawler / ASMap (docs/PLAN_NOSTR_CRAWLER.md):"
+	@echo "  make crawl CRAWL_ARGS='--report'   run the relay crawler (uses IPFS_PATH)"
+	@echo "  make asmap                         show RIS/quorum asmap artifacts/status"
+	@echo ""
 	@echo "Examples:"
 	@echo "  make act-nat-triangle"
 	@echo "  make act-helia ACT_EXTRA_FLAGS=--rm"
@@ -528,7 +573,7 @@ help:
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module rust rust-test
-.PHONY: helia helia-serve test-helia nat-test
+.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap
 .PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))
