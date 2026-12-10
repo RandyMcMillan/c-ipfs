@@ -84,11 +84,12 @@ fn run_live(repo: &std::path::Path, online: bool, tab: Option<Tab>) -> io::Resul
     if !repo.is_dir() {
         crate::init_repo(repo).map_err(|e| io::Error::other(e.to_string()))?;
     }
-    let node = crate::Node::start(repo, online).map_err(|e| io::Error::other(e.to_string()))?;
+    let repo = crate::canonical_repo_path(repo, false).map_err(|e| io::Error::other(e.to_string()))?;
+    let node = crate::Node::start(&repo, online).map_err(|e| io::Error::other(e.to_string()))?;
 
     let msg_rx = spawn_pubsub_pump(&node);
 
-    let client = CipfsClient::new(&node, repo, online);
+    let client = CipfsClient::new(&node, &repo, online);
     let mut app = App::new(client.node_info());
     if let Some(tab) = tab {
         app.tab = tab;

@@ -444,9 +444,12 @@ int repo_fsrepo_lmdb_cast(struct Datastore* datastore) {
  */
 int repo_fsrepo_lmdb_create_directory(struct Datastore* datastore) {
 #ifdef __MINGW32__
-	return mkdir(datastore->path) == 0;
+	if (mkdir(datastore->path) == 0)
 #else
-	return mkdir(datastore->path, S_IRWXU) == 0;
+	if (mkdir(datastore->path, S_IRWXU) == 0)
 #endif
+		return 1;
+	/* Kubo MkdirAll semantics: a pre-existing (empty) directory is fine. */
+	return errno == EEXIST && os_utils_is_directory(datastore->path);
 }
 

@@ -50,6 +50,64 @@ int test_ffi_init_repo_and_node_lifecycle(void) {
     return 1;
 }
 
+int test_ffi_init_repo_relative_and_existing_dirs(void) {
+    const char* base = "./tmp/test-ffi-rel";
+    rmrf(base);
+    if (!os_mkdir((char*)base)) return 0;
+    char child[512];
+    snprintf(child, sizeof(child), "%s/child", base);
+    if (!os_mkdir(child)) return 0;
+
+    char dotdot[512];
+    snprintf(dotdot, sizeof(dotdot), "%s/child/..", base);
+    if (ipfs_ffi_init_repo(dotdot) != 0) {
+        fprintf(stderr, "init child/.. failed: %s\n", ipfs_ffi_last_error());
+        return 0;
+    }
+    char cfg[512];
+    snprintf(cfg, sizeof(cfg), "%s/config", base);
+    if (!os_utils_file_exists(cfg)) return 0;
+    rmrf(base);
+
+    if (!os_mkdir((char*)base)) return 0;
+    char sub[512];
+    snprintf(sub, sizeof(sub), "%s/datastore", base);
+    if (!os_mkdir(sub)) return 0;
+    snprintf(sub, sizeof(sub), "%s/blockstore", base);
+    if (!os_mkdir(sub)) return 0;
+    if (ipfs_ffi_init_repo(base) != 0) {
+        fprintf(stderr, "init over empty subdirs failed: %s\n", ipfs_ffi_last_error());
+        return 0;
+    }
+    rmrf(base);
+
+    if (!os_mkdir((char*)base)) return 0;
+    snprintf(sub, sizeof(sub), "%s/datastore", base);
+    if (!os_mkdir(sub)) return 0;
+    char marker[512];
+    snprintf(marker, sizeof(marker), "%s/data.mdb", sub);
+    FILE* f = fopen(marker, "wb");
+    if (!f) return 0;
+    fputs("existing", f);
+    fclose(f);
+    if (ipfs_ffi_init_repo(base) == 0) {
+        fprintf(stderr, "init over non-empty datastore unexpectedly succeeded\n");
+        return 0;
+    }
+    snprintf(cfg, sizeof(cfg), "%s/config", base);
+    if (os_utils_file_exists(cfg)) {
+        fprintf(stderr, "failed init left partial config behind\n");
+        return 0;
+    }
+    snprintf(cfg, sizeof(cfg), "%s/repo.lock", base);
+    if (os_utils_file_exists(cfg)) {
+        fprintf(stderr, "failed init left partial repo.lock behind\n");
+        return 0;
+    }
+    rmrf(base);
+    return 1;
+}
+
 static int ffi_unixfs_progress_calls = 0;
 static size_t ffi_unixfs_progress_last_total = 0;
 

@@ -1201,8 +1201,26 @@ int ipfs_repo_fsrepo_blockstore_init(const struct FSRepo* fs_repo) {
 #else
 	if (mkdir(full_path, S_IRWXU) != 0)
 #endif
-		return 0;
+		return errno == EEXIST && os_utils_is_directory(full_path);
 	return 1;
+}
+
+static int fs_repo_dir_has_entries(const char* path) {
+	if (path == NULL || !os_utils_directory_exists(path))
+		return 0;
+	DIR* d = opendir(path);
+	if (d == NULL)
+		return 0;
+	int found = 0;
+	struct dirent* ent;
+	while ((ent = readdir(d)) != NULL) {
+		if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0) {
+			found = 1;
+			break;
+		}
+	}
+	closedir(d);
+	return found;
 }
 
 /**
@@ -1215,6 +1233,22 @@ int ipfs_repo_fsrepo_init(struct FSRepo* repo) {
 	// return error if this has already been done
 	if (fs_repo_is_initialized_unsynced(repo->path))
 		return 0;
+
+	/* Refuse to initialize over an existing datastore/blockstore BEFORE
+	 * writing config or repo.lock, so a failed init (e.g. `init ..` inside
+	 * a source tree that already has test data) leaves nothing behind. */
+	if (repo->config != NULL && repo->config->datastore != NULL
+			&& fs_repo_dir_has_entries(repo->config->datastore->path)) {
+		libp2p_logger_error("fs_repo", "refusing to init over non-empty datastore %s\n",
+				repo->config->datastore->path);
+		return 0;
+	}
+	char bs_path[1024];
+	if (os_utils_filepath_join(repo->path, "blockstore", bs_path, sizeof(bs_path))
+			&& fs_repo_dir_has_entries(bs_path)) {
+		libp2p_logger_error("fs_repo", "refusing to init over non-empty blockstore %s\n", bs_path);
+		return 0;
+	}
 
 	// acquire exclusive lock to prevent concurrent init
 	if (!fs_repo_acquire_lock_exclusive(repo)) {

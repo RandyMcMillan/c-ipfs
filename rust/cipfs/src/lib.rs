@@ -21,7 +21,7 @@
 
 use std::ffi::{CStr, CString};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cipfs_sys as sys;
 
@@ -90,8 +90,22 @@ pub fn version() -> &'static str {
 }
 
 /// Initialize a repo at `path` (kubo `init` equivalent).
+/// Resolve a repo path to a clean absolute path (resolving `..`, `.`,
+/// trailing slashes, and symlinks) so the C engine and `repo.lock` always
+/// see one canonical location. With `create`, missing parents are created
+/// first (Kubo `init <nested/path>` behavior).
+pub fn canonical_repo_path(path: &Path, create: bool) -> Result<PathBuf> {
+    if create {
+        std::fs::create_dir_all(path)
+            .map_err(|e| Error(format!("create repo dir {}: {e}", path.display())))?;
+    }
+    std::fs::canonicalize(path)
+        .map_err(|e| Error(format!("resolve repo path {}: {e}", path.display())))
+}
+
 pub fn init_repo(path: &Path) -> Result<()> {
-    let p = cstr(&path.to_string_lossy())?;
+    let resolved = canonical_repo_path(path, true)?;
+    let p = cstr(&resolved.to_string_lossy())?;
     if unsafe { sys::ipfs_ffi_init_repo(p.as_ptr()) } == 0 {
         Ok(())
     } else {
@@ -105,7 +119,8 @@ pub fn init_repo(path: &Path) -> Result<()> {
 /// also gates pubsub on `"Pubsub":{"Enabled":true}` here; ours does not,
 /// but the key is harmless to include for compatibility.
 pub fn init_repo_with_config(path: &Path, config_json: Option<&str>) -> Result<()> {
-    let p = cstr(&path.to_string_lossy())?;
+    let resolved = canonical_repo_path(path, true)?;
+    let p = cstr(&resolved.to_string_lossy())?;
     let cfg = cstr_opt(config_json);
     let rc = unsafe {
         sys::ipfs_ffi_init_repo_with_config(
@@ -274,7 +289,8 @@ unsafe impl Sync for Node {}
 impl Node {
     /// Start a node over an initialized repo. `online` joins the swarm.
     pub fn start(repo: &Path, online: bool) -> Result<Node> {
-        let p = cstr(&repo.to_string_lossy())?;
+        let resolved = canonical_repo_path(repo, false)?;
+        let p = cstr(&resolved.to_string_lossy())?;
         let h = unsafe { sys::ipfs_ffi_node_start(p.as_ptr(), online as u8) };
         if h == 0 {
             Err(last_error())
@@ -434,7 +450,8 @@ impl Node {
     /// Generic command dispatch — argv WITHOUT the leading "ipfs" token
     /// (e.g. `["swarm", "peers"]`). Returns the command's emitted body.
     pub fn run_command(&self, repo: &Path, args: &[&str]) -> Result<String> {
-        let r = cstr(&repo.to_string_lossy())?;
+        let resolved = canonical_repo_path(repo, false)?;
+        let r = cstr(&resolved.to_string_lossy())?;
         let cargs: Vec<CString> = args.iter().map(|a| cstr(a)).collect::<Result<_>>()?;
         let ptrs: Vec<*const std::os::raw::c_char> = cargs.iter().map(|c| c.as_ptr()).collect();
         unsafe {

@@ -148,10 +148,8 @@ fn dispatch(command: Commands) -> cipfs::Result<i32> {
         }
         Commands::Init { repo } => {
             let path = repo_or_env(repo)?;
-            cipfs::init_repo(&path).map(|_| {
-                println!("initializing ipfs node at {}", path.display());
-                0
-            })
+            // make_ipfs_repository prints "initializing ipfs node at <path>"
+            cipfs::init_repo(&path).map(|_| 0)
         }
         Commands::Id { repo } => {
             let path = repo_or_env(repo)?;
@@ -225,6 +223,7 @@ fn dispatch(command: Commands) -> cipfs::Result<i32> {
                 eprintln!("error: missing <command>");
                 return Ok(2);
             }
+            let path = cipfs::canonical_repo_path(&path, false)?;
             let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
             cipfs::Node::start(&path, false).and_then(|n| {
                 let out = n.run_command(&path, &rest);
