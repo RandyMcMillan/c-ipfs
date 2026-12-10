@@ -20,10 +20,13 @@ shipped yet.
 
 ## CLI (`cipfs`)
 
-`cipfs` mirrors the deterministic C `c-ipfs` verbs (gated by
+`cipfs` uses `clap` (default feature `cli`; disable with
+`default-features = false` for a zero-external-dependency library build)
+and mirrors the deterministic C `c-ipfs` verbs (gated by
 `tests/alignment.rs`): `version`, `init`, `id`, `add`, `cat`, `run`, plus
-`nostr note` and `nostr dm send`/`recv` (NIP-04 kind 4, kind 44, and NIP-59
-kind 1059 gift wrap). `<repo-path>` falls back to `IPFS_PATH`.
+`nostr note`, `nostr dm send`/`recv` (NIP-04 kind 4, kind 44, and NIP-59
+kind 1059 gift wrap), and `tui` (with `--features tui`). `<repo-path>`
+falls back to `IPFS_PATH`.
 
 ## Embedding
 
@@ -40,14 +43,15 @@ node.stop()?;
 
 ![cipfs-tui Node tab](https://raw.githubusercontent.com/RandyMcMillan/c-ipfs/master/docs/screenshots/tui-node.png)
 
-`cipfs-tui` is the ratatui dashboard (`docs/PLAN_TUI.md`): Node, Swarm,
-Pubsub, and Logs tabs with severity/source log filters, follow mode, wire
-counters, a `?` keybind overlay, and `q` / `Ctrl+C` quit (terminal state is
-always restored).
+`cipfs tui` (and the standalone `cipfs-tui` alias) is the ratatui dashboard
+(`docs/PLAN_TUI.md`): Node, Swarm, Pubsub, and Logs tabs with severity/source
+log filters, follow mode, wire counters, a `?` keybind overlay, and
+`q` / `Ctrl+C` quit (terminal state is always restored).
 
-- Run against a repo: `cargo run --features tui --bin cipfs-tui -- <repo-path> [--online]`
-- Explore with deterministic demo data (no swarm needed): `cargo run --features tui --bin cipfs-tui -- --demo`
-- Headless export of all tabs + help: `cipfs-tui --screenshot <dir>`
+- Run against a repo: `cargo run --features tui --bin cipfs -- tui <repo-path> [--online]`
+- Start in a specific tab: `cipfs tui <repo-path> --tab <1-4|node|swarm|pubsub|logs>`
+- Explore with deterministic demo data (no swarm needed): `cipfs tui --demo`
+- Headless export of all tabs + help: `cipfs tui --screenshot <dir>`
 - Regenerate the docs screenshots (`docs/screenshots/tui-*.{svg,png,txt}`):
   `make -C rust tui-screenshots` (PNG conversion uses
   `rsvg-convert` from `librsvg2-bin`), or dispatch the **TUI Screenshots**

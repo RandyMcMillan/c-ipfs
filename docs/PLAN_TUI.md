@@ -66,7 +66,10 @@ growing (bugfixes only, noted in its header).
    `make -C rust tui-screenshots`. VHS was evaluated and dropped:
    headless-Chrome alt-screen captures lagged/tore frames and varied with
    host fonts; the `TestBackend` render is deterministic and tests the exact
-   `draw()` path. From the tuibox demos
+   `draw()` path. **CLI (done 2026-12-10):** `clap` behind default `cli`
+   feature, `cipfs tui` subcommand sharing `cipfs::tui::run(TuiOptions)`
+   with the `cipfs-tui` alias, `--tab <1-4|node|swarm|pubsub|logs>`, and
+   `IPFS_PATH` fallback. From the tuibox demos
    (github.com/RandyMcMillan/tuibox/demos): a truecolor gradient-filled
    bandwidth area-chart (per-cell `Color::Rgb`, the demos' signature
    look), mouse-drag resizing of the pubsub/logs split column, and a
