@@ -7,6 +7,8 @@
 //! `App::on_key` / `App::on_tick` / `draw`.
 
 mod client;
+pub mod demo;
+pub mod screenshot;
 
 pub use client::{CipfsClient, Client, Message};
 

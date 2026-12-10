@@ -74,7 +74,10 @@ fn node_tab_renders_identity() {
     let mut app = fixture_app();
     app.tab = Tab::Node;
     let out = render(&mut app, 80, 24);
-    assert!(out.contains("version: 0.4.16"), "node version shown:\n{out}");
+    assert!(
+        out.contains("version: 0.4.16"),
+        "node version shown:\n{out}"
+    );
     assert!(
         out.contains("peer id: 12D3KooWMock"),
         "peer id shown:\n{out}"
@@ -307,4 +310,44 @@ fn logs_tab_title_shows_active_filters() {
     );
     assert!(out.contains("level>=w"), "level floor in title:\n{out}");
     assert!(out.contains("[follow]"), "follow marker:\n{out}");
+}
+
+// -- demo fixture + headless screenshot export -------------------------------
+
+#[test]
+fn demo_app_populates_every_tab() {
+    let mut app = cipfs::tui::demo::demo_app();
+    for (tab, needle) in [
+        (Tab::Node, "relay: ws://0.0.0.0:7777"),
+        (Tab::Swarm, "12D3KooWRelaySyd1"),
+        (Tab::Pubsub, "relay sync converged"),
+        (Tab::Logs, "[INFO] [boot]"),
+    ] {
+        app.tab = tab;
+        let out = render(&mut app, 100, 30);
+        assert!(out.contains(needle), "{tab:?} shows {needle}:\n{out}");
+    }
+}
+
+#[test]
+fn headless_screenshot_exports_svg_and_text_for_all_views() {
+    let dir = std::env::temp_dir().join(format!("cipfs-tui-shot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = cipfs::tui::demo::demo_app();
+    cipfs::tui::screenshot::write_all(&dir, &mut app).unwrap();
+    for (name, _, _) in cipfs::tui::screenshot::VIEWS {
+        let svg = std::fs::read_to_string(dir.join(format!("tui-{name}.svg"))).unwrap();
+        let txt = std::fs::read_to_string(dir.join(format!("tui-{name}.txt"))).unwrap();
+        assert!(svg.starts_with("<svg "), "{name} is an svg");
+        assert!(svg.contains("cipfs-tui —"), "{name} has window title");
+        if name != "help" {
+            assert!(svg.contains("12D3KooW"), "{name} rendered demo data");
+            assert!(txt.contains("12D3KooW"), "{name} text grid rendered");
+        }
+    }
+    let help = std::fs::read_to_string(dir.join("tui-help.svg")).unwrap();
+    let help_txt = std::fs::read_to_string(dir.join("tui-help.txt")).unwrap();
+    assert!(help.contains("cipfs-tui keybinds"), "help overlay exported");
+    assert!(help_txt.contains("press any key to dismiss"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

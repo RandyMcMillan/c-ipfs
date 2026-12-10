@@ -5,6 +5,9 @@
 //! pubsub pump, and runs the event loop.
 //!
 //! Usage: cipfs-tui <repo-path> [--online]
+//!        cipfs-tui --demo
+//!        cipfs-tui --screenshot <dir>
+//!        cipfs-tui --version
 
 use std::io;
 use std::path::PathBuf;
@@ -18,9 +21,18 @@ use crossterm::{
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 
-use cipfs::tui::{App, CipfsClient, Client, Message};
+use cipfs::tui::{demo, screenshot, App, CipfsClient, Client, Message};
 
 const REFRESH: Duration = Duration::from_secs(2);
+const USAGE: &str = "usage: cipfs-tui <repo-path> [--online]\n       \
+                     cipfs-tui --demo\n       \
+                     cipfs-tui --screenshot <dir>\n       \
+                     cipfs-tui --version";
+
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let pos = args.iter().position(|a| a == flag)?;
+    args.get(pos + 1).map(String::as_str)
+}
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,9 +40,17 @@ fn main() -> io::Result<()> {
         println!("cipfs-tui {}", cipfs::version());
         return Ok(());
     }
+    if let Some(dir) = flag_value(&args, "--screenshot") {
+        let mut app = demo::demo_app();
+        screenshot::write_all(PathBuf::from(dir).as_path(), &mut app)?;
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--demo") {
+        return run_demo();
+    }
     let online = args.iter().any(|a| a == "--online");
     let Some(repo) = args.iter().find(|a| !a.starts_with("--")) else {
-        eprintln!("usage: cipfs-tui <repo-path> [--online]\n       cipfs-tui --version");
+        eprintln!("{USAGE}");
         std::process::exit(2);
     };
     let repo = PathBuf::from(repo);
@@ -81,6 +101,36 @@ fn main() -> io::Result<()> {
     disable_raw_mode()?;
     execute!(io::stdout(), LeaveAlternateScreen)?;
     let _ = node.stop();
+    result
+}
+
+fn run_demo() -> io::Result<()> {
+    let client = demo::DemoClient;
+    let mut app = demo::demo_app();
+
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+
+    let mut last_refresh = Instant::now() - REFRESH;
+    let result = loop {
+        if last_refresh.elapsed() >= REFRESH {
+            app.on_tick(&client);
+            last_refresh = Instant::now();
+        }
+        terminal.draw(|f| cipfs::tui::draw(f, &mut app))?;
+
+        if event::poll(Duration::from_millis(200))? {
+            if let Event::Key(key) = event::read()? {
+                if app.on_key(key.code) {
+                    break Ok(());
+                }
+            }
+        }
+    };
+
+    disable_raw_mode()?;
+    execute!(io::stdout(), LeaveAlternateScreen)?;
     result
 }
 
