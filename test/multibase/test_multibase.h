@@ -6,8 +6,8 @@
 #include "ipfs/multibase/multibase.h"
 
 int test_multibase_roundtrip_and_bounds(void) {
-	static const unsigned char payload[] = { 0x00, 0x12, 0x20, 0xAB, 0xCD, 0x00, 0xFF };
-	const char bases[] = { MULTIBASE_BASE58_BTC, MULTIBASE_BASE32, MULTIBASE_BASE16 };
+	static const unsigned char payload[] = {0x00, 0x12, 0x20, 0xAB, 0xCD, 0x00, 0xFF};
+	const char bases[] = {MULTIBASE_BASE58_BTC, MULTIBASE_BASE32, MULTIBASE_BASE16};
 
 	for (size_t b = 0; b < sizeof(bases); b++) {
 		char enc[128];
@@ -33,7 +33,7 @@ int test_multibase_roundtrip_and_bounds(void) {
 	}
 
 	/* High-bit prefix must be rejected cleanly */
-	const unsigned char bad_prefix[] = { 0xFF, 'a', 'b' };
+	const unsigned char bad_prefix[] = {0xFF, 'a', 'b'};
 	unsigned char out[16];
 	size_t out_len = sizeof(out);
 	if (multibase_decode(bad_prefix, sizeof(bad_prefix), out, sizeof(out), &out_len) != 0)

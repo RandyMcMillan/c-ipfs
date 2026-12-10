@@ -88,7 +88,7 @@ int test_datastore_list_journal() {
 		return 0;
 	}
 	// open cursor
-	struct lmdb_trans_cursor *crsr = NULL;
+	struct lmdb_trans_cursor* crsr = NULL;
 	if (!lmdb_journalstore_cursor_open(fs_repo->config->datastore->datastore_context, &crsr, NULL)) {
 		ipfs_repo_fsrepo_free(fs_repo);
 		return 0;
@@ -140,7 +140,7 @@ int test_datastore_ds_key_roundtrip(void) {
 
 	/* 34-byte sha2-256 and 66-byte sha2-512 multihashes (the latter exceeds
 	 * the old 100-byte stack base32 buffer: 66 bytes -> 107 base32 chars) */
-	const size_t lens[] = { 34, 66 };
+	const size_t lens[] = {34, 66};
 	for (size_t t = 0; t < 2; t++) {
 		size_t mh_len = lens[t];
 		unsigned char mh[66];
@@ -174,8 +174,8 @@ int test_datastore_ds_key_roundtrip(void) {
 		unsigned char decoded[66];
 		size_t decoded_len = 0;
 		int ok = ipfs_datastore_helper_binary_from_ds_key(rec->value, rec->value_size,
-				decoded, sizeof(decoded), &decoded_len) &&
-			decoded_len == mh_len && memcmp(decoded, mh, mh_len) == 0;
+		                                                  decoded, sizeof(decoded), &decoded_len) &&
+		         decoded_len == mh_len && memcmp(decoded, mh, mh_len) == 0;
 		libp2p_datastore_record_free(rec);
 		if (!ok) {
 			ipfs_block_free(block);

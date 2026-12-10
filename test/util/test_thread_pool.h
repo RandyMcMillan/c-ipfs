@@ -24,8 +24,8 @@ int test_util_thread_pool_multi_pool_isolation(void) {
 		thpool_destroy(p2);
 		return 0;
 	}
-	struct util_tp_counter c1 = { PTHREAD_MUTEX_INITIALIZER, 0 };
-	struct util_tp_counter c2 = { PTHREAD_MUTEX_INITIALIZER, 0 };
+	struct util_tp_counter c1 = {PTHREAD_MUTEX_INITIALIZER, 0};
+	struct util_tp_counter c2 = {PTHREAD_MUTEX_INITIALIZER, 0};
 
 	for (int i = 0; i < 16; i++)
 		thpool_add_work(p1, util_tp_incr, &c1);

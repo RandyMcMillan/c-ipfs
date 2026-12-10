@@ -19,7 +19,7 @@ int test_rbsr_single_key_termination(void) {
 	/* A remote fingerprint claiming count > threshold for a single-key range
 	 * used to recurse forever on [k, k] because mid == min_key. */
 	uint64_t k = rbsr_hash_path("refs/heads/main");
-	struct RbsrFingerprint single = { k, k, 5, 0 };
+	struct RbsrFingerprint single = {k, k, 5, 0};
 	struct RbsrEntry* out = NULL;
 	size_t out_count = 0, out_steps = 0;
 	if (!rbsr_reconcile(&set, &single, 2, &out, &out_count, &out_steps)) {
@@ -52,7 +52,7 @@ int test_rbsr_single_key_termination(void) {
 	free(out);
 
 	/* Invalid range and NULL guards */
-	struct RbsrFingerprint inverted = { 10, 5, 1, 0 };
+	struct RbsrFingerprint inverted = {10, 5, 1, 0};
 	if (rbsr_reconcile(&set, &inverted, 2, &out, &out_count, &out_steps) != 0) {
 		rbsr_set_free(&set);
 		return 0;

@@ -51,7 +51,6 @@ int test_flatfs_get_filename() {
 		return 0;
 
 	return 1;
-
 }
 
 int test_flatfs_get_full_filename() {
@@ -91,7 +90,7 @@ int test_flatfs_put_and_verify(void) {
 	for (size_t i = 0; i < sizeof(payload); i++)
 		payload[i] = (unsigned char)(i * 31 + 7);
 
-	const size_t sizes[] = { 0, 1, 4096 };
+	const size_t sizes[] = {0, 1, 4096};
 	for (size_t t = 0; t < sizeof(sizes) / sizeof(sizes[0]); t++) {
 		size_t n = sizes[t];
 		if (!ipfs_flatfs_put(root, key, n > 0 ? payload : NULL, n)) {

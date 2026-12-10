@@ -16,7 +16,7 @@ int test_journal_encode_decode() {
 	struct JournalMessage* message = ipfs_journal_message_new();
 	struct JournalMessage* result_message = NULL;
 	struct JournalEntry* result_entry = NULL;
-	uint8_t *buffer;
+	uint8_t* buffer;
 	size_t buffer_size;
 
 	// build entry
@@ -50,7 +50,7 @@ int test_journal_encode_decode() {
 		goto exit;
 	if (result_message->journal_entries->total != message->journal_entries->total)
 		goto exit;
-	result_entry = (struct JournalEntry*) libp2p_utils_vector_get(message->journal_entries, 0);
+	result_entry = (struct JournalEntry*)libp2p_utils_vector_get(message->journal_entries, 0);
 	if (result_entry->timestamp != entry->timestamp)
 		goto exit;
 	if (result_entry->pin != entry->pin)
@@ -64,7 +64,7 @@ int test_journal_encode_decode() {
 
 	// cleanup
 	retVal = 1;
-	exit:
+exit:
 	if (buffer != NULL)
 		free(buffer);
 	ipfs_journal_message_free(message);
@@ -85,7 +85,8 @@ static int journal_mock_read(void* stream_context, struct StreamMessage** messag
 	(void)timeout_secs;
 	struct journal_mock_stream_ctx* mctx = (struct journal_mock_stream_ctx*)stream_context;
 	*message = libp2p_stream_message_new();
-	if (*message == NULL) return 0;
+	if (*message == NULL)
+		return 0;
 	(*message)->data = malloc(mctx->payload_len);
 	if ((*message)->data == NULL) {
 		libp2p_stream_message_free(*message);
@@ -105,33 +106,41 @@ int test_journal_handle_message_framing(void) {
 	uint8_t* encoded = NULL;
 	uint8_t* framed = NULL;
 
-	if (!drop_and_build_repository(repo_dir, 4192, NULL, NULL)) goto exit;
-	if (!ipfs_node_offline_new(repo_dir, &node)) goto exit;
+	if (!drop_and_build_repository(repo_dir, 4192, NULL, NULL))
+		goto exit;
+	if (!ipfs_node_offline_new(repo_dir, &node))
+		goto exit;
 
 	jmsg = ipfs_journal_message_new();
-	if (jmsg == NULL) goto exit;
+	if (jmsg == NULL)
+		goto exit;
 	jmsg->current_epoch = os_utils_gmtime();
 	jmsg->start_epoch = jmsg->current_epoch - 10;
 	jmsg->end_epoch = jmsg->current_epoch - 5;
 	size_t enc_len = ipfs_journal_message_encode_size(jmsg);
 	encoded = malloc(enc_len);
-	if (encoded == NULL) goto exit;
-	if (!ipfs_journal_message_encode(jmsg, encoded, enc_len, &enc_len)) goto exit;
+	if (encoded == NULL)
+		goto exit;
+	if (!ipfs_journal_message_encode(jmsg, encoded, enc_len, &enc_len))
+		goto exit;
 
 	const char* proto = "/ipfs/journal/1.0.0\n";
 	size_t proto_len = strlen(proto);
 
 	/* 1. Missing newline must be rejected without decoding the header */
-	struct StreamMessage no_nl = { (uint8_t*)"/ipfs/journal/1.0.0", proto_len - 1, 0 };
-	if (ipfs_journal_handle_message(&no_nl, NULL, node) >= 0) goto exit;
+	struct StreamMessage no_nl = {(uint8_t*)"/ipfs/journal/1.0.0", proto_len - 1, 0};
+	if (ipfs_journal_handle_message(&no_nl, NULL, node) >= 0)
+		goto exit;
 
 	/* 2. Inline header + payload */
 	framed = malloc(proto_len + enc_len);
-	if (framed == NULL) goto exit;
+	if (framed == NULL)
+		goto exit;
 	memcpy(framed, proto, proto_len);
 	memcpy(framed + proto_len, encoded, enc_len);
-	struct StreamMessage inline_msg = { framed, proto_len + enc_len, 0 };
-	if (ipfs_journal_handle_message(&inline_msg, NULL, node) != 1) goto exit;
+	struct StreamMessage inline_msg = {framed, proto_len + enc_len, 0};
+	if (ipfs_journal_handle_message(&inline_msg, NULL, node) != 1)
+		goto exit;
 
 	/* 3. Header ending exactly at '\n' -> payload arrives on second read */
 	struct journal_mock_stream_ctx mctx;
@@ -142,15 +151,17 @@ int test_journal_handle_message_framing(void) {
 	memset(&mock_stream, 0, sizeof(mock_stream));
 	mock_stream.stream_context = &mctx;
 	mock_stream.read = journal_mock_read;
-	struct StreamMessage split_msg = { (uint8_t*)proto, proto_len, 0 };
-	if (ipfs_journal_handle_message(&split_msg, &mock_stream, node) != 1) goto exit;
+	struct StreamMessage split_msg = {(uint8_t*)proto, proto_len, 0};
+	if (ipfs_journal_handle_message(&split_msg, &mock_stream, node) != 1)
+		goto exit;
 
 	retVal = 1;
 exit:
 	free(framed);
 	free(encoded);
 	ipfs_journal_message_free(jmsg);
-	if (node != NULL) ipfs_node_free(node);
+	if (node != NULL)
+		ipfs_node_free(node);
 	return retVal;
 }
 
@@ -197,12 +208,12 @@ int test_journal_server_1() {
 	ipfs_repo_fsrepo_free(fs_repo);
 
 	// add some files to the datastore
-	uint8_t *bytes = (unsigned char*)"hello, world!\n";
+	uint8_t* bytes = (unsigned char*)"hello, world!\n";
 	char* filename = "test1.txt";
 	create_file(filename, bytes, strlen((char*)bytes));
 	struct HashtableNode* node;
 	size_t bytes_written;
-	struct IpfsNode *local_node = NULL;
+	struct IpfsNode* local_node = NULL;
 	ipfs_node_offline_new(ipfs_path, &local_node);
 	ipfs_import_file(NULL, filename, &node, local_node, &bytes_written, 0);
 	ipfs_node_free(local_node);
@@ -218,7 +229,7 @@ int test_journal_server_1() {
 	libp2p_logger_error("test_journal", "Sleep is over. Shutting down.\n");
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (thread_started)
 		pthread_join(daemon_thread, NULL);
@@ -282,7 +293,7 @@ int test_journal_server_2() {
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (thread_started)
 		pthread_join(daemon_thread, NULL);
@@ -293,15 +304,14 @@ int test_journal_server_2() {
 
 // test the lightning db process
 int test_journal_db() {
-
-	MDB_env *mdb_env = NULL;
-	MDB_txn *mdb_txn = NULL;
+	MDB_env* mdb_env = NULL;
+	MDB_txn* mdb_txn = NULL;
 	MDB_dbi datastore_db;
 	MDB_dbi journalstore_db;
 	MDB_val datastore_key;
 	MDB_val datastore_value;
-	MDB_val *journalstore_key;
-	MDB_val *journalstore_value;
+	MDB_val* journalstore_key;
+	MDB_val* journalstore_value;
 	MDB_val returned_value;
 
 	// set up records
@@ -311,16 +321,16 @@ int test_journal_db() {
 	datastore_key.mv_data = (void*)key;
 	datastore_value.mv_size = strlen(value);
 	datastore_value.mv_data = (void*)value;
-	journalstore_key = (MDB_val*) malloc(sizeof(MDB_val));
+	journalstore_key = (MDB_val*)malloc(sizeof(MDB_val));
 	journalstore_key->mv_size = strlen(key);
 	journalstore_key->mv_data = (void*)key;
-	journalstore_value = (MDB_val*) malloc(sizeof(MDB_val));
+	journalstore_value = (MDB_val*)malloc(sizeof(MDB_val));
 	journalstore_value->mv_size = strlen(value);
 	journalstore_value->mv_data = (void*)value;
 
 	// clean up the old stuff
-	unlink ("./tmp/lock.mdb");
-	unlink ("./tmp/data.mdb");
+	unlink("./tmp/lock.mdb");
+	unlink("./tmp/data.mdb");
 
 	// create environment
 	if (mdb_env_create(&mdb_env) != 0)
