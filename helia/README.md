@@ -87,12 +87,15 @@ interoperating with it.
 | `@libp2p/dcutr` | 3.0.32 | `/libp2p/dcutr` hole punching |
 | `@libp2p/autonat` | 3.0.32 | AutoNAT v1 dial-back |
 | `@libp2p/kad-dht` | 16.4.9 | `/ipfs/kad/1.0.0` |
-| `@libp2p/gossipsub` | 15.0.23 | gossipsub (c-ipfs side is scaffold — P2 #17) |
+| `@libp2p/gossipsub` | 15.0.23 | `/meshsub/1.1.0` strict signatures + hub forwarding + GRAFT/IHAVE-IWANT (`test_kubo_pubsub.sh`, `test_gossipsub_signature_verify`) |
 | `@libp2p/tcp` | 11.0.32 | TCP transport |
 | `@libp2p/websockets` | 10.1.25 | WS transport (browser page path) |
 | `@libp2p/bootstrap` | 12.0.36 | public bootstrap (disabled under `NO_BOOTSTRAP=1`) |
 | `nostr-tools` | 2.26.1 | NIP-01 event sign/verify vs c-libnostr (`nostr-interop.js`, `test/scripts/test_nostr_interop.sh`) |
-| `helia` / `@helia/unixfs` | 7.1.16 / 8.0.9 | content layer (browser page) |
+| `helia` / `@helia/unixfs` | 7.1.16 / 8.0.9 | content layer (browser page + `wasm-codec-test.mjs` CAR/UnixFS oracle) |
+| `multiformats` | 14.0.8 | CID/varint/sha2 oracle for `wasm-codec-test.mjs` |
+| `@ipld/dag-cbor` | 10.0.2 | canonical DAG-CBOR encode/decode oracle for `wasm-codec-test.mjs` |
+| `@ipld/car` | 6.2.1 | CAR v1 writer/reader oracle for `wasm-codec-test.mjs` |
 
 Node >= 22 required (`engines`).
 
