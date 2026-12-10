@@ -1,0 +1,30 @@
+┌ cipfs-tui — Tab/1-4 switch, j/k scroll, ? help, q quit ──────────────────────────────────────────┐
+│ Node │ Swarm │ Pubsub │ Logs                                                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Logs (8/8) [follow] ─────────────────────────────────────────────────────────────────────────────┐
+│[INFO] [boot] repo version 18 (Kubo-compatible)                                                   │
+│[INFO] [v2_listen] listening on /ip4/0.0.0.0/tcp/4001                                             │
+│[INFO] [identify] peer 12D3KooWRelaySyd1 protocol /meshsub/1.1.0                                  │
+│[DEBUG] [yamux] window update stream=4 delta=262144                                               │
+│[INFO] [bitswap_network] want cid QmYwAPJzv5CZsnA625s3Xf2nem2WfP9                                 │
+│[WARN] [dht_serve] provider record expiring in 120s                                               │
+│[INFO] [nostr_relay] NIP-50 search index ready (1842 events)                                      │
+│[Error][v2_listen] Noise responder handshake failed on inbound stream                             │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -1,0 +1,30 @@
+┌ cipfs-tui — Tab/1-4 switch, j/k scroll, ? help, q quit ──────────────────────────────────────────┐
+│ Node │ Swarm │ Pubsub │ Logs                                                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ Topics ──────────────┐┌ Messages ────────────────────────────────────────────────────────────────┐
+│cipfs-tui             ││12D3KooWRelaySyd1: relay sync converged: have=0 need=0                    │
+│ipfs/nostr/relay      ││12D3KooWPoolM1: pin added QmYwAPJzv5CZsnA625s3Xf2nem2WfP9                 │
+│blossom/announce      ││12D3KooWHeliaJs: blossom blob mirrored sha256:9f86d081884c                │
+│cipfs/watch           ││self: hello from cipfs-tui --demo                                         │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+│                      ││                                                                          │
+└──────────────────────┘└──────────────────────────────────────────────────────────────────────────┘

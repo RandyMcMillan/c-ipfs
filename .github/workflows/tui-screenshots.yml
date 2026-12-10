@@ -1,0 +1,87 @@
+name: TUI Screenshots
+
+# Manual capture of the ratatui dashboard (`cipfs-tui --screenshot`) with
+# the repo-dispatch pattern from RandyMcMillan/gh-screenshots. Renders all
+# tabs + the help overlay deterministically via TestBackend (no headless
+# browser or pty flakiness), converts the terminal-styled SVGs to PNGs with
+# rsvg-convert, uploads them as an artifact, and optionally commits them
+# back to docs/screenshots/ on the checked-out ref.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to capture (branch, tag, or SHA)
+        required: false
+        default: 'master'
+        type: string
+      commit:
+        description: Commit updated screenshots back to the checked-out ref
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  capture:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ inputs.ref || 'master' }}
+
+      - name: Install build + SVG dependencies
+        shell: bash
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libcurl4-openssl-dev libssl-dev pkg-config \
+            librsvg2-bin fonts-dejavu-core
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Test + render TUI screenshots
+        shell: bash
+        run: |
+          set -e
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo test --locked --manifest-path rust/Cargo.toml \
+            --features tui --test tui_render
+          cargo build --release --locked --manifest-path rust/Cargo.toml \
+            --features tui --bin cipfs-tui
+          BIN=rust/target/release/cipfs-tui
+          "$BIN" --version
+          "$BIN" --screenshot docs/screenshots
+          for view in node swarm pubsub logs help; do
+            rsvg-convert -o "docs/screenshots/tui-$view.png" \
+              "docs/screenshots/tui-$view.svg"
+            test -s "docs/screenshots/tui-$view.png"
+          done
+          ls -lh docs/screenshots
+
+      - name: Upload screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cipfs-tui-screenshots
+          path: docs/screenshots/
+          if-no-files-found: warn
+
+      - name: Commit and push screenshots
+        if: ${{ inputs.commit && env.ACT != 'true' }}
+        shell: bash
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots/
+          if git diff --staged --quiet; then
+            echo "No screenshot changes to commit."
+          else
+            git commit -m "docs(tui): auto-generate rust TUI screenshots [skip ci]"
+            git push
+          fi

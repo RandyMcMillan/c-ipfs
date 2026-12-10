@@ -55,9 +55,18 @@ growing (bugfixes only, noted in its header).
    gossipsub↔nostr hybrid bridge is the daemon-side dependency.
 4. **Polish.** Theming (dark default + a light), sparkline bandwidth +
    repo-size widgets (the phase-2 counters become time series in-app),
-   `~/.cipfs-tui.toml` config (refresh rate, relay set, theme), and CI
-   screenshots (`cargo run --features tui -- --screenshot` headless
-   renders committed to docs/ for release notes). From the tuibox demos
+   `~/.cipfs-tui.toml` config (refresh rate, relay set, theme). ~~CI
+   screenshots~~ **(done, pulled forward):** `cipfs-tui --demo` (interactive
+   deterministic fixture) and `cipfs-tui --screenshot docs/screenshots`
+   (headless `TestBackend` → Solarized Dark SVG + TXT; PNG via
+   `rsvg-convert`). `.github/workflows/tui-screenshots.yml`
+   (`workflow_dispatch`, inputs `ref` + `commit`) runs the render tests,
+   regenerates `docs/screenshots/tui-{node,swarm,pubsub,logs,help}.{svg,png,txt}`,
+   uploads an artifact, and commits back with `[skip ci]`. Local shortcut:
+   `make -C rust tui-screenshots`. VHS was evaluated and dropped:
+   headless-Chrome alt-screen captures lagged/tore frames and varied with
+   host fonts; the `TestBackend` render is deterministic and tests the exact
+   `draw()` path. From the tuibox demos
    (github.com/RandyMcMillan/tuibox/demos): a truecolor gradient-filled
    bandwidth area-chart (per-cell `Color::Rgb`, the demos' signature
    look), mouse-drag resizing of the pubsub/logs split column, and a

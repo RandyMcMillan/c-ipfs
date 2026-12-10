@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="995" height="678" viewBox="0 0 995 678">
+<rect width="995" height="678" rx="8" fill="#002b36"/>
+<circle cx="18" cy="17" r="6" fill="#ff5f56"/>
+<circle cx="36" cy="17" r="6" fill="#ffbd2e"/>
+<circle cx="54" cy="17" r="6" fill="#27c93f"/>
+<text x="498" y="22" text-anchor="middle" fill="#93a1a1" font-size="13" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace">cipfs-tui — Swarm</text>
+<line x1="0" y1="34" x2="995" y2="34" stroke="#073642"/>
+<text x="16.0" y="49.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="963.3" lengthAdjust="spacing">┌ cipfs-tui — Tab/1-4 switch, j/k scroll, ? help, q quit ──────────────────────────────────────────┐</text>
+<text x="16.0" y="70.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="77.1" lengthAdjust="spacing">│ Node │</text>
+<text x="102.7" y="70.0" fill="#2aa198" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" font-weight="bold" textLength="48.2" lengthAdjust="spacing">Swarm</text>
+<text x="160.5" y="70.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="144.5" lengthAdjust="spacing">│ Pubsub │ Logs</text>
+<text x="969.7" y="70.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="91.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="963.3" lengthAdjust="spacing">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+<text x="16.0" y="112.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="963.3" lengthAdjust="spacing">┌ Swarm (4) ───────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="16.0" y="133.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="578.0" lengthAdjust="spacing">│12D3KooWRelaySyd1 /ip4/209.38.92.146/tcp/4001 (kubo/0.43.0)</text>
+<text x="969.7" y="133.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="154.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="539.4" lengthAdjust="spacing">│12D3KooWPoolM1 /ip4/192.168.1.75/tcp/41001 (c-ipfs/0.4)</text>
+<text x="969.7" y="154.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="175.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="578.0" lengthAdjust="spacing">│12D3KooWHeliaJs /ip4/192.168.1.72/tcp/51001/wss (helia/5.x)</text>
+<text x="969.7" y="175.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="196.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="587.6" lengthAdjust="spacing">│12D3KooWRustOracle /ip4/10.0.0.4/tcp/4001 (rust-libp2p/0.54)</text>
+<text x="969.7" y="196.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="217.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="217.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="238.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="238.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="259.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="259.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="280.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="280.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="301.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="301.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="322.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="322.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="343.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="343.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="364.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="364.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="385.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="385.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="406.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="406.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="427.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="427.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="448.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="448.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="469.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="469.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="490.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="490.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="511.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="511.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="532.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="532.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="553.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="553.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="574.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="574.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="595.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="595.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="616.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="616.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="637.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="969.7" y="637.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
+<text x="16.0" y="658.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="963.3" lengthAdjust="spacing">└──────────────────────────────────────────────────────────────────────────────────────────────────┘</text>
+</svg>

@@ -2,15 +2,16 @@
 # The repo is make-first; this gives the rust side the same entry points
 # for humans, CI, and the release legs.
 #
-#   make -f Cargo.mk build                  # debug build (all bins; from root or rust/)
-#   make -C rust -f Cargo.mk build-release  # release build (what ships)
-#   make -C rust -f Cargo.mk test           # full suite vs repo-root libipfs.a
-#   make -C rust -f Cargo.mk test-alignment # alignment suite only
-#   make -C rust -f Cargo.mk bindings-check # header <-> bindings drift gate
-#   make -C rust -f Cargo.mk clippy         # lints (warnings as errors)
-#   make -C rust -f Cargo.mk fmt-check      # rustfmt gate
-#   make -C rust -f Cargo.mk publish-dry-run# crates.io dry-run (both crates)
-#   make -C rust -f Cargo.mk clean
+#   make -f Cargo.mk build            # debug build (all bins; from repo root)
+#   make -C rust build-release        # release build (what ships)
+#   make -C rust test                 # full suite vs repo-root libipfs.a
+#   make -C rust test-alignment       # alignment suite only
+#   make -C rust bindings-check       # header <-> bindings drift gate
+#   make -C rust clippy               # lints (warnings as errors)
+#   make -C rust fmt-check            # rustfmt gate
+#   make -C rust publish-dry-run      # crates.io dry-run (both crates)
+#   make -C rust tui-screenshots      # render docs/screenshots (SVG/TXT + PNG)
+#   make -C rust clean
 #
 # CIPFS_LIB_DIR defaults to the repo root (build.rs finds libipfs.a there);
 # override to test against an unpacked release asset.
@@ -28,7 +29,11 @@ CARGO ?= cargo
 # the global-flag form.
 CARGO_INV = $(CARGO)
 
-.PHONY: help build build-release test test-alignment bindings-check clippy fmt-check publish-dry-run clean
+REPO_ROOT := $(abspath $(dir $(CARGO_MANIFEST))..)
+SHOT_DIR  := $(REPO_ROOT)/docs/screenshots
+SHOT_VIEWS := node swarm pubsub logs help
+
+.PHONY: help build build-release test test-alignment bindings-check clippy fmt-check publish-dry-run tui-screenshots clean
 
 # Bare `make -f Cargo.mk` prints this instead of building.
 .DEFAULT_GOAL := help
@@ -43,6 +48,7 @@ help:
 	@echo "  clippy           lints (warnings as errors)"
 	@echo "  fmt-check        rustfmt gate"
 	@echo "  publish-dry-run  crates.io dry-run (both crates)"
+	@echo "  tui-screenshots  render docs/screenshots (SVG/TXT + PNG via rsvg-convert)"
 	@echo "  clean            cargo clean"
 	@echo ""
 	@echo "CIPFS_LIB_DIR=$(CIPFS_LIB_DIR)"
@@ -72,6 +78,15 @@ publish-dry-run:
 	$(CARGO) publish --manifest-path $(CARGO_MANIFEST) --dry-run --allow-dirty -p cipfs-sys
 	@echo "note: cipfs dry-run resolves once cipfs-sys is on crates.io"
 	-$(CARGO) publish --manifest-path $(CARGO_MANIFEST) --dry-run --allow-dirty -p cipfs
+
+tui-screenshots:
+	$(CARGO) run --manifest-path $(CARGO_MANIFEST) --features tui --bin cipfs-tui -- --screenshot $(SHOT_DIR)
+	@if command -v rsvg-convert >/dev/null 2>&1; then \
+		for v in $(SHOT_VIEWS); do rsvg-convert -o $(SHOT_DIR)/tui-$$v.png $(SHOT_DIR)/tui-$$v.svg; done; \
+		echo "wrote SVG/TXT + PNG to $(SHOT_DIR)"; \
+	else \
+		echo "wrote SVG/TXT to $(SHOT_DIR) (install librsvg2-bin for PNGs)"; \
+	fi
 
 clean:
 	$(CARGO) clean --manifest-path $(CARGO_MANIFEST)

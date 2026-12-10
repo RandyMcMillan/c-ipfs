@@ -1,0 +1,30 @@
+┌ cipfs-tui — Tab/1-4 switch, j/k scroll, ? help, q quit ──────────────────────────────────────────┐
+│ Node │ Swarm │ Pubsub │ Logs                                                                     │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+                    ┌ Help ────────────────────────────────────────────────────┐
+                    │cipfs-tui keybinds                                        │
+                    │                                                          │
+                    │  Tab / 1-4   switch tabs (Node / Swarm / Pubsub / Logs)  │
+                    │  j / k       scroll the active list (messages, logs)     │
+                    │  l / s / f   logs: level floor / source tag / follow     │
+                    │  ?           toggle this help                            │
+                    │  q           quit                                        │
+                    │                                                          │
+                    │press any key to dismiss                                  │
+                    │                                                          │
+                    └──────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
