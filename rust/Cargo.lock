@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "cipfs"
-version = "0.4.13"
+version = "0.4.14"
 dependencies = [
  "blossom-rs",
  "cipfs-sys",
@@ -671,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "cipfs-sys"
-version = "0.4.13"
+version = "0.4.14"
 
 [[package]]
 name = "cipher"
