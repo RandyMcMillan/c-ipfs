@@ -52,12 +52,23 @@ ubuntu-24.04, IPv6):
   since v0.1.56 the unit runs the RELEASE artifact via a drop-in
   (`/etc/systemd/system/c-ipfs.service.d/override.conf` →
   `/opt/c-ipfs/current/bin/c-ipfs daemon`, `current` symlinks the versioned
-  `/opt/c-ipfs/c-ipfs_<ver>_linux_amd64/`). Bump = download the release
-  tarball + `.sha256` on the droplet, `shasum -a 256 -c`, untar under
-  `/opt/c-ipfs/`, retarget `current`, `systemctl restart c-ipfs`. The old
-  deploy cron (pull master → `make all` → restart) is retired — releases
-  are the deploy unit now; the `/root/c-ipfs` checkout stays as the
-  fallback/debug build tree.
+  `/opt/c-ipfs/c-ipfs_<ver>_linux_amd64/`). The old deploy cron (pull
+  master → `make all` → restart) is retired — releases are the deploy unit
+  now; the `/root/c-ipfs` checkout stays as the fallback/debug build tree.
+
+  **Self-convergence (`/root/deploy.sh`, cron `*/15 * * * *`, log
+  `/var/log/c-ipfs-deploy.log`):** queries the 10 newest GitHub releases and
+  deploys the newest non-draft, non-prerelease release that actually carries
+  `c-ipfs_<ver>_linux_amd64.tar.gz`. Releases whose `Release` workflow failed
+  (e.g. unpushed `c-libp2p`/`c-multiaddr` submodule commits) have an empty
+  asset list and are skipped, so a broken tag never wedges the droplet or
+  flaps the service. On a version change it downloads the tarball into
+  `/opt/c-ipfs/<ver>`, atomically retargets `/opt/c-ipfs/current`, and runs
+  `systemctl restart c-ipfs`. Verify convergence after every release with:
+
+  ```bash
+  ssh root@209.38.92.146 'readlink -f /opt/c-ipfs/current; /opt/c-ipfs/current/bin/c-ipfs version | head -n1; systemctl is-active c-ipfs'
+  ```
 
 Lifecycle: `scripts/do-public-node.sh` (create/provision/verify/ssh/destroy;
 TOKEN from keychain `digital-ocean-shared-api-key`).
