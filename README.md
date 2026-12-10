@@ -99,7 +99,7 @@ make test-all NETWORK=1    # + public-network suites
 make nat-test ROLE=relay   # two-machine NAT/relay/DCUtR test (see scripts/nat-test.sh)
 ```
 
-`make test-all` runs the C battery (206 tests) plus the sync/tui/nostr/
+`make test-all` runs the C battery (210 tests) plus the sync/tui/nostr/
 blossom/webui/ipfswatch gates, the pubsub surface + mesh gates
 (pubsub-http and pubsub-mesh, both with kubo as the differential control),
 kubo-interop suites (noise, swarm, relay, IPNS-pubsub,

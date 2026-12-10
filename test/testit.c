@@ -18,6 +18,8 @@
 #include "merkledag/test_merkledag.h"
 #include "multibase/test_multibase.h"
 #include "util/test_time.h"
+#include "util/test_thread_pool.h"
+#include "rbsr/test_rbsr.h"
 #include "node/test_node.h"
 #include "node/test_importer.h"
 #include "car/test_car.h"
@@ -64,6 +66,7 @@
 #include "nostr/test_asmap.h"
 #include "blocks/test_blockstore_shard.h"
 #include "dnslink/test_dns_cache.h"
+#include "path/test_path.h"
 #include "ffi/test_ffi.h"
 
 struct test {
@@ -137,6 +140,8 @@ int build_test_collection() {
 	add_test("test_dag_cbor_decode_strict_and_bounds", test_dag_cbor_decode_strict_and_bounds, 1);
 	add_test("test_multibase_roundtrip_and_bounds", test_multibase_roundtrip_and_bounds, 1);
 	add_test("test_util_time_rfc3339_strict", test_util_time_rfc3339_strict, 1);
+	add_test("test_util_thread_pool_multi_pool_isolation", test_util_thread_pool_multi_pool_isolation, 1);
+	add_test("test_rbsr_single_key_termination", test_rbsr_single_key_termination, 1);
 	add_test("test_gossipsub_signature_verify", test_gossipsub_signature_verify, 3);
 	add_test("test_ipns_pubsub_entry_parse_basic", test_ipns_pubsub_entry_parse_basic, 1);
 	add_test("test_ipns_pubsub_topic_valid", test_ipns_pubsub_topic_valid, 1);
@@ -357,6 +362,8 @@ int build_test_collection() {
 	add_test("test_blockstore_shard_put_get", test_blockstore_shard_put_get, 1);
 	add_test("test_dns_cache_put_get", test_dns_cache_put_get, 1);
 	add_test("test_dns_cache_miss", test_dns_cache_miss, 1);
+	add_test("test_dns_cache_bounds_and_expiry", test_dns_cache_bounds_and_expiry, 1);
+	add_test("test_path_from_cid_and_clean", test_path_from_cid_and_clean, 1);
 	add_test("test_ffi_version", test_ffi_version, 3);
 	add_test("test_ffi_init_repo_and_node_lifecycle", test_ffi_init_repo_and_node_lifecycle, 3);
 	add_test("test_ffi_init_repo_relative_and_existing_dirs", test_ffi_init_repo_relative_and_existing_dirs, 3);
