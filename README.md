@@ -91,6 +91,12 @@ be put on PATH; `BIN_NAME=ipfs` if you want the plain name.
   helpers (`cargo binstall cipfs`), plus the `cipfs-tui` dashboard and the
   `TUI Screenshots` workflow. See [`rust/README.md`](rust/README.md).
 
+- **Design & protocol notes**: BFT time consensus and Unix-epoch clock
+  invariants in [`docs/BFT_TIME.md`](docs/BFT_TIME.md); Kubo conformance
+  status and audit ledger in [`PROTOCOL_GAPS.md`](PROTOCOL_GAPS.md);
+  embedding `libipfs.a` in [`docs/EMBEDDING.md`](docs/EMBEDDING.md);
+  Apple/cosign verification in [`docs/SIGNING.md`](docs/SIGNING.md).
+
 ## Testing
 
 ```bash
