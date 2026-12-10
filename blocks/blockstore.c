@@ -21,9 +21,9 @@ char* ipfs_blockstore_path_get(const struct FSRepo* fs_repo, const char* filenam
  * @returns the new Blockstore struct, or NULL if there was a problem.
  */
 struct Blockstore* ipfs_blockstore_new(const struct FSRepo* fs_repo) {
-	struct Blockstore* blockstore = (struct Blockstore*) malloc(sizeof(struct Blockstore));
-	if(blockstore != NULL) {
-		blockstore->blockstoreContext = (struct BlockstoreContext*) malloc(sizeof(struct BlockstoreContext));
+	struct Blockstore* blockstore = (struct Blockstore*)malloc(sizeof(struct Blockstore));
+	if (blockstore != NULL) {
+		blockstore->blockstoreContext = (struct BlockstoreContext*)malloc(sizeof(struct BlockstoreContext));
 		if (blockstore->blockstoreContext == NULL) {
 			free(blockstore);
 			return NULL;
@@ -52,7 +52,7 @@ int ipfs_blockstore_free(struct Blockstore* blockstore) {
 }
 
 static int blockstore_process_file(const char* blockstore_path, const char* rel_path, const char* file_name,
-		struct BlockstoreEntry** entries, struct BlockstoreEntry** last, int* count) {
+                                   struct BlockstoreEntry** entries, struct BlockstoreEntry** last, int* count) {
 	if (strstr(file_name, ".data") == NULL)
 		return 0;
 
@@ -69,12 +69,13 @@ static int blockstore_process_file(const char* blockstore_path, const char* rel_
 	size_t hash_len = 0;
 	unsigned char hash[64];
 	if (!ipfs_datastore_helper_binary_from_ds_key((unsigned char*)key_name, strlen(key_name),
-		hash, sizeof(hash), &hash_len)) {
+	                                              hash, sizeof(hash), &hash_len)) {
 		return 0;
 	}
 
 	struct BlockstoreEntry* entry = (struct BlockstoreEntry*)calloc(1, sizeof(struct BlockstoreEntry));
-	if (!entry) return -1;
+	if (!entry)
+		return -1;
 	entry->hash = (unsigned char*)malloc(hash_len);
 	if (!entry->hash) {
 		free(entry);
@@ -105,7 +106,7 @@ static int blockstore_process_file(const char* blockstore_path, const char* rel_
 }
 
 static int blockstore_list_dir_recursive(const char* blockstore_path, const char* rel_path,
-		struct BlockstoreEntry** entries, struct BlockstoreEntry** last, int* count) {
+                                         struct BlockstoreEntry** entries, struct BlockstoreEntry** last, int* count) {
 	char full_path[strlen(blockstore_path) + strlen(rel_path) + 2];
 	if (!os_utils_filepath_join(blockstore_path, rel_path, full_path, sizeof(full_path)))
 		return 0;
@@ -232,11 +233,12 @@ unsigned char* ipfs_blockstore_hash_to_base32(const unsigned char* hash, size_t 
 	return buffer;
 }
 
-static int blockstore_mkdir_p(const char *path) {
+static int blockstore_mkdir_p(const char* path) {
 	char tmp[512];
-	char *p = NULL;
+	char* p = NULL;
 	size_t len = strlen(path);
-	if (len >= sizeof(tmp)) return 0;
+	if (len >= sizeof(tmp))
+		return 0;
 	memcpy(tmp, path, len + 1);
 	if (tmp[len - 1] == '/')
 		tmp[len - 1] = '\0';
@@ -345,7 +347,7 @@ int ipfs_blockstore_get(const struct BlockstoreContext* context, struct Cid* cid
 		goto exit;
 
 	retVal = 1;
-	exit:
+exit:
 	free(key);
 	free(filename);
 
@@ -575,4 +577,3 @@ int ipfs_blockstore_get_node(const unsigned char* hash, size_t hash_length, stru
 
 	return retVal;
 }
-
