@@ -1,9 +1,14 @@
 #include <stdlib.h>
+#include <string.h>
 #include <pthread.h>
 
+#include "../test_helper.h"
+#include "ipfs/journal/journal.h"
 #include "ipfs/journal/journal_entry.h"
 #include "ipfs/journal/journal_message.h"
 #include "ipfs/repo/fsrepo/journalstore.h"
+#include "libp2p/os/utils.h"
+#include "libp2p/net/stream.h"
 
 int test_journal_encode_decode() {
 	int retVal = 0;
@@ -67,6 +72,85 @@ int test_journal_encode_decode() {
 	// the above lines take care of these
 	//ipfs_journal_entry_free(entry);
 	//ipfs_journal_entry_free(result_entry);
+	return retVal;
+}
+
+struct journal_mock_stream_ctx {
+	struct ConnectionContext conn;
+	const uint8_t* payload;
+	size_t payload_len;
+};
+
+static int journal_mock_read(void* stream_context, struct StreamMessage** message, int timeout_secs) {
+	(void)timeout_secs;
+	struct journal_mock_stream_ctx* mctx = (struct journal_mock_stream_ctx*)stream_context;
+	*message = libp2p_stream_message_new();
+	if (*message == NULL) return 0;
+	(*message)->data = malloc(mctx->payload_len);
+	if ((*message)->data == NULL) {
+		libp2p_stream_message_free(*message);
+		*message = NULL;
+		return 0;
+	}
+	memcpy((*message)->data, mctx->payload, mctx->payload_len);
+	(*message)->data_size = mctx->payload_len;
+	return 1;
+}
+
+int test_journal_handle_message_framing(void) {
+	int retVal = 0;
+	const char* repo_dir = "./tmp/journal_framing_repo";
+	struct IpfsNode* node = NULL;
+	struct JournalMessage* jmsg = NULL;
+	uint8_t* encoded = NULL;
+	uint8_t* framed = NULL;
+
+	if (!drop_and_build_repository(repo_dir, 4192, NULL, NULL)) goto exit;
+	if (!ipfs_node_offline_new(repo_dir, &node)) goto exit;
+
+	jmsg = ipfs_journal_message_new();
+	if (jmsg == NULL) goto exit;
+	jmsg->current_epoch = os_utils_gmtime();
+	jmsg->start_epoch = jmsg->current_epoch - 10;
+	jmsg->end_epoch = jmsg->current_epoch - 5;
+	size_t enc_len = ipfs_journal_message_encode_size(jmsg);
+	encoded = malloc(enc_len);
+	if (encoded == NULL) goto exit;
+	if (!ipfs_journal_message_encode(jmsg, encoded, enc_len, &enc_len)) goto exit;
+
+	const char* proto = "/ipfs/journal/1.0.0\n";
+	size_t proto_len = strlen(proto);
+
+	/* 1. Missing newline must be rejected without decoding the header */
+	struct StreamMessage no_nl = { (uint8_t*)"/ipfs/journal/1.0.0", proto_len - 1, 0 };
+	if (ipfs_journal_handle_message(&no_nl, NULL, node) >= 0) goto exit;
+
+	/* 2. Inline header + payload */
+	framed = malloc(proto_len + enc_len);
+	if (framed == NULL) goto exit;
+	memcpy(framed, proto, proto_len);
+	memcpy(framed + proto_len, encoded, enc_len);
+	struct StreamMessage inline_msg = { framed, proto_len + enc_len, 0 };
+	if (ipfs_journal_handle_message(&inline_msg, NULL, node) != 1) goto exit;
+
+	/* 3. Header ending exactly at '\n' -> payload arrives on second read */
+	struct journal_mock_stream_ctx mctx;
+	memset(&mctx, 0, sizeof(mctx));
+	mctx.payload = encoded;
+	mctx.payload_len = enc_len;
+	struct Stream mock_stream;
+	memset(&mock_stream, 0, sizeof(mock_stream));
+	mock_stream.stream_context = &mctx;
+	mock_stream.read = journal_mock_read;
+	struct StreamMessage split_msg = { (uint8_t*)proto, proto_len, 0 };
+	if (ipfs_journal_handle_message(&split_msg, &mock_stream, node) != 1) goto exit;
+
+	retVal = 1;
+exit:
+	free(framed);
+	free(encoded);
+	ipfs_journal_message_free(jmsg);
+	if (node != NULL) ipfs_node_free(node);
 	return retVal;
 }
 

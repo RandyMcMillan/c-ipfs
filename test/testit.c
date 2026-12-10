@@ -203,6 +203,7 @@ int build_test_collection() {
 	add_test("test_datastore_list_journal", test_datastore_list_journal, 0);   // depends on repo at ./tmp/.ipfs which no suite test creates
 	add_test("test_journal_db", test_journal_db, 1);
 	add_test("test_journal_encode_decode", test_journal_encode_decode, 1);
+	add_test("test_journal_handle_message_framing", test_journal_handle_message_framing, 1);
 	add_test("test_journal_server_1", test_journal_server_1, 0);
 	add_test("test_journal_server_2", test_journal_server_2, 0);
 	add_test("test_repo_config_new", test_repo_config_new, 3);

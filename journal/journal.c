@@ -235,17 +235,24 @@ int ipfs_journal_todo_free(struct JournalToDo *in) {
  * @returns true(1) on success, false(0) otherwise
  */
 int ipfs_journal_build_todo(struct IpfsNode* local_node, struct JournalMessage* incoming, struct Libp2pVector** todo_vector) {
+	if (local_node == NULL || incoming == NULL || incoming->journal_entries == NULL || todo_vector == NULL)
+		return 0;
 	*todo_vector = libp2p_utils_vector_new(1);
 	if (*todo_vector == NULL)
-		return -1;
+		return 0;
 	struct Libp2pVector *todos = *todo_vector;
 	// for every file in message
 	for(int i = 0; i < incoming->journal_entries->total; i++) {
 		struct JournalEntry* entry = (struct JournalEntry*) libp2p_utils_vector_get(incoming->journal_entries, i);
+		if (entry == NULL) continue;
 		// do we have the file?
 		struct DatastoreRecord *datastore_record = NULL;
 		if (!local_node->repo->config->datastore->datastore_get(entry->hash, entry->hash_size, &datastore_record, local_node->repo->config->datastore)) {
 			struct JournalToDo* td = ipfs_journal_todo_new();
+			if (td == NULL) {
+				libp2p_datastore_record_free(datastore_record);
+				return 0;
+			}
 			td->action = JOURNAL_ENTRY_NEEDED;
 			td->hash = entry->hash;
 			td->hash_size = entry->hash_size;
@@ -256,6 +263,10 @@ int ipfs_journal_build_todo(struct IpfsNode* local_node, struct JournalMessage* 
 			if ( 	(datastore_record->timestamp == 0 && entry->timestamp != 0) ||
 					(entry->timestamp != 0 && entry->timestamp < datastore_record->timestamp) ) {
 				struct JournalToDo* td = ipfs_journal_todo_new();
+				if (td == NULL) {
+					libp2p_datastore_record_free(datastore_record);
+					return 0;
+				}
 				td->action = JOURNAL_TIME_ADJUST;
 				td->hash = entry->hash;
 				td->hash_size = entry->hash_size;
@@ -306,7 +317,7 @@ int ipfs_journal_build_todo(struct IpfsNode* local_node, struct JournalMessage* 
 		}
 		ipfs_journal_free_records(local_records);
 	}
-	return 0;
+	return 1;
 }
 
 /***
@@ -316,26 +327,32 @@ int ipfs_journal_build_todo(struct IpfsNode* local_node, struct JournalMessage* 
  * @returns true(1) if success, or if no change was needed, false(0) if there was an error
  */
 int ipfs_journal_adjust_time(struct JournalToDo* todo, struct IpfsNode* local_node) {
+	if (todo == NULL || local_node == NULL) return 0;
 	// grab the datastore record
 	struct DatastoreRecord* datastore_record = NULL;
-	if (!local_node->repo->config->datastore->datastore_get(todo->hash, todo->hash_size, &datastore_record, local_node->repo->config->datastore)) {
+	if (!local_node->repo->config->datastore->datastore_get(todo->hash, todo->hash_size, &datastore_record, local_node->repo->config->datastore)
+			|| datastore_record == NULL) {
 		// did not find the record
 		libp2p_logger_error("journal", "Attempted time_adjust, but could not find the hash.\n");
+		libp2p_datastore_record_free(datastore_record);
 		return 0;
 	}
 	// record found
 	if (todo->remote_timestamp != 0) {
-		if ( datastore_record == 0 || datastore_record->timestamp > todo->remote_timestamp) {
+		if (datastore_record->timestamp > todo->remote_timestamp) {
 			datastore_record->timestamp = todo->remote_timestamp;
 		} else {
 			// we don't need to change the time
+			libp2p_datastore_record_free(datastore_record);
 			return 1;
 		}
 	}
 	if (!local_node->repo->config->datastore->datastore_put(datastore_record, local_node->repo->config->datastore)) {
 		libp2p_logger_error("journal", "Attempted time_adjust put, but failed.\n");
+		libp2p_datastore_record_free(datastore_record);
 		return 0;
 	}
+	libp2p_datastore_record_free(datastore_record);
 	return 1;
 }
 
@@ -347,57 +364,64 @@ int ipfs_journal_adjust_time(struct JournalToDo* todo, struct IpfsNode* local_no
  * @returns 0 if the caller should not continue looping, <0 on error, >0 on success
  */
 int ipfs_journal_handle_message(const struct StreamMessage* incoming_msg, struct Stream* stream, void* protocol_context) {
+	if (incoming_msg == NULL || incoming_msg->data == NULL || protocol_context == NULL)
+		return -1;
 	struct StreamMessage* msg = NULL;
 	// remove protocol
-	uint8_t *incoming_pos = (uint8_t*) incoming_msg->data;
-	size_t pos_size = incoming_msg->data_size;
-	int second_read = 0;
-	for(int i = 0; i < incoming_msg->data_size; i++) {
+	uint8_t *incoming_pos = NULL;
+	size_t pos_size = 0;
+	for(size_t i = 0; i < incoming_msg->data_size; i++) {
 		if (incoming_msg->data[i] == '\n') {
 			if (incoming_msg->data_size > i + 1) {
-				incoming_pos = (uint8_t *)&incoming_msg->data[i+1];
-				pos_size = incoming_msg->data_size - i;
-				break;
+				incoming_pos = &incoming_msg->data[i+1];
+				pos_size = incoming_msg->data_size - (i + 1);
 			} else {
 				// read next segment from network
-				if (!stream->read(stream->stream_context, &msg, 10)) {
+				if (stream == NULL || !stream->read(stream->stream_context, &msg, 10)) {
 					return -1;
 				}
 				incoming_pos = msg->data;
-				second_read = 1;
+				pos_size = msg->data_size;
 			}
+			break;
 		}
-		libp2p_stream_message_free(msg);
-		msg = NULL;
 	}
+	if (incoming_pos == NULL)
+		return -1;
 	struct IpfsNode* local_node = (struct IpfsNode*)protocol_context;
 	// un-protobuf the message
 	struct JournalMessage* message = NULL;
-	if (!ipfs_journal_message_decode(incoming_pos, pos_size, &message))
+	if (!ipfs_journal_message_decode(incoming_pos, pos_size, &message)) {
+		libp2p_stream_message_free(msg);
 		return -1;
+	}
 	// see if the remote's time is within 5 minutes of now
 	unsigned long long start_time = os_utils_gmtime();
-	long long our_time_diff = start_time - message->current_epoch;
+	long long our_time_diff = (long long)start_time - (long long)message->current_epoch;
 	// NOTE: If our_time_diff is negative, the remote's clock is faster than ours.
 	// if it is positive, our clock is faster than theirs.
 	if ( llabs(our_time_diff) > 300) {
-		if (second_read) {
-			free(incoming_pos);
-		}
+		libp2p_stream_message_free(msg);
 		ipfs_journal_message_free(message);
 		return -1;
 	}
 	struct Libp2pVector* todo_vector = NULL;
-	ipfs_journal_build_todo(local_node, message, &todo_vector);
+	if (!ipfs_journal_build_todo(local_node, message, &todo_vector)) {
+		libp2p_stream_message_free(msg);
+		ipfs_journal_message_free(message);
+		return -1;
+	}
 	// loop through todo items, and do the right thing
 	for(int i = 0; i < todo_vector->total; i++) {
 		struct JournalToDo *curr = (struct JournalToDo*) libp2p_utils_vector_get(todo_vector, i);
+		if (curr == NULL) continue;
 		switch (curr->action) {
 			case (JOURNAL_ENTRY_NEEDED): {
 				// go get a file
 				struct Block* block = NULL;
 				struct Cid* cid = ipfs_cid_new(0, curr->hash, curr->hash_size, CID_DAG_PROTOBUF);
-				if (local_node->exchange->GetBlockAsync(local_node->exchange, cid, &block)) {
+				if (cid != NULL && local_node->exchange != NULL &&
+						local_node->exchange->GetBlockAsync(local_node->exchange, cid, &block)) {
 					// set timestamp (if we got the block already, but we probably didn't)
 					if (block != NULL)
 						ipfs_journal_adjust_time(curr, local_node);
@@ -416,8 +440,12 @@ int ipfs_journal_handle_message(const struct StreamMessage* incoming_msg, struct
 			break;
 		}
 	}
+	for (int i = 0; i < todo_vector->total; i++) {
+		ipfs_journal_todo_free((struct JournalToDo*)libp2p_utils_vector_get(todo_vector, i));
+	}
+	libp2p_utils_vector_free(todo_vector);
 	// Update replication peer sync metadata
-	struct SessionContext* session = libp2p_net_connection_get_session_context(stream);
+	struct SessionContext* session = stream != NULL ? libp2p_net_connection_get_session_context(stream) : NULL;
 	if (session != NULL && session->remote_peer_id != NULL && local_node->repo->config->replication != NULL) {
 		struct Libp2pPeer* peer = libp2p_peerstore_get_peer(local_node->peerstore,
 			(unsigned char*)session->remote_peer_id, strlen(session->remote_peer_id));
@@ -434,9 +462,7 @@ int ipfs_journal_handle_message(const struct StreamMessage* incoming_msg, struct
 	}
 
 	ipfs_journal_message_free(message);
-
-	if (second_read)
-		free(incoming_pos);
+	libp2p_stream_message_free(msg);
 	return 1;
 }
 
