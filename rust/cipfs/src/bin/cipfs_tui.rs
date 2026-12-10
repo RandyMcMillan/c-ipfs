@@ -105,19 +105,13 @@ fn main() -> io::Result<()> {
 }
 
 fn run_demo() -> io::Result<()> {
-    let client = demo::DemoClient;
     let mut app = demo::demo_app();
 
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
-    let mut last_refresh = Instant::now() - REFRESH;
     let result = loop {
-        if last_refresh.elapsed() >= REFRESH {
-            app.on_tick(&client);
-            last_refresh = Instant::now();
-        }
         terminal.draw(|f| cipfs::tui::draw(f, &mut app))?;
 
         if event::poll(Duration::from_millis(200))? {

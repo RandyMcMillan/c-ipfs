@@ -420,7 +420,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &mut App) {
             "",
             "  Tab / 1-4   switch tabs (Node / Swarm / Pubsub / Logs)",
             "  j / k       scroll the active list (messages, logs)",
-            "  l / s / f   logs: cycle severity floor / source tag / follow",
+            "  l / s / f   logs: level floor / source tag / follow",
             "  ?           toggle this help",
             "  q           quit",
             "",

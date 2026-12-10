@@ -27,9 +27,12 @@ pub const VIEWS: [(&str, Tab, bool); 5] = [
     ("help", Tab::Node, true),
 ];
 
-const CELL_W: f64 = 10.0;
-const CELL_H: f64 = 20.0;
-const FONT_SIZE: u32 = 15;
+// DejaVu Sans Mono advances 1233/2048 em (9.633px at 16px). Matching the
+// grid to the font's natural advance keeps borders flush even in renderers
+// that ignore SVG textLength (e.g. librsvg / rsvg-convert).
+const CELL_W: f64 = 9.633;
+const CELL_H: f64 = 21.0;
+const FONT_SIZE: u32 = 16;
 const PAD_X: f64 = 16.0;
 const TITLE_H: f64 = 34.0;
 const PAD_BOTTOM: f64 = 14.0;
