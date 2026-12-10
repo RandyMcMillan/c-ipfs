@@ -16,6 +16,11 @@
 # is observable live from any nostr client or any mesh peer. This is the
 # "logging propagation we actually use" convention for multi-machine runs.
 #
+# Set PIPE_DEBUG=1 to also tail the local daemon's raw debug log onto
+# gossipsub topic cipfs-ops-debug during channel 3 (watch live with:
+#   API=127.0.0.1:5511 ./scripts/log-gossip.sh follow cipfs-ops-debug
+# ).
+#
 # Needs: network, nak (NAK env or PATH), ssh access to DROPLET_SSH running a
 # c-ipfs daemon with the API on its loopback:5011. Not hermetic — manual /
 # multi-machine runs only, not CI.
@@ -40,6 +45,8 @@ FAILURES=0
 WORK="$(mktemp -d)"
 SUB_PID=""
 DAEMON_STARTED=""
+DEBUG_PIPE_PID=""
+PIPE_DEBUG="${PIPE_DEBUG:-0}"
 
 say() { echo "== $*"; }
 
@@ -60,6 +67,10 @@ check() {  # check <name> <0-or-1>
 
 cleanup() {
     [ -n "$SUB_PID" ] && kill "$SUB_PID" 2>/dev/null
+    if [ -n "$DEBUG_PIPE_PID" ]; then
+        pkill -P "$DEBUG_PIPE_PID" 2>/dev/null
+        kill "$DEBUG_PIPE_PID" 2>/dev/null
+    fi
     [ -n "$DAEMON_STARTED" ] && curl -s -X POST "localhost:5511/api/v0/shutdown" >/dev/null 2>&1
     rm -rf "$WORK"
 }
@@ -120,6 +131,11 @@ EOF
 "$IPFS_BIN" daemon > "$WORK/daemon.log" 2>&1 &
 DAEMON_STARTED=1
 sleep 5
+if [ "$PIPE_DEBUG" = "1" ]; then
+    say "piping local daemon.log -> gossipsub topic cipfs-ops-debug (watch: API=127.0.0.1:5511 ./scripts/log-gossip.sh follow cipfs-ops-debug)"
+    API=127.0.0.1:5511 bash "${REPO_ROOT}/scripts/log-gossip.sh" publish cipfs-ops-debug "$WORK/daemon.log" >/dev/null 2>&1 &
+    DEBUG_PIPE_PID=$!
+fi
 DID=$(ssh -o ConnectTimeout=8 "$DROPLET_SSH" "curl -s -X POST $DROPLET_API/api/v0/id" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['ID'])" 2>/dev/null)
 [ -n "$DID" ] && R=1 || R=0
 check "droplet identity via ssh" "$R"
