@@ -1,5 +1,7 @@
 #pragma once
 
+struct NostrKey;
+
 /**
  * Nostr hybrid protocol CLI.
  * Subcommands: publish, repo, patch, issue
@@ -7,20 +9,37 @@
 int ipfs_nostr(int argc, char** argv);
 
 /**
- * Relay-directory export (docs/PLAN_NOSTR_CRAWLER.md phase 3): render the
- * scored crawl catalog into <repo>/nostr/crawl-export/ (relays.json +
- * index.html), import the directory through an offline node, write
- * <repo>/nostr/relay-directory.car, and optionally publish the repo's IPNS
- * name at the root. Implemented in cmd/ipfs/crawl_export.c — separate TU
- * from nostr/crawl.c because the node-side headers cannot share a unit
- * with crawl.c's c-libnostr headers (duplicate struct MultiAddress).
- * @param repo_path repo home (IPFS_PATH)
- * @param publish nonzero to publish /ipns/self -> directory root
- * @param out_cid optional buffer receiving the root CID (base58)
- * @param out_cid_cap capacity of out_cid
+ * Load (or create on first use) the repo home's persistent Nostr identity
+ * at <home>/nostr.key (0600). Shared by `ipfs nostr` and `crawl --publish`.
+ * @param ctx secp256k1 context from ipfs_nostr_context_new()
+ * @param home repo home directory (IPFS_PATH)
+ * @param key output keypair (seckey wiped by caller)
+ * @param out_is_new optional flag set to 1 when a fresh key was generated
  * @returns 1 on success, 0 otherwise
  */
-int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, size_t out_cid_cap);
+int ipfs_cli_nostr_load_identity(void* ctx, const char* home,
+                                 struct NostrKey* key, int* out_is_new);
+
+/**
+ * Relay-directory export (docs/PLAN_NOSTR_CRAWLER.md phase 3): render the
+ * scored crawl catalog into <repo>/nostr/crawl-export/ (relays.json +
+ * relays.yaml + index.html), import the directory through an offline node,
+ * write <repo>/nostr/relay-directory.car, and optionally publish the repo's
+ * IPNS name at the root plus a signed NIP-65 kind-10002 seed directory to
+ * each relay in relays[0..nrelays) (defaulting to wss://offchain.pub).
+ * Implemented in cmd/ipfs/crawl_export.c — separate TU from nostr/crawl.c
+ * because the node-side headers cannot share a unit with crawl.c's
+ * c-libnostr headers (duplicate struct MultiAddress).
+ * @param repo_path repo home (IPFS_PATH)
+ * @param publish nonzero to publish /ipns/self -> directory root + kind 10002
+ * @param out_cid optional buffer receiving the root CID (base58)
+ * @param out_cid_cap capacity of out_cid
+ * @param relays optional Nostr relays to publish the kind-10002 seed list to
+ * @param nrelays number of entries in relays
+ * @returns 1 on success, 0 otherwise
+ */
+int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, size_t out_cid_cap,
+                          const char* const* relays, int nrelays);
 
 /**
  * Relay/network ASMap builder: combines an optional CIDR->ASN prefix table

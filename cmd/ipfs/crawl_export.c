@@ -27,7 +27,15 @@
 #include "ipfs/cid/cid.h"
 #include "ipfs/namesys/publisher.h"
 #include "ipfs/nostr/crawl.h"
+#include "ipfs/nostr/event.h"
+#include "ipfs/nostr/kind.h"
+#include "ipfs/nostr/nostr_client.h"
+#include "ipfs/cmd/ipfs/nostr.h"
+#include "ipfs/crypto/security.h"
 #include "libp2p/utils/vector.h"
+
+#define EXPORT_MAX_HEALTHY 512
+#define EXPORT_MAX_KIND10002_TAGS (NOSTR_MAX_TAGS - 1)
 
 static int export_mkdir_p(const char* dir)
 {
@@ -272,7 +280,141 @@ static int export_write_asmap(FILE* af, const char* catalog_json)
 	return 1;
 }
 
-int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, size_t out_cid_cap)
+/* Collect relay URLs that have passed at least one NIP-11 probe
+ * (uptime_pct > 0), preserving the catalog's score order. Falls back to
+ * every cataloged URL when no probe history exists yet. */
+static int export_collect_healthy(const char* catalog_json, char (*urls)[512], int max_urls)
+{
+	int n = 0;
+	for (int pass = 0; pass < 2 && n == 0; pass++) {
+		const char* p = strstr(catalog_json, "\"relays\":[");
+		if (p == NULL)
+			break;
+		p += strlen("\"relays\":[");
+		while (*p && n < max_urls) {
+			while (*p && (*p == ' ' || *p == ',' || *p == '\n' || *p == '\t'))
+				p++;
+			if (*p != '{')
+				break;
+			const char* obj_start = p;
+			int depth = 0;
+			while (*p) {
+				if (*p == '{') depth++;
+				else if (*p == '}') { depth--; if (depth == 0) { p++; break; } }
+				p++;
+			}
+			size_t obj_len = (size_t)(p - obj_start);
+			char obj[4096];
+			if (obj_len >= sizeof(obj))
+				obj_len = sizeof(obj) - 1;
+			memcpy(obj, obj_start, obj_len);
+			obj[obj_len] = '\0';
+
+			long up = -1;
+			const char* f = strstr(obj, "\"uptime_pct\":");
+			if (f != NULL)
+				up = strtol(f + 13, NULL, 10);
+			if (pass == 0 && up <= 0)
+				continue;
+			f = strstr(obj, "\"url\":\"");
+			if (f == NULL)
+				continue;
+			f += 7;
+			size_t o = 0;
+			while (*f && *f != '"' && o < sizeof(urls[n]) - 1)
+				urls[n][o++] = *f++;
+			urls[n][o] = '\0';
+			if (o > 0)
+				n++;
+		}
+	}
+	return n;
+}
+
+/* Sign and publish a NIP-65 kind-10002 seed directory from the crawl
+ * catalog (plus a kind-1064 pointer to the IPFS/IPNS directory). */
+static void export_publish_seed_directory(const char* repo_path, const char* catalog_json,
+                                          const char* dir_cid_b58,
+                                          const char* const* relays, int nrelays)
+{
+	char (*urls)[512] = calloc(EXPORT_MAX_KIND10002_TAGS, sizeof(*urls));
+	if (urls == NULL)
+		return;
+	int n = export_collect_healthy(catalog_json, urls, EXPORT_MAX_KIND10002_TAGS);
+
+	void* ctx = ipfs_nostr_context_new();
+	struct NostrEvent* ev = (struct NostrEvent*)calloc(1, sizeof(*ev));
+	struct NostrKey key;
+	char* json = (char*)malloc(65536);
+	unsigned char* nbuf = (unsigned char*)malloc(32768);
+	if (ctx == NULL || ev == NULL || json == NULL || nbuf == NULL ||
+	    !ipfs_cli_nostr_load_identity(ctx, repo_path, &key, NULL)) {
+		free(urls);
+		free(ev);
+		free(json);
+		free(nbuf);
+		if (ctx != NULL)
+			ipfs_nostr_context_free(ctx);
+		return;
+	}
+
+	ipfs_nostr_event_init(ev);
+	ipfs_nostr_event_set_kind(ev, NOSTR_KIND_RELAY_LIST_METADATA);
+	ipfs_nostr_event_set_content(ev, "c-ipfs healthy nostr relay seed directory");
+	for (int i = 0; i < n; i++)
+		ipfs_nostr_tags_add(&ev->tags, "r", urls[i]);
+	memcpy(ev->pubkey, key.pubkey, 32);
+
+	int ok = ipfs_nostr_event_commit(ev, nbuf, 32768) &&
+	         ipfs_nostr_event_sign(ctx, &key, ev) &&
+	         ipfs_nostr_event_to_json(ev, json, 65536);
+	if (ok) {
+		printf("%s\n", json);
+		const char* defaults[] = { "wss://offchain.pub" };
+		const char* const* targets = nrelays > 0 ? relays : defaults;
+		int ntargets = nrelays > 0 ? nrelays : 1;
+		int accepted = 0;
+		for (int i = 0; i < ntargets; i++) {
+			int pr = ipfs_nostr_relay_publish(targets[i], json);
+			fprintf(stderr, "crawl: kind-10002 %s: %s\n", targets[i],
+			        pr == 0 ? "published (relay OK)" :
+			        pr == 1 ? "relay rejected the event" : "publish failed (connect/timeout)");
+			if (pr == 0)
+				accepted++;
+		}
+		printf("crawl: kind-10002 seed directory (%d relays) accepted by %d/%d relay(s)\n",
+		       n, accepted, ntargets);
+	} else {
+		fprintf(stderr, "crawl: failed to sign/serialize kind-10002 seed directory\n");
+	}
+
+	if (n > 0) {
+		ipfs_nostr_event_init(ev);
+		ipfs_nostr_event_set_kind(ev, NOSTR_KIND_IPFS_CONTENT);
+		ipfs_nostr_event_set_content(ev, "c-ipfs nostr relay directory");
+		ipfs_nostr_tags_add_cid(&ev->tags, dir_cid_b58);
+		memcpy(ev->pubkey, key.pubkey, 32);
+		if (ipfs_nostr_event_commit(ev, nbuf, 32768) &&
+		    ipfs_nostr_event_sign(ctx, &key, ev) &&
+		    ipfs_nostr_event_to_json(ev, json, 65536)) {
+			const char* defaults[] = { "wss://offchain.pub" };
+			const char* const* targets = nrelays > 0 ? relays : defaults;
+			int ntargets = nrelays > 0 ? nrelays : 1;
+			for (int i = 0; i < ntargets; i++)
+				ipfs_nostr_relay_publish(targets[i], json);
+		}
+	}
+
+	ipfs_crypto_secure_wipe(key.seckey, sizeof(key.seckey));
+	free(urls);
+	free(ev);
+	free(json);
+	free(nbuf);
+	ipfs_nostr_context_free(ctx);
+}
+
+int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, size_t out_cid_cap,
+                          const char* const* relays, int nrelays)
 {
 	if (out_cid && out_cid_cap > 0)
 		out_cid[0] = '\0';
@@ -303,6 +445,21 @@ int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, siz
 	fputc('\n', jf);
 	fclose(jf);
 
+	char yaml_path[1200];
+	snprintf(yaml_path, sizeof(yaml_path), "%s/relays.yaml", dir);
+	FILE* yf = fopen(yaml_path, "wb");
+	if (yf != NULL) {
+		char (*healthy)[512] = calloc(EXPORT_MAX_HEALTHY, sizeof(*healthy));
+		if (healthy != NULL) {
+			int nhealthy = export_collect_healthy(catalog, healthy, EXPORT_MAX_HEALTHY);
+			fprintf(yf, "# c-ipfs healthy relay seed list (%d relays)\n", nhealthy);
+			for (int i = 0; i < nhealthy; i++)
+				fprintf(yf, "- %s\n", healthy[i]);
+			free(healthy);
+		}
+		fclose(yf);
+	}
+
 	char html_path[1200];
 	snprintf(html_path, sizeof(html_path), "%s/index.html", dir);
 	FILE* hf = fopen(html_path, "wb");
@@ -323,15 +480,16 @@ int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, siz
 		fclose(af);
 	}
 
-	free(catalog);
 	if (!rows) {
 		fprintf(stderr, "crawl: catalog JSON had no relay rows\n");
+		free(catalog);
 		return 0;
 	}
 
 	struct IpfsNode* node = NULL;
 	if (!ipfs_node_offline_new(repo_path, &node)) {
 		fprintf(stderr, "crawl: cannot open repo at %s\n", repo_path);
+		free(catalog);
 		return 0;
 	}
 	struct HashtableNode* root = NULL;
@@ -394,8 +552,10 @@ int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, siz
 			               : "local record only; start the daemon to announce");
 		else
 			fprintf(stderr, "crawl: name publish failed\n");
+		export_publish_seed_directory(repo_path, catalog, b58, relays, nrelays);
 	}
 
+	free(catalog);
 	ipfs_node_free(node);
 	return 1;
 }

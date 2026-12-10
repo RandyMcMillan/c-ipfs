@@ -42,3 +42,81 @@ int test_nostr_crawl_source_parsing(void)
 	}
 	return 1;
 }
+
+static int expect_seed_urls(const char* label, const char* text,
+                            size_t nexpect, const char* const* expect)
+{
+	char** urls = NULL;
+	size_t count = 0;
+	if (!ipfs_nostr_crawl_parse_seed_text(text, strlen(text), &urls, &count)) {
+		fprintf(stderr, "%s: parse_seed_text returned 0\n", label);
+		return 0;
+	}
+	int ok = count == nexpect;
+	for (size_t i = 0; ok && i < nexpect; i++) {
+		if (strcmp(urls[i], expect[i]) != 0) {
+			fprintf(stderr, "%s: urls[%zu] = '%s', expected '%s'\n",
+			        label, i, urls[i], expect[i]);
+			ok = 0;
+		}
+	}
+	if (!ok && count == nexpect)
+		fprintf(stderr, "%s: count = %zu, expected %zu\n", label, count, nexpect);
+	ipfs_nostr_crawl_free_string_list(urls, count);
+	return ok;
+}
+
+int test_nostr_crawl_seeder_parse(void)
+{
+	{
+		const char* json =
+		    "{\"generated_at\":1700000000,\"relays\":["
+		    "{\"url\":\"wss://nos.lol\",\"uptime_pct\":100},"
+		    "{\"url\":\"wss://relay.damus.io/\",\"uptime_pct\":90},"
+		    "{\"url\":\"wss://10.0.0.1\",\"uptime_pct\":100},"
+		    "{\"url\":\"https://nos.lol\"}]}";
+		const char* expect[] = { "wss://nos.lol", "wss://relay.damus.io" };
+		if (!expect_seed_urls("relays.json", json, 2, expect))
+			return 0;
+	}
+	{
+		const char* ev =
+		    "{\"id\":\"0000000000000000000000000000000000000000000000000000000000000000\","
+		    "\"pubkey\":\"0000000000000000000000000000000000000000000000000000000000000000\","
+		    "\"created_at\":1700000000,\"kind\":10002,\"tags\":["
+		    "[\"r\",\"wss://offchain.pub\"],"
+		    "[\"r\",\"wss://nos.lol/\",\"read\"],"
+		    "[\"r\",\"wss://192.168.1.9\"],"
+		    "[\"p\",\"0000000000000000000000000000000000000000000000000000000000000000\"]],"
+		    "\"content\":\"\",\"sig\":\"\"}";
+		const char* expect[] = { "wss://offchain.pub", "wss://nos.lol" };
+		if (!expect_seed_urls("kind-10002", ev, 2, expect))
+			return 0;
+	}
+	{
+		const char* json =
+		    "{\"urls\":[\"wss:\\/\\/relay.primal.net\",\"wss://100.64.0.1\"],"
+		    "\"relays\":{\"wss://nostr.mom\":{},\"wss://eden.nostr.land\":{\"read\":true}}}";
+		const char* expect[] = {
+			"wss://relay.primal.net", "wss://nostr.mom", "wss://eden.nostr.land"
+		};
+		if (!expect_seed_urls("urls+relays-map", json, 3, expect))
+			return 0;
+	}
+	{
+		const char* yaml =
+		    "# c-ipfs seeds\n"
+		    "- wss://nos.lol/\n"
+		    "wss://relay.damus.io,37.139.10.2,US\n"
+		    "nos.lol\n"
+		    "wss://172.16.0.4\n";
+		const char* expect[] = { "wss://nos.lol", "wss://relay.damus.io" };
+		if (!expect_seed_urls("flat-yaml", yaml, 2, expect))
+			return 0;
+	}
+	{
+		if (!expect_seed_urls("empty", "  \n# nothing here\n", 0, NULL))
+			return 0;
+	}
+	return 1;
+}

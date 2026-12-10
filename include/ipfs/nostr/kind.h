@@ -34,6 +34,11 @@
 #define NOSTR_KIND_IPFS_PIN_REQUEST  1066  /* Request pin for CID */
 #define NOSTR_KIND_IPFS_PIN_CONFIRM  1067  /* Confirm pin for CID */
 
+/* Nostr relay discovery kinds (NIP-65 / NIP-66) */
+#define NOSTR_KIND_RELAY_LIST_METADATA 10002 /* NIP-65 relay list ("r" tags) */
+#define NOSTR_KIND_RELAY_MONITORING    10166 /* NIP-66 relay monitor announcement */
+#define NOSTR_KIND_RELAY_DISCOVERY     30166 /* NIP-66 relay discovery ("r" tags) */
+
 /* PIP / NIP-PIP transfer kinds (39076-39082) */
 #define NOSTR_KIND_PIP_ACK           39076 /* Transfer ACK / NAK */
 #define NOSTR_KIND_PIP_REQUEST       39077 /* Transfer request */

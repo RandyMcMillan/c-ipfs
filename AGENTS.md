@@ -154,11 +154,16 @@ for DMs. Multi-relay publish and per-relay OK parsing are in
 ### Crawler, ASMap, and multi-machine make targets
 
 Relay crawler (default merges 57 embedded seeds + `<repo>/nostr/relays.yaml`
-+ online lists + prior LMDB catalog; `--discover` streams r-tags on
-`--max-active-relays`, default 50):
++ `--seeder` sources + online lists + prior LMDB catalog; `--discover`
+streams r-tags on `--max-active-relays`, default 50). Repeatable `--seeder`
+accepts a local `relays.yaml`/`relays.json`, an HTTP(S) URL, `/ipfs/<cid>` or
+`/ipns/<id>` paths (via the running daemon API), or a `ws(s)://` relay
+(queried for kinds 10002/30166/10166). `--export` writes `relays.json`,
+`relays.yaml`, `index.html`, and `asmap.json`; `--publish` also IPNS-publishes
+the root and signs + publishes a NIP-65 kind-10002 seed list to `--relay`:
 
 ```bash
-make crawl CRAWL_ARGS='--offline --workers 16'
+make crawl CRAWL_ARGS='--offline --workers 16 --seeder ws://209.38.92.146:7777'
 ```
 
 Relay ASMap (`<repo>/nostr/asmap.json` + Bitcoin Core binary `asmap.raw`;

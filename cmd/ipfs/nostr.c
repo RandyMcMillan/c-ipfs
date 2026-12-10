@@ -3,12 +3,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <secp256k1.h>
 #include <secp256k1_schnorrsig.h>
 #include <curl/curl.h>
 
 #include "ipfs/cmd/ipfs/nostr.h"
+#include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/http_request.h"
+#include "ipfs/importer/exporter.h"
 #include "ipfs/crypto/security.h"
 #include "ipfs/nostr/crawl.h"
 #include "ipfs/nostr/event.h"
@@ -138,12 +142,18 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "                                   (scripts/nostr-logpipe.sh reassembly)\n");
     fprintf(out, "  crawl [--relays <file>] [--shitlist <file>] [--workers N]\n");
     fprintf(out, "        [--timeout <ms>] [--limit N] [--discover] [--no-ingest]\n");
-    fprintf(out, "        [--offline|--online] [--max-active-relays N]\n");
-    fprintf(out, "        [--report] [--export] [--publish]\n");
+    fprintf(out, "        [--seeder <src>]... [--offline|--online] [--max-active-relays N]\n");
+    fprintf(out, "        [--report] [--export] [--publish] [--relay <url>]...\n");
     fprintf(out, "                                   Harvest NIP-11 docs into the LMDB\n");
     fprintf(out, "                                   catalog (embedded 57 seeds + repo\n");
-    fprintf(out, "                                   nostr/relays.yaml + online lists +\n");
-    fprintf(out, "                                   prior catalog; --offline skips online);\n");
+    fprintf(out, "                                   nostr/relays.yaml + --seeder sources +\n");
+    fprintf(out, "                                   online lists + prior catalog;\n");
+    fprintf(out, "                                   --offline skips online lists);\n");
+    fprintf(out, "                                   --seeder accepts a local file, an\n");
+    fprintf(out, "                                   http(s) relays.json/relays.yaml URL,\n");
+    fprintf(out, "                                   a ws(s) relay (REQ kinds 10002/30166/\n");
+    fprintf(out, "                                   10166), or /ipfs/<cid>[/relays.json] /\n");
+    fprintf(out, "                                   /ipns/<id>/relays.json (daemon API);\n");
     fprintf(out, "                                   --discover streams per-relay REQ on up\n");
     fprintf(out, "                                   to --max-active-relays (default 50),\n");
     fprintf(out, "                                   probes new relays and ingests events\n");
@@ -152,9 +162,12 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "                                   --report prints the scored catalog\n");
     fprintf(out, "                                   (uptime %% / latency / events); --export\n");
     fprintf(out, "                                   renders the directory (relays.json +\n");
-    fprintf(out, "                                   index.html), imports it, writes\n");
-    fprintf(out, "                                   nostr/relay-directory.car; --publish\n");
-    fprintf(out, "                                   also points /ipns/self at the root\n");
+    fprintf(out, "                                   relays.yaml + index.html), imports it,\n");
+    fprintf(out, "                                   writes nostr/relay-directory.car;\n");
+    fprintf(out, "                                   --publish also points /ipns/self at the\n");
+    fprintf(out, "                                   root and signs+publishes a NIP-65 kind\n");
+    fprintf(out, "                                   10002 seed list to --relay (default\n");
+    fprintf(out, "                                   wss://offchain.pub)\n");
     fprintf(out, "  asmap [--prefix-map <csv>] [--output <asmap.json>] [--raw <asmap.raw>]\n");
     fprintf(out, "        [--lookup <ip>]            Build the relay AS-diversity map from the\n");
     fprintf(out, "                                   crawl catalog + optional CIDR,ASN table\n");
@@ -451,6 +464,92 @@ static int negsync_push_cb(const char *event_json, void *vctx) {
 	return 0;
 }
 
+int ipfs_cli_nostr_load_identity(void* ctx, const char* home,
+                                 struct NostrKey* key, int* out_is_new)
+{
+    if (ctx == NULL || home == NULL || key == NULL)
+        return 0;
+    if (out_is_new != NULL)
+        *out_is_new = 0;
+    char identity_path[1200];
+    snprintf(identity_path, sizeof(identity_path), "%s/nostr.key", home);
+    char stored[80] = {0};
+    FILE *kf = fopen(identity_path, "rb");
+    int loaded = 0;
+    if (kf != NULL) {
+        if (fread(stored, 1, sizeof(stored) - 1, kf) > 0)
+            loaded = ipfs_nostr_key_from_hex(ctx, stored, key);
+        fclose(kf);
+    }
+    if (loaded)
+        return 1;
+    if (!ipfs_nostr_key_generate(ctx, key)) {
+        fprintf(stderr, "Error: failed to generate key\n");
+        return 0;
+    }
+    char hex_tmp[65];
+    hex_encode(key->seckey, 32, hex_tmp, sizeof(hex_tmp));
+    hex_tmp[64] = '\0';
+    kf = fopen(identity_path, "wb");
+    if (kf != NULL) {
+        fchmod(fileno(kf), 0600);
+        fwrite(hex_tmp, 1, 64, kf);
+        fclose(kf);
+        if (out_is_new != NULL)
+            *out_is_new = 1;
+    }
+    ipfs_crypto_secure_wipe(hex_tmp, sizeof(hex_tmp));
+    return 1;
+}
+
+/* Materialize a /ipfs/... or /ipns/... --seeder path into a temporary file
+ * so crawl.c's file loader can parse it without pulling node headers into
+ * the c-libnostr translation unit. Uses the running daemon's API when
+ * available (bitswap + IPNS over the network), else the local blockstore. */
+static char* nostr_seeder_ipfs_to_temp(struct IpfsNode* node, const char* src)
+{
+    char tmpl[] = "/tmp/c-ipfs-seeder-XXXXXX";
+    int fd = mkstemp(tmpl);
+    if (fd < 0)
+        return NULL;
+    FILE* out = fdopen(fd, "wb");
+    if (out == NULL) {
+        close(fd);
+        unlink(tmpl);
+        return NULL;
+    }
+    int ok = 0;
+    /* /ipfs/<cid>[/path]: local blockstore first (exporter_walk_path takes
+     * "<cid>[/path]" without the "/ipfs/" prefix); daemon API on miss so
+     * remote blocks still come over bitswap. */
+    if (strncmp(src, "/ipfs/", 6) == 0)
+        ok = ipfs_exporter_cat_path(node, src + 6, out);
+    if (!ok && node->mode == MODE_API_AVAILABLE) {
+        freopen(tmpl, "wb", out);
+        struct HttpRequest* req = ipfs_core_http_request_new();
+        if (req != NULL) {
+            req->command = "cat";
+            req->arguments = libp2p_utils_vector_new(1);
+            libp2p_utils_vector_add(req->arguments, (void*)src);
+            char* data = NULL;
+            size_t data_len = 0;
+            if (ipfs_core_http_request_post(node, req, &data, &data_len, "", 0) &&
+                (data != NULL || data_len == 0)) {
+                ok = data_len == 0 || fwrite(data, 1, data_len, out) == data_len;
+            }
+            free(data);
+            ipfs_core_http_request_free(req);
+        }
+    }
+    if (fclose(out) != 0)
+        ok = 0;
+    if (!ok) {
+        unlink(tmpl);
+        return NULL;
+    }
+    return strdup(tmpl);
+}
+
 int ipfs_nostr(int argc, char** argv) {
     void *ctx;
     struct NostrKey key;
@@ -493,33 +592,12 @@ int ipfs_nostr(int argc, char** argv) {
          * first use — events from this node share a stable pubkey instead
          * of a fresh random identity per invocation */
         char *home = ipfs_repo_get_home_directory(argc, argv);
-        snprintf(identity_path, sizeof(identity_path), "%s/nostr.key", home);
-        char stored[80] = {0};
-        FILE *kf = fopen(identity_path, "rb");
-        int loaded = 0;
-        if (kf != NULL) {
-            if (fread(stored, 1, sizeof(stored) - 1, kf) > 0)
-                loaded = ipfs_nostr_key_from_hex(ctx, stored, &key);
-            fclose(kf);
+        if (!ipfs_cli_nostr_load_identity(ctx, home, &key, &identity_is_new)) {
+            ipfs_nostr_context_free(ctx);
+            return 0;
         }
-        if (!loaded) {
-            if (!ipfs_nostr_key_generate(ctx, &key)) {
-                fprintf(stderr, "Error: failed to generate key\n");
-                ipfs_nostr_context_free(ctx);
-                return 0;
-            }
-            char hex_tmp[65];
-            hex_encode(key.seckey, 32, hex_tmp, sizeof(hex_tmp));
-            hex_tmp[64] = '\0';
-            kf = fopen(identity_path, "wb");
-            if (kf != NULL) {
-                fchmod(fileno(kf), 0600);
-                fwrite(hex_tmp, 1, 64, kf);
-                fclose(kf);
-                identity_is_new = 1;
-            }
-            ipfs_crypto_secure_wipe(hex_tmp, sizeof(hex_tmp));
-        }
+        if (identity_is_new)
+            snprintf(identity_path, sizeof(identity_path), "%s/nostr.key", home);
     }
     hex_encode(key.seckey, 32, seckey_hex, sizeof(seckey_hex));
     seckey_hex[64] = '\0';
@@ -1108,10 +1186,44 @@ int ipfs_nostr(int argc, char** argv) {
         if (limit < 1) limit = 1;
         if (max_active < 1) max_active = 50;
         char *home = ipfs_repo_get_home_directory(argc, argv);
+        const char* seeders[16];
+        char* temp_seeders[16] = {0};
+        int nseeders = 0;
+        struct IpfsNode* seeder_node = NULL;
+        for (int i = 2; i < argc - 1 && nseeders < 16; i++) {
+            if (strcmp(argv[i], "--seeder") != 0)
+                continue;
+            const char* src = argv[i + 1];
+            if (strncmp(src, "/ipfs/", 6) == 0 || strncmp(src, "/ipns/", 6) == 0) {
+                if (seeder_node == NULL && !ipfs_node_offline_new(home, &seeder_node)) {
+                    fprintf(stderr, "crawl: cannot open repo %s to read %s\n", home, src);
+                    continue;
+                }
+                char* tmp = nostr_seeder_ipfs_to_temp(seeder_node, src);
+                if (tmp == NULL) {
+                    fprintf(stderr, "crawl: cannot fetch seeder %s\n", src);
+                    continue;
+                }
+                temp_seeders[nseeders] = tmp;
+                seeders[nseeders++] = tmp;
+            } else {
+                seeders[nseeders++] = src;
+            }
+        }
+        if (seeder_node != NULL)
+            ipfs_node_free(seeder_node);
+
         if (has_flag(argc, argv, "--export")) {
+            const char* xrelays[8];
+            int nxrelays = 0;
+            for (int i = 2; i < argc - 1 && nxrelays < 8; i++) {
+                if (strcmp(argv[i], "--relay") == 0)
+                    xrelays[nxrelays++] = argv[i + 1];
+            }
             char root_cid[128] = {0};
             ret = ipfs_cli_crawl_export(home, has_flag(argc, argv, "--publish"),
-                                        root_cid, sizeof(root_cid));
+                                        root_cid, sizeof(root_cid),
+                                        xrelays, nxrelays);
         }
         else if (has_flag(argc, argv, "--report"))
             ret = ipfs_nostr_crawl_report(home);
@@ -1119,10 +1231,18 @@ int ipfs_nostr(int argc, char** argv) {
             ret = ipfs_nostr_crawl_discover(home, relays_file, shitlist_file,
                                             workers, timeout_ms, limit,
                                             !has_flag(argc, argv, "--no-ingest"),
-                                            fetch_online, max_active, NULL, NULL);
+                                            fetch_online, max_active, NULL, NULL,
+                                            seeders, nseeders);
         else
             ret = ipfs_nostr_crawl_run(home, relays_file, shitlist_file,
-                                       workers, timeout_ms, fetch_online, NULL, NULL);
+                                       workers, timeout_ms, fetch_online, NULL, NULL,
+                                       seeders, nseeders);
+        for (int i = 0; i < nseeders; i++) {
+            if (temp_seeders[i] != NULL) {
+                unlink(temp_seeders[i]);
+                free(temp_seeders[i]);
+            }
+        }
     }
     else if (strcmp(subcmd, "asmap") == 0) {
         char *home = ipfs_repo_get_home_directory(argc, argv);

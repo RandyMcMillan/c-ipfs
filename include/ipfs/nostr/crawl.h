@@ -27,6 +27,9 @@
  * @param fetch_online nonzero to merge the online bootstrap lists (bitchat
  *        CSV + sesseor TXT) when relays_file is NULL
  * @param out_ok/out_total optional outcome counts (relays stored / attempted)
+ * @param seeders/nseeders optional --seeder sources (local file, http(s)
+ *        relays.json/relays.yaml, or ws(s) Nostr relay queried for kinds
+ *        10002/30166/10166); merged after built-in/repo seeds
  * @returns 1 when at least one relay document was fetched and stored, 0 otherwise
  */
 int ipfs_nostr_crawl_run(const char* repo_path,
@@ -36,7 +39,9 @@ int ipfs_nostr_crawl_run(const char* repo_path,
                          long timeout_ms,
                          int fetch_online,
                          int* out_ok,
-                         int* out_total);
+                         int* out_total,
+                         const char* const* seeders,
+                         int nseeders);
 
 /**
  * Print the persisted crawl catalog (url, software, name, age) to stdout.
@@ -63,6 +68,7 @@ int ipfs_nostr_crawl_report(const char* repo_path);
  * @param max_active cap on concurrent websocket harvest relays (default 50);
  *        relays beyond the cap are still NIP-11 probed if not yet cataloged
  * @param out_new/out_candidates optional counts (relays stored / harvested)
+ * @param seeders/nseeders optional --seeder sources (same as ipfs_nostr_crawl_run)
  * @returns 1 when ≥1 new relay was probed+stored, or the harvest completed
  *          with nothing new to probe; 0 on operational failure or when
  *          candidates were found but every probe failed
@@ -77,7 +83,9 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
                               int fetch_online,
                               int max_active,
                               int* out_new,
-                              int* out_candidates);
+                              int* out_candidates,
+                              const char* const* seeders,
+                              int nseeders);
 
 /**
  * Parse one bootstrap-list line (YAML "- url", CSV "url,...", bare host, or
@@ -85,6 +93,28 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
  * IPv4 hosts (gnostr relay_io semantics). Returns 1 on success.
  */
 int crawl_parse_relay_line(const char* line, char* out, size_t out_size);
+
+/**
+ * Parse a seeder payload into a deduplicated list of canonical relay URLs.
+ * Accepts relays.json ({"relays":[{"url":...}]} or {"urls":[...]}), signed
+ * NIP-65/NIP-66 event JSON (["r"|"d", url] tags), {"relays":{"url":{...}}},
+ * or flat YAML/CSV/host-per-line text. Private/CGNAT IPv4 hosts are rejected.
+ * @param out_urls malloc'd array of malloc'd strings (caller frees via
+ *        ipfs_nostr_crawl_free_string_list); NULL when count is 0
+ * @param out_count number of URLs returned
+ * @returns 1 on parseable input (even if 0 URLs found), 0 on bad arguments
+ */
+int ipfs_nostr_crawl_parse_seed_text(const char* text, size_t len,
+                                     char*** out_urls, size_t* out_count);
+
+void ipfs_nostr_crawl_free_string_list(char** urls, size_t count);
+
+/**
+ * Fetch a --seeder source: ws(s):// (NIP-01 REQ kinds 10002/30166/10166),
+ * http(s):// (GET relays.json / relays.yaml / gateway /ipns/...), or a local
+ * file path. Returns 1 on successful fetch+parse (0 URLs is still success).
+ */
+int ipfs_nostr_crawl_fetch_seeder(const char* source, char*** out_urls, size_t* out_count);
 
 /**
  * Render the persisted catalog (scores included) as the relay-directory

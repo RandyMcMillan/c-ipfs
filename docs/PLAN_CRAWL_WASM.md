@@ -31,16 +31,21 @@ root CID. `syd1` already runs this daily (`00:41` UTC cron), producing
   events (kind 10002 / 30166 / 1064).
 
 **Work to make it first-class and default:**
-1. **`--seeder <source>` (repeatable) on `ipfs nostr crawl` / `--discover`:**
-   accept `https://.../relays.json`, `http(s)://.../ipns/<id>/relays.json`,
-   `/ipfs/<cid>/relays.json`, `/ipns/<id>/relays.json` (via offline/online
-   node `cat`), and `ws(s)://...` (NIP-01 REQ for kind 10002 + NIP-66).
-2. **Publish a signed kind-10002 seed directory on `--publish`:**
-   `crawl_export.c` additionally emits `relays.yaml` (flat URL list) and
-   signs/publishes a NIP-65 kind-10002 event (`r` tags for every healthy
-   relay, score-ordered) so any node subscribed to our relay learns the seed
-   set over Nostr gossip with zero HTTP/GitHub dependency.
-3. **Config `Nostr.Crawler.Seeders`:** default to our IPNS directory +
+1. ✅ **Shipped — `--seeder <source>` (repeatable, up to 16) on `ipfs nostr
+   crawl` / `--discover`:** accepts local `relays.yaml` / `relays.json` files,
+   `https://.../relays.json`, `http(s)://.../ipns/<id>/relays.json` gateway
+   URLs, `/ipfs/<cid>[/relays.json]` and `/ipns/<id>/relays.json` (via the
+   running daemon's API when up, else local `/ipfs/` blockstore), and
+   `ws(s)://...` (NIP-01 REQ for kinds 10002 / 30166 / 10166). All formats
+   pass through `crawl_parse_relay_line` (RFC1918 / CGNAT IPv4 rejected).
+2. ✅ **Shipped — signed kind-10002 seed directory on `crawl --export
+   --publish`:** `crawl_export.c` emits `relays.yaml` (healthy relays,
+   `uptime_pct > 0`, flat `- wss://...` list) alongside `relays.json` +
+   `index.html` + `asmap.json` before importing the directory, then signs and
+   publishes a NIP-65 kind-10002 event (`r` tags for up to 255 healthy relays,
+   score-ordered, signed with `<repo>/nostr.key`) plus a kind-1064 CID
+   announcement to `--relay` targets (default `wss://offchain.pub`).
+3. **Next — Config `Nostr.Crawler.Seeders`:** default to our IPNS directory +
    embedded seeds first; keep the GitHub lists only as an explicit fallback
    (`--online`) rather than the primary source. Record any deliberate
    bootstrap fallback in `docs/INTEROP.md`.
