@@ -1,10 +1,14 @@
-# PLAN_RUST_SPLIT — move `rust/` into its own repository (`RandyMcMillan/cipfs`)
+# PLAN_RUST_SPLIT — move `rust/` into its own repository (`RandyMcMillan/cipfs-rs`)
 
 **Question from the designer (2026-12-10):** revisit moving `./rust` to its
 own repo for restructuring (`cipfs` + `cipfs-sys` convention).
 
-**Recommendation:** **Yes — split it out, immediately after `v0.4.21` is
-published and verified.** Do not split before `v0.4.21` ships: the tag is
+**Naming:** GitHub repository is **`RandyMcMillan/cipfs-rs`**; the crates on
+crates.io keep their existing names **`cipfs`** and **`cipfs-sys`** (and
+`cipfs-tui` if split out later) — `-rs` distinguishes the repo, not the crate.
+
+**Recommendation:** **Yes — split it out, immediately after `v0.4.22` is
+published and verified.** Do not split before `v0.4.22` ships: the tag is
 already cut locally and `syd1` is waiting on a green `Release` run.
 
 ---
@@ -12,7 +16,7 @@ already cut locally and `syd1` is waiting on a green `Release` run.
 ## 1. Why split (and the trade-off)
 
 **Benefits:**
-- **Standard Rust `-sys` layout:** standalone `RandyMcMillan/cipfs`
+- **Standard Rust `-sys` layout:** standalone `RandyMcMillan/cipfs-rs`
   workspace (`cipfs-sys` raw FFI + `cipfs` safe API/CLI + `cipfs-tui`
   ratatui dashboard) with its own docs.rs, semver, CI matrix, and release
   cadence.
@@ -60,8 +64,8 @@ one command away.
 
 ## 3. Phased migration
 
-### Phase 0 — ship `v0.4.21` first (blocker)
-Push `c-multiaddr` → `c-libp2p` → `c-ipfs` + `v0.4.21`; confirm `Release`
+### Phase 0 — ship `v0.4.22` first (blocker)
+Push `c-multiaddr` → `c-libp2p` → `c-ipfs` + `v0.4.22`; confirm `Release`
 assets exist and `syd1` converges (`docs/INFRA.md`).
 
 ### Phase 1 — decouple in-place (non-breaking commits in `c-ipfs`)
@@ -76,7 +80,7 @@ assets exist and `syd1` converges (`docs/INFRA.md`).
    builds and passes all oracle suites using **only** the downloaded
    `libipfs.a` + `CIPFS_BIN_DIR` — a dry run of standalone CI.
 
-### Phase 2 — create `RandyMcMillan/cipfs` with history
+### Phase 2 — create `RandyMcMillan/cipfs-rs` with history
 1. `git subtree split --prefix=rust -b rust-split` (preserves full `rust/`
    history) → push to the new repo.
 2. Restructure the new repo:
@@ -95,13 +99,13 @@ assets exist and `syd1` converges (`docs/INFRA.md`).
   `cgnostr`, `cipfs-tui`), publish `cipfs_<ver>_<os>_<arch>.tar.gz`, run
   `cargo publish -p cipfs-sys` then `-p cipfs`, and fire a Nostr DM receipt
   on success/failure (same pattern as `c-ipfs`).
-- Update `[package.metadata.binstall]` URLs to `RandyMcMillan/cipfs`.
+- Update `[package.metadata.binstall]` URLs to `RandyMcMillan/cipfs-rs`.
 
 ### Phase 4 — cut over `c-ipfs` (one clean commit)
 - Remove `rust/`, `Cargo.mk`, `rust`/`rust-test` targets, `publish-crates`,
   and Rust build steps from `release.yml` (C tarballs keep the 3 C bins +
   `git-remote-ipfs`; `libipfs_*.tar.gz` remains the C embed artifact).
-- Point `README.md` / `AGENTS.md` to `RandyMcMillan/cipfs` for Rust, TUI,
+- Point `README.md` / `AGENTS.md` to `RandyMcMillan/cipfs-rs` for Rust, TUI,
   crates.io, and `cargo binstall`.
 - Update `homebrew-randymcmillan` formula/cask to pull Rust bins from
   `cipfs` releases (or ship separate `cipfs` formula/cask).
