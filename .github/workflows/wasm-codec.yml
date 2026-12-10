@@ -1,0 +1,108 @@
+name: WASM Codec Kit
+
+# Phase A gate (docs/PLAN_LONGTAIL.md §7): compiles the pure C codec kit
+# (varint, multihash, multibase, CIDv0/v1, dag-pb, dag-cbor/dag-json, UnixFS,
+# CAR v1 reader, Bitcoin ASMap) to wasm32 with Emscripten and cross-checks it
+# against multiformats, @ipld/dag-cbor, @ipld/car, and @helia/unixfs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      emsdk_version:
+        description: Pinned emscripten/emsdk Docker tag
+        type: string
+        required: false
+        default: '4.0.10'
+      commit:
+        description: Commit the browser bundle + docs/wasm/index.html to docs/wasm/
+        type: boolean
+        required: false
+        default: false
+  pull_request:
+    paths:
+      - 'wasm/**'
+      - 'cid/**'
+      - 'ipld/**'
+      - 'multibase/**'
+      - 'unixfs/**'
+      - 'merkledag/**'
+      - 'nostr/asmap.c'
+      - 'include/ipfs/nostr/asmap.h'
+      - 'crypto/sha256.c'
+      - 'crypto/base64.c'
+      - 'repo/fsrepo/jsmn.c'
+      - 'helia/wasm-codec-test.mjs'
+      - 'helia/package.json'
+      - 'helia/package-lock.json'
+      - 'test/scripts/test_wasm_codec.sh'
+      - '.github/workflows/wasm-codec.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'wasm/**'
+      - 'ipld/**'
+      - 'helia/wasm-codec-test.mjs'
+      - '.github/workflows/wasm-codec.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  wasm-codec:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: helia/package-lock.json
+
+      - name: Install Helia harness deps
+        working-directory: helia
+        run: npm ci --no-audit --no-fund
+
+      - name: Build WASM codec kit (emscripten/emsdk ${{ inputs.emsdk_version || '4.0.10' }})
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src/wasm \
+            "emscripten/emsdk:${{ inputs.emsdk_version || '4.0.10' }}" \
+            make all
+
+      - name: Run Helia differential gate
+        run: ./test/scripts/test_wasm_codec.sh --skip-build
+
+      - name: Upload WASM codec bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cipfs-codec-wasm
+          path: |
+            wasm/build/cipfs-codec.wasm
+            wasm/build/cipfs-codec-glue.mjs
+            wasm/cipfs-codec.mjs
+            wasm/cipfs-codec.d.ts
+          if-no-files-found: error
+
+      - name: Publish browser playground to docs/wasm
+        if: ${{ inputs.commit && github.ref == 'refs/heads/master' && env.ACT != 'true' }}
+        shell: bash
+        run: |
+          set -e
+          cp wasm/build/cipfs-codec.wasm wasm/build/cipfs-codec-glue.mjs wasm/cipfs-codec.mjs docs/wasm/
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/wasm/
+          if git diff --staged --quiet; then
+            echo "No WASM playground changes to commit."
+          else
+            git commit -m "docs(wasm): publish cipfs-codec WASM playground [skip ci]"
+            git push
+          fi

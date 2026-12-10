@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>c-ipfs WASM Codec Kit</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d;
+    --fg: #e6edf3; --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950; --err: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 12px; color: var(--accent); }
+  p.sub { color: var(--muted); margin: 0 0 24px; }
+  section {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 16px; margin-bottom: 20px;
+  }
+  textarea, input[type="text"] {
+    width: 100%; background: var(--bg); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px; font: inherit; resize: vertical;
+  }
+  button {
+    background: #21262d; color: var(--fg); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 12px; font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  pre {
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+    margin: 8px 0 0; min-height: 20px;
+  }
+  .ok { color: var(--ok); } .err { color: var(--err); } .muted { color: var(--muted); }
+  a { color: var(--accent); }
+  #drop {
+    border: 2px dashed var(--border); border-radius: 8px; padding: 24px;
+    text-align: center; color: var(--muted); cursor: pointer;
+  }
+  #drop.over { border-color: var(--accent); color: var(--fg); }
+</style>
+</head>
+<body>
+<main>
+  <h1>c-ipfs WASM Codec Kit <span id="ver" class="muted"></span></h1>
+  <p class="sub">The verified c-ipfs C codecs compiled to WebAssembly (~95 KiB, no network required).
+    <a href="https://github.com/RandyMcMillan/c-ipfs/tree/master/wasm">Source &amp; docs</a></p>
+
+  <section>
+    <h2>1. DAG-JSON → canonical DAG-CBOR → CIDv1</h2>
+    <textarea id="json" rows="4">{"zeta":[1,2,3],"alpha":"cbor-check"}</textarea>
+    <div class="row">
+      <label>Codec
+        <select id="codec">
+          <option value="113">dag-cbor (0x71)</option>
+          <option value="85">raw (0x55)</option>
+        </select>
+      </label>
+      <button class="primary" id="encode">Encode &amp; hash</button>
+    </div>
+    <pre id="encOut"></pre>
+  </section>
+
+  <section>
+    <h2>2. CAR v1 inspector (drop a .car file)</h2>
+    <div id="drop">Drop a CAR v1 file here, or click to choose<input type="file" id="file" accept=".car" hidden></div>
+    <div class="row">
+      <input type="text" id="catCid" placeholder="CID to cat (defaults to first root)">
+      <button id="catBtn" disabled>cat</button>
+    </div>
+    <pre id="carOut"></pre>
+  </section>
+
+  <section>
+    <h2>3. Bitcoin ASMap builder (asmap.raw)</h2>
+    <textarea id="cidrs" rows="4">10.0.0.0/8,64500
+10.1.0.0/16,64501
+10.1.2.0/24,64502
+192.168.0.0/16,64502
+2001:db8::/32,64510</textarea>
+    <div class="row">
+      <input type="text" id="lookupIp" placeholder="IP to look up" value="10.1.2.55">
+      <button id="lookupBtn">Insert &amp; lookup</button>
+      <button id="dlAsmap">Download asmap.raw</button>
+    </div>
+    <pre id="asmapOut"></pre>
+  </section>
+</main>
+
+<script type="module">
+import { createCipfsCodec } from './cipfs-codec.mjs';
+
+const $ = (id) => document.getElementById(id);
+const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+
+let codec;
+try {
+  codec = await createCipfsCodec();
+  $('ver').textContent = `v${codec.version()}`;
+} catch (err) {
+  $('ver').textContent = 'failed to load WASM — see console';
+  $('ver').className = 'err';
+  console.error(err);
+}
+
+$('encode').onclick = () => {
+  try {
+    const codecId = Number($('codec').value);
+    const cbor = codecId === 113
+      ? codec.dagJsonToCbor($('json').value)
+      : new TextEncoder().encode($('json').value);
+    const cid = codec.cidBuild(1, codecId, codec.sha256(cbor));
+    $('encOut').innerHTML =
+      `<span class="ok">CID:</span> ${cid.toString}\n` +
+      `<span class="ok">Block (${cbor.byteLength} B):</span> ${hex(cbor)}\n` +
+      `<span class="ok">Decoded:</span> ${codecId === 113 ? codec.cborToDagJson(cbor) : '(raw)'}`;
+  } catch (err) {
+    $('encOut').innerHTML = `<span class="err">${err.message}</span>`;
+  }
+};
+
+let store = null;
+$('drop').onclick = () => $('file').click();
+$('drop').ondragover = (e) => { e.preventDefault(); $('drop').classList.add('over'); };
+$('drop').ondragleave = () => $('drop').classList.remove('over');
+$('drop').ondrop = (e) => {
+  e.preventDefault();
+  $('drop').classList.remove('over');
+  if (e.dataTransfer.files[0]) loadCar(e.dataTransfer.files[0]);
+};
+$('file').onchange = () => { if ($('file').files[0]) loadCar($('file').files[0]); };
+
+async function loadCar(file) {
+  try {
+    if (store) store.free();
+    store = codec.openStore();
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const res = store.importCar(buf);
+    $('catCid').value = res.roots[0] || '';
+    $('catBtn').disabled = false;
+    const links = res.roots[0] ? store.ls(res.roots[0]) : [];
+    $('carOut').innerHTML =
+      `<span class="ok">Imported ${res.blocks} blocks from ${file.name}</span>\n` +
+      `Roots:\n${res.roots.join('\n') || '(none)'}\n` +
+      (links.length ? `\nRoot links:\n${links.map((l) => `${l.Name || '(chunk)'}  ${l.Hash}  ${l.Size} B`).join('\n')}` : '');
+  } catch (err) {
+    $('carOut').innerHTML = `<span class="err">${err.message}</span>`;
+  }
+}
+
+$('catBtn').onclick = () => {
+  try {
+    const bytes = store.cat($('catCid').value.trim());
+    const text = new TextDecoder().decode(bytes);
+    $('carOut').textContent = `(${bytes.byteLength} bytes)\n${text}`;
+  } catch (err) {
+    $('carOut').innerHTML = `<span class="err">${err.message}</span>`;
+  }
+};
+
+let lastAsmap = null;
+function buildAsmap() {
+  const m = codec.asmapNew();
+  for (const line of $('cidrs').value.split('\n')) {
+    const t = line.trim();
+    if (!t || t.startsWith('#')) continue;
+    const [cidr, asn] = t.split(',').map((s) => s.trim());
+    m.insertCidr(cidr, Number(asn));
+  }
+  lastAsmap = m.encodeRaw();
+  return m;
+}
+
+$('lookupBtn').onclick = () => {
+  try {
+    const m = buildAsmap();
+    const asn = m.lookup($('lookupIp').value.trim());
+    m.free();
+    $('asmapOut').innerHTML =
+      `<span class="ok">ASN:</span> ${asn}\n<span class="ok">asmap.raw (${lastAsmap.byteLength} B):</span> ${hex(lastAsmap)}`;
+  } catch (err) {
+    $('asmapOut').innerHTML = `<span class="err">${err.message}</span>`;
+  }
+};
+
+$('dlAsmap').onclick = () => {
+  try {
+    if (!lastAsmap) buildAsmap().free();
+    const url = URL.createObjectURL(new Blob([lastAsmap], { type: 'application/octet-stream' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: 'asmap.raw' });
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (err) {
+    $('asmapOut').innerHTML = `<span class="err">${err.message}</span>`;
+  }
+};
+</script>
+</body>
+</html>

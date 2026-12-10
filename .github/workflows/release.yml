@@ -611,6 +611,91 @@ jobs:
         shell: bash
         run: gh release upload "$TAG" dist/*.pkg dist/*.pkg.sha256 dist/*.pkg.sig dist/*.pkg.pem dist/*.dmg dist/*.dmg.sha256 dist/*.dmg.sig dist/*.dmg.pem --clobber
 
+  # WASM Phase A codec kit (docs/PLAN_LONGTAIL.md §7): emcc build -> Helia
+  # differential gate -> cosign-signed cipfs-codec_<ver>_wasm.tar.gz plus the
+  # raw .wasm/.mjs/.d.ts assets for direct browser / gateway loading.
+  build-wasm:
+    needs: [verify, create-release]
+    if: startsWith(github.ref, 'refs/tags/')
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ needs.verify.outputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+          submodules: recursive
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: helia/package-lock.json
+
+      - name: Install Helia harness deps
+        working-directory: helia
+        run: npm ci --no-audit --no-fund
+
+      - name: Build WASM codec kit (emscripten/emsdk:4.0.10)
+        run: docker run --rm -v "$PWD:/src" -w /src/wasm emscripten/emsdk:4.0.10 make all
+
+      - name: Run Helia differential gate
+        run: ./test/scripts/test_wasm_codec.sh --skip-build
+
+      - name: Package WASM codec tarball + checksum
+        shell: bash
+        run: |
+          set -e
+          pkg="cipfs-codec_${VERSION}_wasm"
+          mkdir -p "dist/$pkg"
+          cp wasm/build/cipfs-codec.wasm wasm/build/cipfs-codec-glue.mjs \
+             wasm/cipfs-codec.mjs wasm/cipfs-codec.d.ts wasm/README.md LICENSE \
+             "dist/$pkg/"
+          tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+          (cd dist && sha256sum "$pkg.tar.gz" > "$pkg.tar.gz.sha256")
+          ls -lh "dist/$pkg.tar.gz"
+
+      - name: Install cosign (pinned + checksum-verified)
+        shell: bash
+        run: |
+          set -e
+          COSIGN_VERSION=2.4.1
+          asset=cosign-linux-amd64
+          base="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}"
+          curl -fsSLo "$RUNNER_TEMP/$asset" --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 120 "$base/$asset"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 "$base/cosign_checksums.txt" | grep " $asset\$" > "$RUNNER_TEMP/cosign.sha256"
+          test -s "$RUNNER_TEMP/cosign.sha256"
+          (cd "$RUNNER_TEMP" && sha256sum -c cosign.sha256)
+          install -m 755 "$RUNNER_TEMP/$asset" "$RUNNER_TEMP/cosign"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Sign WASM artifacts (cosign keyless)
+        shell: bash
+        run: |
+          set -e
+          pkg="cipfs-codec_${VERSION}_wasm"
+          cosign sign-blob --yes \
+            --output-signature "dist/$pkg.tar.gz.sig" \
+            --output-certificate "dist/$pkg.tar.gz.pem" \
+            "dist/$pkg.tar.gz"
+
+      - name: Upload WASM artifacts to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -e
+          pkg="cipfs-codec_${VERSION}_wasm"
+          gh release upload "$TAG" \
+            "dist/$pkg.tar.gz" "dist/$pkg.tar.gz.sha256" "dist/$pkg.tar.gz.sig" "dist/$pkg.tar.gz.pem" \
+            wasm/build/cipfs-codec.wasm wasm/build/cipfs-codec-glue.mjs \
+            wasm/cipfs-codec.mjs wasm/cipfs-codec.d.ts --clobber
+
   # crates.io publish: cipfs-sys then cipfs (the crates.io consumer path
   # downloads the pinned release archive in build.rs — dry-run verified).
   # Skips cleanly when CARGO_REGISTRY_TOKEN is not configured; tolerates

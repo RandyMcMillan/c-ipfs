@@ -123,3 +123,4 @@ cmd/git-remote-ipfs/git-remote-ipfs
 cmd/git-remote-ipfs/git-remote-ipns
 .build-flavor
 rust/target
+wasm/build/
