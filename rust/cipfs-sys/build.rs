@@ -10,7 +10,7 @@ use std::process::Command;
 
 /// The release whose libipfs.a this crate version links by default.
 /// Bumped alongside crate releases.
-const LIBIPFS_RELEASE: &str = "0.4.16";
+const LIBIPFS_RELEASE: &str = "0.4.17";
 
 fn download_pinned_archive() -> PathBuf {
     let asset = match (env::consts::OS, env::consts::ARCH) {
