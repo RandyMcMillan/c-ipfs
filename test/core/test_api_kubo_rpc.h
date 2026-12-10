@@ -10,6 +10,7 @@
 
 #include "ipfs/core/api_kubo_rpc.h"
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/pubsub/pubsub.h"
 
 struct rpc_test_ctx {
     struct IpfsNode* node;
@@ -222,5 +223,132 @@ int test_api_kubo_rpc_config_show_redacted(void)
     }
     ipfs_http_rpc_stop(local_node);
     ipfs_node_free(local_node);
+    return ok;
+}
+
+static int rpc_pubsub_post(unsigned int port, const char* content_type,
+                           const char* body, char* resp, size_t resp_cap)
+{
+    char head[1024];
+    int hl = snprintf(head, sizeof(head),
+                      "POST /api/v0/pubsub/pub?arg=mp-topic HTTP/1.1\r\n"
+                      "Host: 127.0.0.1\r\n"
+                      "Content-Type: %s\r\n"
+                      "Content-Length: %zu\r\n"
+                      "Connection: close\r\n\r\n",
+                      content_type, strlen(body));
+    if (hl <= 0 || (size_t)hl >= sizeof(head))
+        return 0;
+    char req[8192];
+    int n = snprintf(req, sizeof(req), "%s%s", head, body);
+    if (n <= 0 || (size_t)n >= sizeof(req))
+        return 0;
+    return rpc_request((int)port, req, resp, resp_cap);
+}
+
+static int hub_expect_one(uint64_t sid, const char* expect, size_t expect_len)
+{
+    uint8_t* data = NULL;
+    size_t len = 0;
+    char* from = NULL;
+    int64_t r = ipfs_pubsub_local_next(sid, 1500, &data, &len, &from, NULL, NULL);
+    int ok = r == 1 && len == expect_len &&
+             (expect_len == 0 || (data != NULL && memcmp(data, expect, expect_len) == 0));
+    if (!ok)
+        fprintf(stderr, "hub_expect_one: got r=%lld len=%zu, expected len=%zu\n",
+                (long long)r, len, expect_len);
+    free(data);
+    free(from);
+    return ok;
+}
+
+/* Regression for the gnostr-pool/pleblottery soak finding: multi-part
+ * reqwest bodies used to fall back to publishing the raw MIME envelope. */
+int test_api_kubo_rpc_pubsub_multipart(void)
+{
+    const char* ipfs_path = "./tmp/test_api_kubo_rpc_mp";
+    {
+        char cmd[512];
+        snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+        system(cmd);
+    }
+    char* peer_id = NULL;
+    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+        return 0;
+    free(peer_id);
+    struct IpfsNode* node = NULL;
+    if (!ipfs_node_offline_new(ipfs_path, &node))
+        return 0;
+    if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+        ipfs_node_free(node);
+        return 0;
+    }
+    uint64_t sid = ipfs_pubsub_local_subscribe(node, "mp-topic");
+    char bound[128];
+    unsigned int port = 0;
+    int ok = sid != 0 &&
+             ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+             sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+    char resp[4096];
+
+    /* 1. reqwest shape: text field BEFORE the file part, another field AFTER */
+    if (ok) {
+        const char* body =
+            "------reqwest-b\r\n"
+            "Content-Disposition: form-data; name=\"meta\"\r\n\r\n"
+            "ignore-meta\r\n"
+            "------reqwest-b\r\n"
+            "Content-Disposition: form-data; name=\"data\"; filename=\"msg.txt\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n"
+            "hello-reqwest-file\r\n"
+            "------reqwest-b\r\n"
+            "Content-Disposition: form-data; name=\"tail\"\r\n\r\n"
+            "ignore-tail\r\n"
+            "------reqwest-b--\r\n";
+        ok = rpc_pubsub_post(port, "multipart/form-data; boundary=----reqwest-b", body, resp, sizeof(resp)) &&
+             strstr(resp, "200 OK") != NULL &&
+             hub_expect_one(sid, "hello-reqwest-file", strlen("hello-reqwest-file"));
+    }
+
+    /* 2. curl -F data=@file single-part shape */
+    if (ok) {
+        const char* body =
+            "--curl-b\r\n"
+            "Content-Disposition: form-data; name=\"data\"; filename=\"a.bin\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n"
+            "single-file-ok\r\n"
+            "--curl-b--\r\n";
+        ok = rpc_pubsub_post(port, "multipart/form-data; boundary=curl-b", body, resp, sizeof(resp)) &&
+             strstr(resp, "200 OK") != NULL &&
+             hub_expect_one(sid, "single-file-ok", strlen("single-file-ok"));
+    }
+
+    /* 3. malformed multipart (no matching boundary) must 400 and NOT publish */
+    if (ok) {
+        const char* body = "this is not a valid multipart envelope";
+        ok = rpc_pubsub_post(port, "multipart/form-data; boundary=missing-b", body, resp, sizeof(resp)) &&
+             strstr(resp, "400 Bad Request") != NULL;
+        uint8_t* data = NULL;
+        size_t len = 0;
+        if (ok && ipfs_pubsub_local_next(sid, 150, &data, &len, NULL, NULL, NULL) != 0) {
+            fprintf(stderr, "malformed multipart leaked a message into the hub\n");
+            free(data);
+            ok = 0;
+        }
+        free(data);
+    }
+
+    /* 4. raw body still works */
+    if (ok) {
+        const char* body = "raw-body-ok";
+        ok = rpc_pubsub_post(port, "application/octet-stream", body, resp, sizeof(resp)) &&
+             strstr(resp, "200 OK") != NULL &&
+             hub_expect_one(sid, "raw-body-ok", strlen("raw-body-ok"));
+    }
+
+    if (sid)
+        ipfs_pubsub_local_unsubscribe(sid);
+    ipfs_http_rpc_stop(node);
+    ipfs_node_free(node);
     return ok;
 }

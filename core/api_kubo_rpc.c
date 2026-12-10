@@ -106,41 +106,84 @@ static char* read_full_request(int fd, size_t* out_len)
     return buf;
 }
 
-/* multipart/form-data: copy the first part's content (kubo's pubsub pub
- * uploads the message as a file part). Same helpers + limits as api.c's
- * listener (text payloads; NUL bytes in binary parts truncate). */
-static uint8_t* multipart_first_part(char* head, size_t head_len, char* body, size_t body_len, size_t* out_len, char** fname_out)
+/* multipart/form-data: extract the first part's content (kubo's pubsub pub
+ * uploads the message as a file part).
+ * Returns 1 when a part was extracted (including a valid empty part, where
+ * *out_data is non-NULL and *out_len == 0), 0 when the request is not
+ * multipart/form-data, and -1 when it IS multipart but malformed — callers
+ * MUST reject -1 with 400 rather than publishing the raw MIME envelope. */
+static int multipart_first_part(char* head, size_t head_len, char* body, size_t body_len,
+                                uint8_t** out_data, size_t* out_len, char** fname_out)
 {
     const char* ct = header_value(head, head_len, "Content-Type");
     if (!ct || strncasecmp(ct, "multipart/form-data", 19) != 0)
-        return NULL;
+        return 0;
     const char* b = strstr(ct, "boundary=");
     if (!b)
-        return NULL;
+        return -1;
     b += 9;
     char boundary[128];
     size_t i = 0;
     if (*b == '"')
         b++;
-    while (b[i] && b[i] != '"' && b[i] != '\r' && b[i] != '\n' && b[i] != ';' && i < sizeof(boundary) - 1) {
+    while (b[i] && b[i] != '"' && b[i] != '\r' && b[i] != '\n' && b[i] != ';' && b[i] != ' ' && i < sizeof(boundary) - 1) {
         boundary[i] = b[i];
         i++;
     }
     boundary[i] = '\0';
     if (i == 0)
-        return NULL;
-    char* content = boundary_find(body, boundary, fname_out, NULL);
-    if (!content || content < body || (size_t)(content - body) >= body_len)
-        return NULL;
-    size_t clen = boundary_size(content, boundary, body_len - (size_t)(content - body));
-    if (clen == 0)
-        return NULL;
-    uint8_t* out = (uint8_t*)malloc(clen);
+        return -1;
+    /* Walk parts: prefer the first file part (filename="..."), matching
+     * kubo's FormFile("data") when a form carries extra text fields before
+     * the file; fall back to the first part when none has a filename. */
+    size_t cursor = 0;
+    char* chosen = NULL;
+    char* chosen_fname = NULL;
+    size_t chosen_len = 0;
+    int parts = 0;
+    while (cursor < body_len) {
+        char* content = boundary_find(body + cursor, boundary, fname_out, NULL);
+        if (!content || content < body || (size_t)(content - body) >= body_len)
+            break;
+        char* part_fname = fname_out != NULL ? *fname_out : NULL;
+        if (fname_out != NULL)
+            *fname_out = NULL;
+        size_t rem = body_len - (size_t)(content - body);
+        size_t clen = boundary_size(content, boundary, rem);
+        if (clen == 0) {
+            /* Distinguish a valid empty part ("\r\n--<boundary>") from a
+             * missing terminator: boundary_size returns 0 for both. */
+            if (rem < 4 + i || memcmp(content, "\r\n--", 4) != 0 ||
+                memcmp(content + 4, boundary, i) != 0) {
+                if (chosen == NULL)
+                    return -1;
+                break;
+            }
+        }
+        parts++;
+        if (chosen == NULL || (chosen_fname == NULL && part_fname != NULL)) {
+            chosen = content;
+            chosen_fname = part_fname;
+            chosen_len = clen;
+        }
+        if (part_fname != NULL)
+            break; /* first file part wins */
+        if (clen == 0)
+            break;
+        cursor = (size_t)(content - body) + clen;
+    }
+    if (parts == 0 || chosen == NULL)
+        return -1;
+    uint8_t* out = (uint8_t*)malloc(chosen_len > 0 ? chosen_len : 1);
     if (!out)
-        return NULL;
-    memcpy(out, content, clen);
-    *out_len = clen;
-    return out;
+        return -1;
+    if (chosen_len > 0)
+        memcpy(out, chosen, chosen_len);
+    if (fname_out != NULL)
+        *fname_out = chosen_fname;
+    *out_data = out;
+    *out_len = chosen_len;
+    return 1;
 }
 
 struct pubsub_sub_thread_arg {
@@ -290,7 +333,8 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
     http_request_from_query(request, query);
 
     /* For POST, attach the body as request data (multipart first part when
-     * the client uploads a file, else the raw body). */
+     * the client uploads a file, else the raw body). Malformed multipart is
+     * rejected with 400 — never fall back to publishing the MIME envelope. */
     if (strcmp(method, "POST") == 0) {
         char* body = find_bytes(line_end + 2, bytes - (size_t)(line_end + 2 - buffer), "\r\n\r\n", 4);
         if (body) {
@@ -299,10 +343,23 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
             size_t body_len = bytes - head_len;
             if (body_len > 0) {
                 char* part_fname = NULL;
-                request->data = multipart_first_part(buffer, head_len, body, body_len, &request->data_size, &part_fname);
-                if (request->data && part_fname != NULL)
-                    request->filename = strdup(part_fname);
-                if (!request->data) {
+                uint8_t* part_data = NULL;
+                int mp = multipart_first_part(buffer, head_len, body, body_len,
+                                              &part_data, &request->data_size, &part_fname);
+                if (mp < 0) {
+                    const char* err_body = "{\"Message\":\"malformed multipart/form-data body\",\"Code\":0,\"Type\":\"error\"}";
+                    send_json_response(client_fd, 400, "application/json",
+                                       (const uint8_t*)err_body, strlen(err_body));
+                    ipfs_core_http_request_free(request);
+                    free(buffer);
+                    close(client_fd);
+                    return;
+                }
+                if (mp > 0) {
+                    request->data = part_data;
+                    if (part_fname != NULL)
+                        request->filename = strdup(part_fname);
+                } else {
                     request->data = (uint8_t*)malloc(body_len);
                     if (request->data) {
                         memcpy(request->data, body, body_len);

@@ -295,15 +295,24 @@ size_t boundary_size(char *str, char *boundary, size_t limit)
 {
 	if (!str || !boundary || limit < 4)
 		return 0;
-	char *p = bin_tok(str, limit, "\r\n--", 4);
-	while (p) {
-		if (strstart(p, boundary)) {
-			if (cstrstart(p + strlen(boundary), "--\r\n")) {
-				p -= 4;
-				return (size_t)(p - str);
+	size_t blen = strlen(boundary);
+	size_t off = 0;
+	while (off + 4 <= limit) {
+		char *p = bin_tok(str + off, limit - off, "\r\n--", 4);
+		if (!p)
+			return 0;
+		size_t after_off = (size_t)(p - str); /* just past "\r\n--" */
+		size_t rem = limit - after_off;
+		if (rem >= blen && memcmp(p, boundary, blen) == 0) {
+			const char *after = p + blen;
+			size_t tail = rem - blen;
+			/* closing "\r\n--<b>--\r\n" (or "--" at EOF) or next part "\r\n--<b>\r\n" */
+			if ((tail >= 2 && memcmp(after, "--", 2) == 0) ||
+			    (tail >= 2 && memcmp(after, "\r\n", 2) == 0)) {
+				return after_off - 4;
 			}
 		}
-		p = bin_tok(p, limit, "\r\n--", 4);
+		off = after_off;
 	}
 	return 0;
 }
@@ -845,7 +854,10 @@ struct HttpRequest* api_build_http_request(struct s_request* req) {
 				}
 			}
 		}
-		// Copy multipart boundary content or raw body into request->data
+		// Copy multipart boundary content or raw body into request->data.
+		// When Content-Type is multipart/form-data, never fall back to the
+		// raw MIME envelope (silent payload corruption on parse failure).
+		int is_multipart = header_value_cmp(req, "Content-Type:", "multipart/form-data") != NULL;
 		if (req->boundary > 0 && req->boundary_size > 0) {
 			request->data = (uint8_t*)malloc(req->boundary_size);
 			if (request->data) {
@@ -854,7 +866,7 @@ struct HttpRequest* api_build_http_request(struct s_request* req) {
 			}
 			if (req->filename != NULL)
 				request->filename = strdup(req->filename);
-		} else if (req->body_size > 0) {
+		} else if (!is_multipart && req->body_size > 0) {
 			request->data = (uint8_t*)malloc(req->body_size);
 			if (request->data) {
 				memcpy(request->data, req->buf + req->body, req->body_size);
@@ -1137,7 +1149,7 @@ void *api_connection_thread (void *ptr)
 			}
 
 			if (req.boundary > 0) {
-				libp2p_logger_error("api", "boundary index = %d, size = %d\n", req.boundary, req.boundary_size);
+				libp2p_logger_debug("api", "boundary index = %d, size = %d\n", req.boundary, req.boundary_size);
 			}
 
 			libp2p_logger_debug("api", "method = '%s'\n"
