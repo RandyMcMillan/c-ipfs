@@ -98,6 +98,13 @@ thing the Rust crawler cannot do: anchor crawl output in IPFS.
    NIP-11 fetch)/`events_seen` (per-relay harvest volume, folded in
    after the discover REQ loop); failed probes upsert minimal records
    keeping the last good document, so uptime history survives bad runs.
+   Probe failures are classified (`crawl_classify_probe`) into `last_error`
+   (`auth` 401/402/403/407, `gone` 404/410/451, `rate-limit` 429, `server`
+   5xx, `http`, `dns`, `tls`, `timeout`, `network`, `bad-doc`), persisted in
+   LMDB + `relays.json`, and surfaced in the `PROBE` column. Per-relay
+   failure lines sit behind `DEBUG_crawl=true`; normal runs print one
+   `crawl: probes: N ok, M failed (...)` summary. `gone`/`dns` relays are
+   excluded from `relays.yaml` and the published kind-10002 seed list.
    `--report` prints UP%/LAT/EVTS/PROBE columns. `ipfs nostr crawl
    --export [--publish]` renders relays.json + index.html into
    <repo>/nostr/crawl-export/, imports the directory through an offline

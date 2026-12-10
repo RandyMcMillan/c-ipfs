@@ -95,6 +95,14 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 int crawl_parse_relay_line(const char* line, char* out, size_t out_size);
 
 /**
+ * Classify a NIP-11 probe outcome (CURLcode as int + HTTP status) into a
+ * short stable token: "" (ok), "auth" (401/402/403/407), "gone" (404/410/451),
+ * "rate-limit" (429), "server" (5xx), "http", "dns", "tls", "timeout", or
+ * "network". Persisted as "last_error" in the catalog and shown in PROBE.
+ */
+const char* crawl_classify_probe(int curl_code, long http_status);
+
+/**
  * Parse a seeder payload into a deduplicated list of canonical relay URLs.
  * Accepts relays.json ({"relays":[{"url":...}]} or {"urls":[...]}), signed
  * NIP-65/NIP-66 event JSON (["r"|"d", url] tags), {"relays":{"url":{...}}},

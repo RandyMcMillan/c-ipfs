@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <curl/curl.h>
 
 #include "ipfs/nostr/crawl.h"
 
@@ -129,6 +130,46 @@ int test_nostr_crawl_seeder_parse(void)
 	{
 		if (!expect_seed_urls("empty", "  \n# nothing here\n", 0, NULL))
 			return 0;
+	}
+	return 1;
+}
+
+int test_nostr_crawl_probe_classify(void)
+{
+	struct {
+		int curl_code;
+		long http_status;
+		const char* expect;
+	} cases[] = {
+		{CURLE_OK, 200, ""},
+		{CURLE_OK, 401, "auth"},
+		{CURLE_OK, 402, "auth"},
+		{CURLE_OK, 403, "auth"},
+		{CURLE_OK, 407, "auth"},
+		{CURLE_OK, 404, "gone"},
+		{CURLE_OK, 410, "gone"},
+		{CURLE_OK, 451, "gone"},
+		{CURLE_OK, 429, "rate-limit"},
+		{CURLE_OK, 500, "server"},
+		{CURLE_OK, 502, "server"},
+		{CURLE_OK, 503, "server"},
+		{CURLE_OK, 530, "server"},
+		{CURLE_OK, 301, "http"},
+		{CURLE_COULDNT_RESOLVE_HOST, 0, "dns"},
+		{CURLE_OPERATION_TIMEDOUT, 0, "timeout"},
+		{CURLE_SSL_CONNECT_ERROR, 0, "tls"},
+		{CURLE_PEER_FAILED_VERIFICATION, 0, "tls"},
+		{CURLE_SSL_CACERT, 0, "tls"},
+		{CURLE_COULDNT_CONNECT, 0, "network"},
+		{CURLE_RECV_ERROR, 0, "network"},
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		const char* got = crawl_classify_probe(cases[i].curl_code, cases[i].http_status);
+		if (strcmp(got, cases[i].expect) != 0) {
+			fprintf(stderr, "crawl_classify_probe(curl=%d, http=%ld) -> '%s', expected '%s'\n",
+			        cases[i].curl_code, cases[i].http_status, got, cases[i].expect);
+			return 0;
+		}
 	}
 	return 1;
 }

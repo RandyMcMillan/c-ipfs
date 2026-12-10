@@ -311,6 +311,7 @@ int build_test_collection() {
 	add_test("test_asmap_prefix_and_raw_codec", test_asmap_prefix_and_raw_codec, 1);
 	add_test("test_nostr_crawl_source_parsing", test_nostr_crawl_source_parsing, 3);
 	add_test("test_nostr_crawl_seeder_parse", test_nostr_crawl_seeder_parse, 3);
+	add_test("test_nostr_crawl_probe_classify", test_nostr_crawl_probe_classify, 3);
 	add_test("test_nostr_client_rx_framing", test_nostr_client_rx_framing, 3);
 	add_test("test_nip01_neg_open_filtered", test_nip01_neg_open_filtered, 3);
 	add_test("test_nostr_store", test_nostr_store, 1);

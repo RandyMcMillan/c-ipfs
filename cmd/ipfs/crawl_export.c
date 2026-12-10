@@ -281,8 +281,10 @@ static int export_write_asmap(FILE* af, const char* catalog_json)
 }
 
 /* Collect relay URLs that have passed at least one NIP-11 probe
- * (uptime_pct > 0), preserving the catalog's score order. Falls back to
- * every cataloged URL when no probe history exists yet. */
+ * (uptime_pct > 0), preserving the catalog's score order. Relays whose
+ * latest probe is permanently dead (gone / dns) are excluded even on the
+ * no-history fallback pass; transient server/timeout/tls and auth/paywall
+ * relays are kept since their websocket endpoint may still serve. */
 static int export_collect_healthy(const char* catalog_json, char (*urls)[512], int max_urls)
 {
 	int n = 0;
@@ -310,8 +312,12 @@ static int export_collect_healthy(const char* catalog_json, char (*urls)[512], i
 			memcpy(obj, obj_start, obj_len);
 			obj[obj_len] = '\0';
 
+			const char* f = strstr(obj, "\"last_error\":\"");
+			if (f != NULL &&
+			    (strncmp(f + 14, "gone\"", 5) == 0 || strncmp(f + 14, "dns\"", 4) == 0))
+				continue;
 			long up = -1;
-			const char* f = strstr(obj, "\"uptime_pct\":");
+			f = strstr(obj, "\"uptime_pct\":");
 			if (f != NULL)
 				up = strtol(f + 13, NULL, 10);
 			if (pass == 0 && up <= 0)
