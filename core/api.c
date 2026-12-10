@@ -29,7 +29,7 @@
 #include "ipfs/core/http_request.h"
 
 /* Forward declaration from core/api_gzip.c */
-int api_handle_post_request(const char *content_encoding, const unsigned char *body, size_t body_len);
+int api_handle_post_request(const char* content_encoding, const unsigned char* body, size_t body_len);
 
 //pthread_mutex_t conns_lock;
 //int conns_count;
@@ -42,8 +42,7 @@ struct ApiContext api_list;
  * @param str1 first string to write.
  * @param str2 second string to write.
  */
-size_t write_dual(int fd, char *str1, char *str2)
-{
+size_t write_dual(int fd, char* str1, char* str2) {
 	struct iovec iov[2];
 
 	iov[0].iov_base = str1;
@@ -54,9 +53,8 @@ size_t write_dual(int fd, char *str1, char *str2)
 	return writev(fd, iov, 2);
 }
 
-int find_chunk(char *buf, const size_t buf_size, size_t *pos, size_t *size)
-{
-	char *p = NULL;
+int find_chunk(char* buf, const size_t buf_size, size_t* pos, size_t* size) {
+	char* p = NULL;
 
 	*size = strtol(buf, &p, 16);
 	if (!p || p < buf || p > (buf + 10)) {
@@ -70,8 +68,7 @@ int find_chunk(char *buf, const size_t buf_size, size_t *pos, size_t *size)
 	return 0;
 }
 
-int read_chunked(int fd, struct s_request *req, char *already, size_t already_size)
-{
+int read_chunked(int fd, struct s_request* req, char* already, size_t already_size) {
 	char buf[MAX_READ], *p;
 	size_t pos, nsize, buf_size = 0, r;
 
@@ -88,7 +85,7 @@ int read_chunked(int fd, struct s_request *req, char *already, size_t already_si
 		}
 	}
 
-	while(buf_size) {
+	while (buf_size) {
 		if (!find_chunk(buf, buf_size, &pos, &nsize)) {
 			libp2p_logger_error("api", "fail find_chunk.\n");
 			libp2p_logger_error("api", "nsize = %d.\n", nsize);
@@ -105,7 +102,7 @@ int read_chunked(int fd, struct s_request *req, char *already, size_t already_si
 		req->buf = p;
 		req->size += nsize;
 
-CPCHUNK:
+	CPCHUNK:
 		r = nsize;
 		buf_size -= pos;
 		if (r > buf_size) {
@@ -135,7 +132,7 @@ CPCHUNK:
 
 		if (socket_read_select4(fd, 5) > 0) {
 			r = sizeof(buf) - buf_size;
-			r = read(fd, buf+buf_size, r);
+			r = read(fd, buf + buf_size, r);
 			buf_size += r;
 			if (r == 0 && nsize == 0) {
 				break;
@@ -150,7 +147,7 @@ CPCHUNK:
 		if (nsize > 0)
 			goto CPCHUNK; // still have data to transfer on current chunk.
 
-		if (memcmp (buf, "\r\n", 2)!=0) {
+		if (memcmp(buf, "\r\n", 2) != 0) {
 			libp2p_logger_error("api", "fail CRLF.\n");
 			return 0;
 		}
@@ -158,8 +155,7 @@ CPCHUNK:
 	return 1;
 }
 
-int read_all(int fd, struct s_request *req, char *already, size_t alread_size)
-{
+int read_all(int fd, struct s_request* req, char* already, size_t alread_size) {
 	char buf[MAX_READ], *p;
 	size_t size = 0;
 
@@ -173,7 +169,7 @@ int read_all(int fd, struct s_request *req, char *already, size_t alread_size)
 		memcpy(req->buf + req->body + req->body_size, already, alread_size);
 		req->body_size += alread_size;
 	}
-	for(;;) {
+	for (;;) {
 		if (socket_read_select4(fd, 5) <= 0) {
 			break;
 		}
@@ -198,12 +194,12 @@ int read_all(int fd, struct s_request *req, char *already, size_t alread_size)
  * @param string array and token string.
  * @returns the pointer after where the token was found or NULL if it fails.
  */
-char *str_tok(char *str, char *tok)
-{
-	char *p = strstr(str, tok);
+char* str_tok(char* str, char* tok) {
+	char* p = strstr(str, tok);
 	if (p) {
 		p += strlen(tok);
-		while(*p == ' ') p++;
+		while (*p == ' ')
+			p++;
 	}
 	return p;
 }
@@ -213,11 +209,10 @@ char *str_tok(char *str, char *tok)
  * @param array, size of array, token and size of token.
  * @returns the pointer after where the token was found or NULL if it fails.
  */
-char *bin_tok(char *bin, size_t limit, char *tok, size_t tok_size)
-{
+char* bin_tok(char* bin, size_t limit, char* tok, size_t tok_size) {
 	if (!bin || !tok || tok_size == 0 || limit < tok_size)
 		return NULL;
-	char *p = memmem(bin, limit, tok, tok_size);
+	char* p = memmem(bin, limit, tok, tok_size);
 	if (p) {
 		p += tok_size;
 	}
@@ -229,9 +224,8 @@ char *bin_tok(char *bin, size_t limit, char *tok, size_t tok_size)
  * @param request structure, header name and value to check.
  * @returns the pointer where the value was found or NULL if it fails.
  */
-char *header_value_cmp(struct s_request *req, char *header, char *value)
-{
-	char *p = str_tok(req->buf + req->header, header);
+char* header_value_cmp(struct s_request* req, char* header, char* value) {
+	char* p = str_tok(req->buf + req->header, header);
 	if (p) {
 		if (strstart(p, value)) {
 			return p;
@@ -245,22 +239,22 @@ char *header_value_cmp(struct s_request *req, char *header, char *value)
  * @param body buffer string, boundary id, filename and content-type string.
  * @returns the pointer where the multipart start.
  */
-char *boundary_find(char *str, char *boundary, char **filename, char **contenttype)
-{
-	char *p = str_tok(str, "--");
+char* boundary_find(char* str, char* boundary, char** filename, char** contenttype) {
+	char* p = str_tok(str, "--");
 	while (p) {
 		if (strstart(p, boundary)) {
 			/* Parse headers to extract filename and content-type */
-			char *hdr_start = p + strlen(boundary);
-			while (*hdr_start == '\r' || *hdr_start == '\n') hdr_start++;
-			char *body = strstr(hdr_start, "\r\n\r\n");
+			char* hdr_start = p + strlen(boundary);
+			while (*hdr_start == '\r' || *hdr_start == '\n')
+				hdr_start++;
+			char* body = strstr(hdr_start, "\r\n\r\n");
 			if (body) {
 				*body = '\0';
 				if (filename) {
-					char *fn = strstr(hdr_start, "filename=\"");
+					char* fn = strstr(hdr_start, "filename=\"");
 					if (fn) {
 						fn += 10;
-						char *end = strchr(fn, '"');
+						char* end = strchr(fn, '"');
 						if (end) {
 							*end = '\0';
 							*filename = fn;
@@ -268,12 +262,14 @@ char *boundary_find(char *str, char *boundary, char **filename, char **contentty
 					}
 				}
 				if (contenttype) {
-					char *ct = strstr(hdr_start, "Content-Type:");
+					char* ct = strstr(hdr_start, "Content-Type:");
 					if (ct) {
 						ct += 13;
-						while (*ct == ' ') ct++;
-						char *end = strstr(ct, "\r\n");
-						if (end) *end = '\0';
+						while (*ct == ' ')
+							ct++;
+						char* end = strstr(ct, "\r\n");
+						if (end)
+							*end = '\0';
 						*contenttype = ct;
 					}
 				}
@@ -291,20 +287,19 @@ char *boundary_find(char *str, char *boundary, char **filename, char **contentty
  * @param boundary buffer, boundary id.
  * @returns the size of boundary or 0 if fails.
  */
-size_t boundary_size(char *str, char *boundary, size_t limit)
-{
+size_t boundary_size(char* str, char* boundary, size_t limit) {
 	if (!str || !boundary || limit < 4)
 		return 0;
 	size_t blen = strlen(boundary);
 	size_t off = 0;
 	while (off + 4 <= limit) {
-		char *p = bin_tok(str + off, limit - off, "\r\n--", 4);
+		char* p = bin_tok(str + off, limit - off, "\r\n--", 4);
 		if (!p)
 			return 0;
 		size_t after_off = (size_t)(p - str); /* just past "\r\n--" */
 		size_t rem = limit - after_off;
 		if (rem >= blen && memcmp(p, boundary, blen) == 0) {
-			const char *after = p + blen;
+			const char* after = p + blen;
 			size_t tail = rem - blen;
 			/* closing "\r\n--<b>--\r\n" (or "--" at EOF) or next part "\r\n--<b>\r\n" */
 			if ((tail >= 2 && memcmp(after, "--", 2) == 0) ||
@@ -340,8 +335,7 @@ int ipfs_core_api_serve_gateway_ex(int fd, const char* path, const char* query, 
 	return api_serve_gateway_internal(fd, path, query, range, NULL, is_head, local_node);
 }
 
-static const char* gateway_query_value(const char* query, const char* key)
-{
+static const char* gateway_query_value(const char* query, const char* key) {
 	if (!query || !key)
 		return NULL;
 	size_t key_len = strlen(key);
@@ -473,13 +467,14 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 		    raw_block != NULL) {
 			char header[512];
 			snprintf(header, sizeof(header),
-			  "HTTP/1.1 200 OK\r\n"
-			  "Content-Type: application/vnd.ipld.raw\r\n"
-			  "Content-Length: %zu\r\n"
-			  "Accept-Ranges: bytes\r\n"
-			  "Access-Control-Allow-Origin: *\r\n"
-			  "Connection: close\r\n"
-			  "\r\n", raw_block->data_length);
+			         "HTTP/1.1 200 OK\r\n"
+			         "Content-Type: application/vnd.ipld.raw\r\n"
+			         "Content-Length: %zu\r\n"
+			         "Accept-Ranges: bytes\r\n"
+			         "Access-Control-Allow-Origin: *\r\n"
+			         "Connection: close\r\n"
+			         "\r\n",
+			         raw_block->data_length);
 			write_str(fd, header);
 			if (!is_head && raw_block->data_length > 0)
 				write(fd, raw_block->data, raw_block->data_length);
@@ -517,8 +512,7 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 			struct NodeLink* link = node ? node->head_link : NULL;
 			struct HashtableNode* child = NULL;
 			while (link) {
-				if (link->name && strcmp(link->name, segment) == 0
-				    && ipfs_exporter_get_node(local_node, link->hash, link->hash_size, &child)) {
+				if (link->name && strcmp(link->name, segment) == 0 && ipfs_exporter_get_node(local_node, link->hash, link->hash_size, &child)) {
 					break;
 				}
 				link = link->next;
@@ -529,7 +523,7 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 					ipfs_hashtable_node_free(node);
 				if (resolved)
 					free(resolved);
-						return 0;
+				return 0;
 			}
 			if (node)
 				ipfs_hashtable_node_free(node);
@@ -567,13 +561,14 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 		if (local_node->blockstore->Get(local_node->blockstore->blockstoreContext, final_cid, &raw_block)) {
 			char header[512];
 			snprintf(header, sizeof(header),
-			  "HTTP/1.1 200 OK\r\n"
-			  "Content-Type: application/vnd.ipld.raw\r\n"
-			  "Content-Length: %zu\r\n"
-			  "Accept-Ranges: bytes\r\n"
-			  "Access-Control-Allow-Origin: *\r\n"
-			  "Connection: close\r\n"
-			  "\r\n", raw_block->data_length);
+			         "HTTP/1.1 200 OK\r\n"
+			         "Content-Type: application/vnd.ipld.raw\r\n"
+			         "Content-Length: %zu\r\n"
+			         "Accept-Ranges: bytes\r\n"
+			         "Access-Control-Allow-Origin: *\r\n"
+			         "Connection: close\r\n"
+			         "\r\n",
+			         raw_block->data_length);
 			write_str(fd, header);
 			if (!is_head && raw_block->data_length > 0)
 				write(fd, raw_block->data, raw_block->data_length);
@@ -594,13 +589,14 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 			if (snprintf(location, sizeof(location), "%s/", request_path) < (int)sizeof(location)) {
 				char header[1152];
 				snprintf(header, sizeof(header),
-				  "HTTP/1.1 301 Moved Permanently\r\n"
-				  "Location: %s\r\n"
-				  "Content-Type: text/html; charset=utf-8\r\n"
-				  "Content-Length: 0\r\n"
-				  "Access-Control-Allow-Origin: *\r\n"
-				  "Connection: close\r\n"
-				  "\r\n", location);
+				         "HTTP/1.1 301 Moved Permanently\r\n"
+				         "Location: %s\r\n"
+				         "Content-Type: text/html; charset=utf-8\r\n"
+				         "Content-Length: 0\r\n"
+				         "Access-Control-Allow-Origin: *\r\n"
+				         "Connection: close\r\n"
+				         "\r\n",
+				         location);
 				write_str(fd, header);
 				ipfs_cid_free(final_cid);
 				ipfs_hashtable_node_free(node);
@@ -692,11 +688,16 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 
 	/* Content-type negotiation via Accept header. */
 	if (accept && *accept) {
-		if (strstr(accept, "text/html")) content_type = "text/html; charset=utf-8";
-		else if (strstr(accept, "application/json")) content_type = "application/json; charset=utf-8";
-		else if (strstr(accept, "text/plain")) content_type = "text/plain; charset=utf-8";
-		else if (strstr(accept, "text/css")) content_type = "text/css; charset=utf-8";
-		else if (strstr(accept, "application/javascript")) content_type = "application/javascript; charset=utf-8";
+		if (strstr(accept, "text/html"))
+			content_type = "text/html; charset=utf-8";
+		else if (strstr(accept, "application/json"))
+			content_type = "application/json; charset=utf-8";
+		else if (strstr(accept, "text/plain"))
+			content_type = "text/plain; charset=utf-8";
+		else if (strstr(accept, "text/css"))
+			content_type = "text/css; charset=utf-8";
+		else if (strstr(accept, "application/javascript"))
+			content_type = "application/javascript; charset=utf-8";
 	}
 
 	size_t range_start = 0;
@@ -720,10 +721,10 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 				has_range = 1;
 			}
 		} else {
-			char *endptr = NULL;
+			char* endptr = NULL;
 			unsigned long long start = strtoull(p, &endptr, 10);
 			if (endptr != p && *endptr == '-') {
-				const char *q = endptr + 1;
+				const char* q = endptr + 1;
 				unsigned long long end = 0;
 				int valid = 0;
 
@@ -732,7 +733,7 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 					range_end = (content_size > 0) ? (content_size - 1) : 0;
 					valid = 1;
 				} else {
-					char *range_end_ptr = NULL;
+					char* range_end_ptr = NULL;
 					end = strtoull(q, &range_end_ptr, 10);
 					if (range_end_ptr != q && (*range_end_ptr == '\0' || *range_end_ptr == '\r' || *range_end_ptr == '\n' || *range_end_ptr == ' ' || *range_end_ptr == '\t')) {
 						range_end = (size_t)end;
@@ -776,7 +777,7 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 		size_t rlen = strlen(resolved);
 		const char* suffix = extra_path;
 		if (snprintf(content_location, sizeof(content_location), "%s%s%s",
-		             resolved, (rlen > 0 && resolved[rlen-1] == '/' ? "" : "/"), suffix) >= (int)sizeof(content_location))
+		             resolved, (rlen > 0 && resolved[rlen - 1] == '/' ? "" : "/"), suffix) >= (int)sizeof(content_location))
 			content_location[0] = '\0';
 	} else {
 		snprintf(content_location, sizeof(content_location), "/ipfs/%s%s%s", final_b58,
@@ -785,19 +786,20 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 
 	char header[1024];
 	snprintf(header, sizeof(header),
-	  "HTTP/1.1 %s\r\n"
-	  "Content-Type: %s\r\n"
-	  "Content-Length: %zu\r\n"
-	  "%s"
-	  "Accept-Ranges: bytes\r\n"
-	  "Cache-Control: public, max-age=29030400, immutable\r\n"
-	  "ETag: %s\r\n"
-	  "X-Ipfs-Path: %s\r\n"
-	  "X-Ipfs-Roots: %s\r\n"
-	  "X-Content-Type-Options: nosniff\r\n"
-	  "Access-Control-Allow-Origin: *\r\n"
-	  "Connection: close\r\n"
-	  "\r\n", status, content_type, response_size, range_header, etag, x_ipfs_path, final_b58);
+	         "HTTP/1.1 %s\r\n"
+	         "Content-Type: %s\r\n"
+	         "Content-Length: %zu\r\n"
+	         "%s"
+	         "Accept-Ranges: bytes\r\n"
+	         "Cache-Control: public, max-age=29030400, immutable\r\n"
+	         "ETag: %s\r\n"
+	         "X-Ipfs-Path: %s\r\n"
+	         "X-Ipfs-Roots: %s\r\n"
+	         "X-Content-Type-Options: nosniff\r\n"
+	         "Access-Control-Allow-Origin: *\r\n"
+	         "Connection: close\r\n"
+	         "\r\n",
+	         status, content_type, response_size, range_header, etag, x_ipfs_path, final_b58);
 	write_str(fd, header);
 	if (!is_head && response_size > 0)
 		write(fd, content + range_start, response_size);
@@ -816,7 +818,7 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 struct HttpRequest* api_build_http_request(struct s_request* req) {
 	struct HttpRequest* request = ipfs_core_http_request_new();
 	if (request != NULL) {
-		char *segs = malloc (strlen(req->buf + req->request) + 1);
+		char* segs = malloc(strlen(req->buf + req->request) + 1);
 		if (segs) {
 			strcpy(segs, req->buf + req->request);
 			request->command = segs;
@@ -839,10 +841,10 @@ struct HttpRequest* api_build_http_request(struct s_request* req) {
 						if (value) {
 							*value++ = '\0';
 						}
-						if (value && (strcmp(name, "arg")==0)) {
+						if (value && (strcmp(name, "arg") == 0)) {
 							libp2p_utils_vector_add(request->arguments, strdup(value));
 						} else {
-							struct HttpParam *hp = ipfs_core_http_param_new();
+							struct HttpParam* hp = ipfs_core_http_param_new();
 							if (hp) {
 								hp->name = strdup(name);
 								hp->value = value ? strdup(value) : NULL;
@@ -882,8 +884,7 @@ struct HttpRequest* api_build_http_request(struct s_request* req) {
  * @param socket, buffer array, length
  * @returns 1 when success or 0 if it fails.
  */
-int api_send_resp_chunks(int fd, void *buf, size_t size)
-{
+int api_send_resp_chunks(int fd, void* buf, size_t size) {
 	char head[20];
 	size_t s;
 	int l;
@@ -932,11 +933,10 @@ int api_send_resp_chunks(int fd, void *buf, size_t size)
  * @param ptr an ApiConnectionParam
  * @returns nothing
  */
-void *api_connection_thread (void *ptr)
-{
+void* api_connection_thread(void* ptr) {
 	int timeout, s, r;
 	struct ApiConnectionParam* params = (struct ApiConnectionParam*)ptr;
-	char resp[MAX_READ+1], buf[MAX_READ+1], *p, *body;
+	char resp[MAX_READ + 1], buf[MAX_READ + 1], *p, *body;
 	char client[INET_ADDRSTRLEN];
 	struct s_request req;
 	int (*read_func)(int, struct s_request*, char*, size_t) = read_all;
@@ -970,17 +970,17 @@ void *api_connection_thread (void *ptr)
 		if (!req.buf) {
 			// memory allocation fail.
 			libp2p_logger_error("api", "malloc fail.\n");
-			write_cstr (s, HTTP_500);
+			write_cstr(s, HTTP_500);
 			goto quit;
 		}
 		memcpy(req.buf, buf, req.size - 1);
-		req.buf[req.size-1] = '\0';
+		req.buf[req.size - 1] = '\0';
 
 		req.method = 0;
 		p = strchr(req.buf + req.method, ' ');
 		if (!p) {
 			libp2p_logger_error("api", "fail looking for space on method '%s'.\n", req.buf + req.method);
-			write_cstr (s, HTTP_400);
+			write_cstr(s, HTTP_400);
 			goto quit;
 		}
 		*p++ = '\0'; // End of method.
@@ -992,7 +992,7 @@ void *api_connection_thread (void *ptr)
 		char* sp = strchr(p, ' ');
 		if (!sp) {
 			libp2p_logger_error("api", "fail looking for space on path '%s'.\n", req.buf + req.path);
-			write_cstr (s, HTTP_400);
+			write_cstr(s, HTTP_400);
 			goto quit;
 		}
 		*sp = '\0'; // End of path (or of query, below).
@@ -1008,11 +1008,12 @@ void *api_connection_thread (void *ptr)
 		p = strchr(req.buf + req.http_ver, '\r');
 		if (!p) {
 			libp2p_logger_error("api", "fail looking for CR on http_ver '%s'.\n", req.buf + req.http_ver);
-			write_cstr (s, HTTP_400);
+			write_cstr(s, HTTP_400);
 			goto quit;
 		}
 		*p++ = '\0'; // End of http version.
-		while (*p == '\r' || *p == '\n') p++;
+		while (*p == '\r' || *p == '\n')
+			p++;
 		req.header = p - req.buf;
 		req.body = req.size;
 		req.body_size = 0;
@@ -1026,13 +1027,13 @@ void *api_connection_thread (void *ptr)
 		 * handler ever ran — the whole API answered in 5.01s flat. */
 		size_t body_expected = 0;
 		{
-			const char *cl = NULL;
-			for (const char *h = req.buf + req.header; h && *h && h < req.buf + req.body; ) {
+			const char* cl = NULL;
+			for (const char* h = req.buf + req.header; h && *h && h < req.buf + req.body;) {
 				if (strncasecmp(h, "Content-Length:", 15) == 0) {
 					cl = h + 15;
 					break;
 				}
-				const char *nl = strchr(h, '\n');
+				const char* nl = strchr(h, '\n');
 				if (nl == NULL || nl >= req.buf + req.body)
 					break;
 				h = nl + 1;
@@ -1044,7 +1045,7 @@ void *api_connection_thread (void *ptr)
 		if (read_func == read_chunked || body_expected > body_buffered) {
 			if (!read_func(s, &req, body, body_buffered)) {
 				libp2p_logger_error("api", "fail read_func.\n");
-				write_cstr (s, HTTP_500);
+				write_cstr(s, HTTP_500);
 				goto quit;
 			}
 		} else if (body_expected > 0 && body_buffered > 0) {
@@ -1053,9 +1054,9 @@ void *api_connection_thread (void *ptr)
 			 * requests, silently dropping small POST bodies (multipart
 			 * pubsub pub 404s, #49 phase 2). Mirrors read_all's append. */
 			size_t adopt = body_buffered < body_expected ? body_buffered : body_expected;
-			char *nb = realloc(req.buf, req.size + adopt);
+			char* nb = realloc(req.buf, req.size + adopt);
 			if (!nb) {
-				write_cstr (s, HTTP_500);
+				write_cstr(s, HTTP_500);
 				goto quit;
 			}
 			req.buf = nb;
@@ -1064,21 +1065,21 @@ void *api_connection_thread (void *ptr)
 			req.body_size = adopt;
 		}
 
-		if (strncmp(req.buf + req.method, "GET", 3)==0) {
-			if (strcmp (req.buf + req.path, "/")==0      ||
-			    strcmp (req.buf + req.path, "/webui")==0 ||
-			    strcmp (req.buf + req.path, "/webui/")==0) {
-				char *redir;
-				size_t size = sizeof(HTTP_301) + (sizeof(WEBUI_ADDR)*2);
+		if (strncmp(req.buf + req.method, "GET", 3) == 0) {
+			if (strcmp(req.buf + req.path, "/") == 0 ||
+			    strcmp(req.buf + req.path, "/webui") == 0 ||
+			    strcmp(req.buf + req.path, "/webui/") == 0) {
+				char* redir;
+				size_t size = sizeof(HTTP_301) + (sizeof(WEBUI_ADDR) * 2);
 
 				redir = malloc(size);
 				if (redir) {
 					snprintf(redir, size, HTTP_301, WEBUI_ADDR, WEBUI_ADDR);
-					redir[size-1] = '\0'; // just in case
-					write_dual (s, req.buf + req.http_ver, strchr (redir, ' '));
-					free (redir);
+					redir[size - 1] = '\0'; // just in case
+					write_dual(s, req.buf + req.http_ver, strchr(redir, ' '));
+					free(redir);
 				} else {
-					write_cstr (s, HTTP_500);
+					write_cstr(s, HTTP_500);
 				}
 			} else if (cstrstart(req.buf + req.path, "/ipfs/")) {
 				char* range = header_value_cmp(&req, "Range:", "bytes=");
@@ -1093,7 +1094,7 @@ void *api_connection_thread (void *ptr)
 				write_cstr(s, HTTP_404);
 			}
 			// end of GET
-		} else if (strncmp(req.buf + req.method, "HEAD", 4)==0) {
+		} else if (strncmp(req.buf + req.method, "HEAD", 4) == 0) {
 			if (cstrstart(req.buf + req.path, "/ipfs/")) {
 				const char* query = req.query ? req.buf + req.query : NULL;
 				char* accept = str_tok(req.buf + req.header, "Accept:");
@@ -1104,15 +1105,15 @@ void *api_connection_thread (void *ptr)
 				write_cstr(s, HTTP_404);
 			}
 			// end of HEAD
-		} else if (strncmp(req.buf + req.method, "OPTIONS", 7)==0) {
+		} else if (strncmp(req.buf + req.method, "OPTIONS", 7) == 0) {
 			write_cstr(s, HTTP_200_OPTIONS);
 			// end of OPTIONS
-		} else if (strncmp(req.buf + req.method, "POST", 4)==0) {
+		} else if (strncmp(req.buf + req.method, "POST", 4) == 0) {
 			/* Handle gzip-compressed or JSON POST bodies */
-			char *content_encoding = header_value_cmp(&req, "Content-Encoding:", "gzip");
+			char* content_encoding = header_value_cmp(&req, "Content-Encoding:", "gzip");
 			if (content_encoding || header_value_cmp(&req, "Content-Type:", "application/json")) {
 				api_handle_post_request(content_encoding ? "gzip" : NULL,
-					(const unsigned char*)(req.buf + req.body), req.body_size);
+				                        (const unsigned char*)(req.buf + req.body), req.body_size);
 			}
 
 			p = header_value_cmp(&req, "Content-Type:", "multipart/form-data;");
@@ -1126,10 +1127,11 @@ void *api_connection_thread (void *ptr)
 						l = strchr(p, '"');
 					} else {
 						l = p;
-						while (*l != '\r' && *l != '\0') l++;
+						while (*l != '\r' && *l != '\0')
+							l++;
 					}
 					len = l - p;
-					boundary = malloc (len+1);
+					boundary = malloc(len + 1);
 					if (boundary) {
 						memcpy(boundary, p, len);
 						boundary[len] = '\0';
@@ -1143,7 +1145,7 @@ void *api_connection_thread (void *ptr)
 							}
 						}
 
-						free (boundary);
+						free(boundary);
 					}
 				}
 			}
@@ -1153,17 +1155,17 @@ void *api_connection_thread (void *ptr)
 			}
 
 			libp2p_logger_debug("api", "method = '%s'\n"
-						   "path = '%s'\n"
-						   "http_ver = '%s'\n"
-						   "header {\n%s\n}\n"
-						   "body_size = %d\n",
-			req.buf+req.method, req.buf+req.path, req.buf+req.http_ver,
-			req.buf+req.header, req.body_size);
+			                           "path = '%s'\n"
+			                           "http_ver = '%s'\n"
+			                           "header {\n%s\n}\n"
+			                           "body_size = %d\n",
+			                    req.buf + req.method, req.buf + req.path, req.buf + req.http_ver,
+			                    req.buf + req.header, req.body_size);
 			// end of POST
 		} else {
 			// Unexpected???
 			libp2p_logger_error("api", "fail unexpected '%s'.\n", req.buf + req.method);
-			write_cstr (s, HTTP_500);
+			write_cstr(s, HTTP_500);
 		}
 
 		if (cstrstart(req.buf + req.path, API_V0_START)) {
@@ -1183,15 +1185,15 @@ void *api_connection_thread (void *ptr)
 					// 404
 					write_str(s, HTTP_404);
 				} else {
-					snprintf(resp, MAX_READ+1, "%s 200 OK\r\n" \
-						"Content-Type: %s\r\n"
-						"Server: c-ipfs/0.0.0-dev\r\n"
-						"X-Chunked-Output: 1\r\n"
-						"Connection: close\r\n"
-						"Transfer-Encoding: chunked\r\n"
-						"\r\n"
-						,req.buf + req.http_ver, http_response->content_type);
-					write_str (s, resp);
+					snprintf(resp, MAX_READ + 1, "%s 200 OK\r\n"
+					                             "Content-Type: %s\r\n"
+					                             "Server: c-ipfs/0.0.0-dev\r\n"
+					                             "X-Chunked-Output: 1\r\n"
+					                             "Connection: close\r\n"
+					                             "Transfer-Encoding: chunked\r\n"
+					                             "\r\n",
+					         req.buf + req.http_ver, http_response->content_type);
+					write_str(s, resp);
 					api_send_resp_chunks(s, http_response->bytes, http_response->bytes_size);
 					libp2p_logger_debug("api", "resp = {\n%s\n}\n", resp);
 				}
@@ -1204,18 +1206,18 @@ void *api_connection_thread (void *ptr)
 		}
 	} else {
 		libp2p_logger_error("api", "fail looking for body.\n");
-		write_cstr (s, HTTP_400);
+		write_cstr(s, HTTP_400);
 	}
 
 quit:
 	if (req.buf)
 		free(req.buf);
-	if (inet_ntop(AF_INET, &( params->this_node->api_context->conns[params->index]->ipv4), client, INET_ADDRSTRLEN) == NULL)
+	if (inet_ntop(AF_INET, &(params->this_node->api_context->conns[params->index]->ipv4), client, INET_ADDRSTRLEN) == NULL)
 		strcpy(client, "UNKNOW");
-	libp2p_logger_debug("api", "Closing client connection %s:%d (%d).\n", client, params->this_node->api_context->conns[params->index]->port, params->index+1);
+	libp2p_logger_debug("api", "Closing client connection %s:%d (%d).\n", client, params->this_node->api_context->conns[params->index]->port, params->index + 1);
 	pthread_mutex_lock(&params->this_node->api_context->conns_lock);
 	close(s);
-	free ( params->this_node->api_context->conns[params->index]);
+	free(params->this_node->api_context->conns[params->index]);
 	params->this_node->api_context->conns[params->index] = NULL;
 	params->this_node->api_context->conns_count--;
 	pthread_mutex_unlock(&params->this_node->api_context->conns_lock);
@@ -1226,24 +1228,23 @@ quit:
 /**
  * Close all connections stopping respectives pthreads and free allocated memory.
  */
-void api_connections_cleanup (struct IpfsNode* local_node)
-{
+void api_connections_cleanup(struct IpfsNode* local_node) {
 	int i;
 
 	pthread_mutex_lock(&local_node->api_context->conns_lock);
 	if (local_node->api_context->conns_count > 0 && local_node->api_context->conns) {
-		for (i = 0 ; i < local_node->api_context->max_conns ; i++) {
+		for (i = 0; i < local_node->api_context->max_conns; i++) {
 			if (local_node->api_context->conns[i] && local_node->api_context->conns[i]->pthread) {
-				pthread_cancel (local_node->api_context->conns[i]->pthread);
-				close (local_node->api_context->conns[i]->socket);
-				free (local_node->api_context->conns[i]);
+				pthread_cancel(local_node->api_context->conns[i]->pthread);
+				close(local_node->api_context->conns[i]->socket);
+				free(local_node->api_context->conns[i]);
 				local_node->api_context->conns[i] = NULL;
 			}
 		}
 		local_node->api_context->conns_count = 0;
 	}
 	if (local_node->api_context->conns) {
-		free (local_node->api_context->conns);
+		free(local_node->api_context->conns);
 		local_node->api_context->conns = NULL;
 	}
 	pthread_mutex_unlock(&local_node->api_context->conns_lock);
@@ -1254,8 +1255,7 @@ void api_connections_cleanup (struct IpfsNode* local_node)
  * @param ptr is not used.
  * @returns nothing
  */
-void *api_listen_thread (void *ptr)
-{
+void* api_listen_thread(void* ptr) {
 	int s;
 	INT_TYPE i;
 	uint32_t ipv4;
@@ -1272,30 +1272,31 @@ void *api_listen_thread (void *ptr)
 		}
 		if (local_node->api_context->conns_count >= local_node->api_context->max_conns) { // limit reached.
 			libp2p_logger_error("api", "Limit of connections reached (%d).\n", local_node->api_context->max_conns);
-			close (s);
+			close(s);
 			continue;
 		}
 
 		pthread_mutex_lock(&local_node->api_context->conns_lock);
-		for (i = 0 ; i < local_node->api_context->max_conns && local_node->api_context->conns[i] ; i++);
-		local_node->api_context->conns[i] = malloc (sizeof (struct s_conns));
+		for (i = 0; i < local_node->api_context->max_conns && local_node->api_context->conns[i]; i++)
+			;
+		local_node->api_context->conns[i] = malloc(sizeof(struct s_conns));
 		if (!local_node->api_context->conns[i]) {
 			libp2p_logger_error("api", "Fail to allocate memory to accept connection.\n");
 			pthread_mutex_unlock(&local_node->api_context->conns_lock);
-			close (s);
+			close(s);
 			continue;
 		}
 		if (inet_ntop(AF_INET, &ipv4, client, INET_ADDRSTRLEN) == NULL)
 			strcpy(client, "UNKNOW");
 		local_node->api_context->conns[i]->socket = s;
-		local_node->api_context->conns[i]->ipv4   = ipv4;
-		local_node->api_context->conns[i]->port   = port;
+		local_node->api_context->conns[i]->ipv4 = ipv4;
+		local_node->api_context->conns[i]->port = port;
 		// create a struct, which the thread is responsible to destroy
-		struct ApiConnectionParam* connection_param = (struct ApiConnectionParam*) malloc(sizeof(struct ApiConnectionParam));
+		struct ApiConnectionParam* connection_param = (struct ApiConnectionParam*)malloc(sizeof(struct ApiConnectionParam));
 		if (connection_param == NULL) {
 			libp2p_logger_error("api", "api_listen_thread: Unable to allocate memory.\n");
 			pthread_mutex_unlock(&local_node->api_context->conns_lock);
-			close (s);
+			close(s);
 			continue;
 		}
 		connection_param->index = i;
@@ -1307,22 +1308,22 @@ void *api_listen_thread (void *ptr)
 		pthread_attr_setstacksize(&conn_attr, 8L * 1024L * 1024L);
 		if (pthread_create(&(local_node->api_context->conns[i]->pthread), &conn_attr, api_connection_thread, (void*)connection_param)) {
 			libp2p_logger_error("api", "Create pthread fail.\n");
-			free (local_node->api_context->conns[i]);
+			free(local_node->api_context->conns[i]);
 			local_node->api_context->conns[i] = NULL;
 			local_node->api_context->conns_count--;
 			close(s);
 		} else {
 			local_node->api_context->conns_count++;
 		}
-		libp2p_logger_debug("api", "API for %s: Accept connection %s:%d (%d/%d), pthread %d.\n", local_node->identity->peer->id, client, port, local_node->api_context->conns_count, local_node->api_context->max_conns, i+1);
+		libp2p_logger_debug("api", "API for %s: Accept connection %s:%d (%d/%d), pthread %d.\n", local_node->identity->peer->id, client, port, local_node->api_context->conns_count, local_node->api_context->max_conns, i + 1);
 		pthread_mutex_unlock(&local_node->api_context->conns_lock);
 	}
-	api_connections_cleanup (local_node);
+	api_connections_cleanup(local_node);
 	return NULL;
 }
 
 struct ApiContext* api_context_new() {
-	struct ApiContext* context = (struct ApiContext*) malloc(sizeof(struct ApiContext));
+	struct ApiContext* context = (struct ApiContext*)malloc(sizeof(struct ApiContext));
 	if (context != NULL) {
 		context->conns = NULL;
 		context->conns_count = 0;
@@ -1343,8 +1344,7 @@ struct ApiContext* api_context_new() {
  * @param timeout time out of client connection.
  * @returns 0 when failure or 1 if success.
  */
-int api_start (struct IpfsNode* local_node, int max_conns, int timeout)
-{
+int api_start(struct IpfsNode* local_node, int max_conns, int timeout) {
 	int s;
 	size_t alloc_size = sizeof(void*) * max_conns;
 
@@ -1388,17 +1388,17 @@ int api_start (struct IpfsNode* local_node, int max_conns, int timeout)
 	local_node->api_context->max_conns = max_conns;
 	local_node->api_context->timeout = timeout;
 
-	local_node->api_context->conns = malloc (alloc_size);
+	local_node->api_context->conns = malloc(alloc_size);
 	if (!local_node->api_context->conns) {
-		close (s);
+		close(s);
 		libp2p_logger_error("api", "Error allocating memory.\n");
 		return 0;
 	}
 	memset(local_node->api_context->conns, 0, alloc_size);
 
 	if (pthread_create(&local_node->api_context->api_thread, NULL, api_listen_thread, (void*)local_node)) {
-		close (s);
-		free (local_node->api_context->conns);
+		close(s);
+		free(local_node->api_context->conns);
 		local_node->api_context->conns = NULL;
 		local_node->api_context->api_thread = 0;
 		libp2p_logger_error("api", "Error creating thread for API.\n");
@@ -1413,9 +1413,9 @@ int api_start (struct IpfsNode* local_node, int max_conns, int timeout)
  * Stop API.
  * @returns 0 when failure or 1 if success.
  */
-int api_stop (struct IpfsNode *local_node)
-{
-	if (local_node->api_context->api_thread == 0) return 0;
+int api_stop(struct IpfsNode* local_node) {
+	if (local_node->api_context->api_thread == 0)
+		return 0;
 	// shutdown() wakes accept() on Linux, but on macOS it fails with ENOTCONN
 	// for listening sockets. Without close() the listener lingers with a full
 	// backlog and later api_running() connect() probes block ~75s on macOS.
@@ -1424,7 +1424,7 @@ int api_stop (struct IpfsNode *local_node)
 	close(local_node->api_context->socket);
 	local_node->api_context->socket = -1;
 
-	api_connections_cleanup (local_node);
+	api_connections_cleanup(local_node);
 
 	local_node->api_context->api_thread = 0;
 

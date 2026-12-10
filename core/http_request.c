@@ -61,7 +61,7 @@ extern void libp2p_v2_logger_info(const char* subsystem, const char* format, ...
  * @returns the newly allocated HttpRequest struct
  */
 struct HttpRequest* ipfs_core_http_request_new() {
-	struct HttpRequest* result = (struct HttpRequest*) malloc(sizeof(struct HttpRequest));
+	struct HttpRequest* result = (struct HttpRequest*)malloc(sizeof(struct HttpRequest));
 	if (result != NULL) {
 		result->command = NULL;
 		result->sub_command = NULL;
@@ -85,8 +85,8 @@ void ipfs_core_http_request_free(struct HttpRequest* request) {
 		//if (request->sub_command != NULL)
 		//	free(request->sub_command);
 		if (request->params != NULL) {
-			for(int i = 0; i < request->params->total; i++) {
-				struct HttpParam* curr_param = (struct HttpParam*) libp2p_utils_vector_get(request->params, i);
+			for (int i = 0; i < request->params->total; i++) {
+				struct HttpParam* curr_param = (struct HttpParam*)libp2p_utils_vector_get(request->params, i);
 				ipfs_core_http_param_free(curr_param);
 			}
 			libp2p_utils_vector_free(request->params);
@@ -106,7 +106,7 @@ void ipfs_core_http_request_free(struct HttpRequest* request) {
 }
 
 struct HttpResponse* ipfs_core_http_response_new() {
-	struct HttpResponse* response = (struct HttpResponse*) malloc(sizeof(struct HttpResponse));
+	struct HttpResponse* response = (struct HttpResponse*)malloc(sizeof(struct HttpResponse));
 	if (response != NULL) {
 		response->content_type = NULL;
 		response->bytes = NULL;
@@ -129,7 +129,7 @@ void ipfs_core_http_response_free(struct HttpResponse* response) {
  * @returns a newly allocated HttpParam struct
  */
 struct HttpParam* ipfs_core_http_param_new() {
-	struct HttpParam* param = (struct HttpParam*) malloc(sizeof(struct HttpParam));
+	struct HttpParam* param = (struct HttpParam*)malloc(sizeof(struct HttpParam));
 	if (param != NULL) {
 		param->name = NULL;
 		param->value = NULL;
@@ -166,14 +166,14 @@ int ipfs_core_http_process_name(struct IpfsNode* local_node, struct HttpRequest*
 		libp2p_logger_error("http_request", "process_name: empty arguments\n");
 		return 0;
 	}
-	path = (char*) libp2p_utils_vector_get(request->arguments, 0);
+	path = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	if (strcmp(request->sub_command, "resolve") == 0) {
 		retVal = ipfs_namesys_resolver_resolve(local_node, path, 1, &result);
 		if (retVal) {
 			*response = ipfs_core_http_response_new();
 			struct HttpResponse* res = *response;
 			res->content_type = "application/json";
-			res->bytes = (uint8_t*) malloc(strlen(local_node->identity->peer->id) + strlen(path) + 30);
+			res->bytes = (uint8_t*)malloc(strlen(local_node->identity->peer->id) + strlen(path) + 30);
 			if (res->bytes == NULL) {
 				free(result);
 				return 0;
@@ -188,7 +188,7 @@ int ipfs_core_http_process_name(struct IpfsNode* local_node, struct HttpRequest*
 			*response = ipfs_core_http_response_new();
 			struct HttpResponse* res = *response;
 			res->content_type = "application/json";
-			res->bytes = (uint8_t*) malloc(strlen(local_node->identity->peer->id) + strlen(path) + 30);
+			res->bytes = (uint8_t*)malloc(strlen(local_node->identity->peer->id) + strlen(path) + 30);
 			if (res->bytes == NULL)
 				return 0;
 			sprintf((char*)res->bytes, "{ \"Name\": \"%s\"\n \"Value\": \"%s\" }", local_node->identity->peer->id, path);
@@ -206,7 +206,8 @@ int ipfs_core_http_process_name(struct IpfsNode* local_node, struct HttpRequest*
  * @returns true(1) on success, false(0) otherwise
  */
 static int ipfs_core_http_process_object_stat(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
@@ -226,7 +227,8 @@ static int ipfs_core_http_process_object_stat(struct IpfsNode* local_node, struc
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	size_t link_count = 0;
-	for (struct NodeLink* l = node->head_link; l; l = l->next) link_count++;
+	for (struct NodeLink* l = node->head_link; l; l = l->next)
+		link_count++;
 	int bytes_needed = 64 + (int)strlen(hash);
 	res->bytes = (uint8_t*)malloc((size_t)bytes_needed);
 	if (!res->bytes) {
@@ -242,7 +244,8 @@ static int ipfs_core_http_process_object_stat(struct IpfsNode* local_node, struc
 }
 
 static int ipfs_core_http_process_object_data(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
@@ -251,13 +254,22 @@ static int ipfs_core_http_process_object_data(struct IpfsNode* local_node, struc
 	struct Block* block = NULL;
 	int retVal = ipfs_blockstore_get(local_node->blockstore->blockstoreContext, cid, &block);
 	ipfs_cid_free(cid);
-	if (!retVal || !block) return 0;
+	if (!retVal || !block)
+		return 0;
 	*response = ipfs_core_http_response_new();
-	if (!*response) { ipfs_block_free(block); return 0; }
+	if (!*response) {
+		ipfs_block_free(block);
+		return 0;
+	}
 	struct HttpResponse* res = *response;
 	res->content_type = "application/octet-stream";
 	res->bytes = (uint8_t*)malloc(block->data_length);
-	if (!res->bytes) { ipfs_block_free(block); ipfs_core_http_response_free(res); *response = NULL; return 0; }
+	if (!res->bytes) {
+		ipfs_block_free(block);
+		ipfs_core_http_response_free(res);
+		*response = NULL;
+		return 0;
+	}
 	memcpy(res->bytes, block->data, block->data_length);
 	res->bytes_size = block->data_length;
 	ipfs_block_free(block);
@@ -265,7 +277,8 @@ static int ipfs_core_http_process_object_data(struct IpfsNode* local_node, struc
 }
 
 static int ipfs_core_http_process_object_links(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
@@ -274,9 +287,13 @@ static int ipfs_core_http_process_object_links(struct IpfsNode* local_node, stru
 	struct HashtableNode* node = NULL;
 	int retVal = ipfs_merkledag_get(cid->hash, cid->hash_length, &node, local_node->repo);
 	ipfs_cid_free(cid);
-	if (!retVal || !node) return 0;
+	if (!retVal || !node)
+		return 0;
 	*response = ipfs_core_http_response_new();
-	if (!*response) { ipfs_hashtable_node_free(node); return 0; }
+	if (!*response) {
+		ipfs_hashtable_node_free(node);
+		return 0;
+	}
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	FILE* out = open_memstream((char**)&res->bytes, &res->bytes_size);
@@ -285,7 +302,8 @@ static int ipfs_core_http_process_object_links(struct IpfsNode* local_node, stru
 	for (struct NodeLink* l = node->head_link; l; l = l->next) {
 		char link_hash[256] = {0};
 		if (l->hash && ipfs_cid_hash_to_base58(l->hash, l->hash_size, (unsigned char*)link_hash, 256)) {
-			if (!first) fprintf(out, ",");
+			if (!first)
+				fprintf(out, ",");
 			fprintf(out, "{\"Name\":\"%s\",\"Hash\":\"%s\",\"Size\":%zu}", l->name ? l->name : "", link_hash, l->t_size);
 			first = 0;
 		}
@@ -299,7 +317,8 @@ static int ipfs_core_http_process_object_links(struct IpfsNode* local_node, stru
 static int ipfs_core_http_process_object_new(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
 	struct HashtableNode* node = NULL;
-	if (!ipfs_hashtable_node_new(&node)) return 0;
+	if (!ipfs_hashtable_node_new(&node))
+		return 0;
 	size_t written = 0;
 	if (!ipfs_merkledag_add(node, local_node->repo, &written)) {
 		ipfs_hashtable_node_free(node);
@@ -402,32 +421,31 @@ int ipfs_core_http_process_dht_provide(struct IpfsNode* local_node, struct HttpR
 	*response = ipfs_core_http_response_new();
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
-	res->bytes = (uint8_t*) malloc(1024);
+	res->bytes = (uint8_t*)malloc(1024);
 	if (res->bytes == NULL) {
 		res->bytes_size = 0;
 	} else {
-		const char* peer_id = local_node->identity && local_node->identity->peer && local_node->identity->peer->id
-			? local_node->identity->peer->id : "";
+		const char* peer_id = local_node->identity && local_node->identity->peer && local_node->identity->peer->id ? local_node->identity->peer->id : "";
 		if (!failedCount) {
 			// complete success
 			snprintf((char*)res->bytes, 1024,
-				"{"
-				"\"ID\":\"%s\","
-				"\"Type\":4,"
-				"\"Responses\":[{\"ID\":\"%s\",\"Addrs\":[]}],"
-				"\"Extra\":\"\""
-				"}",
-				peer_id, peer_id);
+			         "{"
+			         "\"ID\":\"%s\","
+			         "\"Type\":4,"
+			         "\"Responses\":[{\"ID\":\"%s\",\"Addrs\":[]}],"
+			         "\"Extra\":\"\""
+			         "}",
+			         peer_id, peer_id);
 		} else {
 			// at least some failed
 			snprintf((char*)res->bytes, 1024,
-				"{"
-				"\"ID\":\"%s\","
-				"\"Type\":4,"
-				"\"Responses\":[{\"ID\":\"%s\",\"Addrs\":[]}],"
-				"\"Extra\":\"partial failure\""
-				"}",
-				peer_id, peer_id);
+			         "{"
+			         "\"ID\":\"%s\","
+			         "\"Type\":4,"
+			         "\"Responses\":[{\"ID\":\"%s\",\"Addrs\":[]}],"
+			         "\"Extra\":\"partial failure\""
+			         "}",
+			         peer_id, peer_id);
 		}
 		res->bytes_size = strlen((char*)res->bytes);
 	}
@@ -489,13 +507,11 @@ int ipfs_core_http_process_dht(struct IpfsNode* local_node, struct HttpRequest* 
 }
 
 
-
-
 int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** resp) {
 	// get the address
 	if (request->arguments == NULL || request->arguments->total < 0)
 		return 0;
-	const char* address = (char*) libp2p_utils_vector_get(request->arguments, 0);
+	const char* address = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	if (address == NULL)
 		return 0;
 	// attempt to connect
@@ -571,7 +587,7 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 			if (sscanf(address, "/ip4/%63[^/]/tcp/%u/ws", wip, &wport) == 2) {
 				struct Libp2pV2Stream* ws = libp2p_net_ws_dial(wip, (uint16_t)wport);
 				if (ws != NULL && ipfs_v2_session_over_stream(ws, peer_id_str,
-				        &local_node->identity->private_key, local_node, NULL, address) == 0) {
+				                                              &local_node->identity->private_key, local_node, NULL, address) == 0) {
 					if (peer_id_str != NULL)
 						free(peer_id_str);
 					struct Libp2pPeer* ws_peer = libp2p_peer_new_from_multiaddress(ma);
@@ -650,7 +666,7 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 		int connected = 0;
 #ifdef HAS_LSQUIC
 		if (strstr(address, "/quic-v1") != NULL) {
-			ipfs_v2_stream_bridge_t *bridge = NULL;
+			ipfs_v2_stream_bridge_t* bridge = NULL;
 			if (ipfs_swarm_connect_v2_bridge(address, "/ipfs/id/1.0.0",
 			                                 &local_node->identity->private_key,
 			                                 &bridge) == 0) {
@@ -664,7 +680,7 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 #endif
 		if (!connected) {
 			// Try transport registry for WebSocket and remaining transports.
-			libp2p_stream_t *fallback_stream = NULL;
+			libp2p_stream_t* fallback_stream = NULL;
 			if (transport_registry_dial(&local_node->transport_registry, address, &fallback_stream) == 0 && fallback_stream != NULL) {
 				libp2p_logger_info("http_request", "swarm_connect: Connected via transport registry to %s.\n", address);
 				fallback_stream->close(fallback_stream);
@@ -690,8 +706,8 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 	}
 	response->content_type = "application/json";
 	char* json = "{ \"Strings\": [ \"%s\"] }";
-	response->bytes_size =  strlen(json) + strlen(address) + 1;
-	response->bytes = (uint8_t*) malloc(response->bytes_size);
+	response->bytes_size = strlen(json) + strlen(address) + 1;
+	response->bytes = (uint8_t*)malloc(response->bytes_size);
 	if (response->bytes == NULL) {
 		response->bytes_size = 0;
 		response->content_type = NULL;
@@ -704,7 +720,6 @@ int ipfs_core_http_process_swarm_connect(struct IpfsNode* local_node, struct Htt
 	//libp2p_peer_free(new_peer);
 	multiaddress_free(ma);
 	return 1;
-
 }
 
 int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpResponse** resp) {
@@ -769,7 +784,7 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 					 * binary-swap gate): identify data is NESTED — there is no
 					 * top-level Address; the webui reads Identify.Addresses */
 					ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Identify\":{\"ID\":\"%s\",\"Addresses\":[\"%s\"]}}",
-						ma->string, entry->peer->id, entry->peer->id, ma->string);
+					               ma->string, entry->peer->id, entry->peer->id, ma->string);
 					if (n_emitted < 64 && entry->peer->id != NULL) {
 						snprintf(emitted[n_emitted], 128, "%s", entry->peer->id);
 						n_emitted++;
@@ -787,13 +802,16 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 	for (int i = 0; i < n_v2; i++) {
 		int dup = 0;
 		for (int j = 0; j < n_emitted; j++)
-			if (strcmp(emitted[j], v2_ids[i]) == 0) { dup = 1; break; }
+			if (strcmp(emitted[j], v2_ids[i]) == 0) {
+				dup = 1;
+				break;
+			}
 		if (dup)
 			continue;
 		const char* v2_addr = "";
 		if (local_node->peerstore != NULL) {
 			struct Libp2pPeer* ps = libp2p_peerstore_get_peer(local_node->peerstore,
-				(const unsigned char*)v2_ids[i], strlen(v2_ids[i]));
+			                                                  (const unsigned char*)v2_ids[i], strlen(v2_ids[i]));
 			if (ps != NULL && ps->addr_head != NULL) {
 				struct MultiAddress* ma = (struct MultiAddress*)ps->addr_head->item;
 				if (ma != NULL && ma->string != NULL)
@@ -805,10 +823,10 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 		first_peer = 0;
 		if (v2_addr[0] != 0)
 			ptr += sprintf(ptr, "{\"Addr\":\"%s\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Identify\":{\"ID\":\"%s\",\"Addresses\":[\"%s\"]}}",
-				v2_addr, v2_ids[i], v2_ids[i], v2_addr);
+			               v2_addr, v2_ids[i], v2_ids[i], v2_addr);
 		else
 			ptr += sprintf(ptr, "{\"Addr\":\"\",\"Peer\":\"%s\",\"Latency\":\"n/a\",\"Muxer\":\"\",\"Direction\":0,\"Identify\":{\"ID\":\"%s\",\"Addresses\":[]}}",
-				v2_ids[i], v2_ids[i]);
+			               v2_ids[i], v2_ids[i]);
 	}
 	ptr += sprintf(ptr, "]}");
 	response->bytes_size = strlen((char*)response->bytes);
@@ -818,7 +836,8 @@ int ipfs_core_http_process_swarm_peers(struct IpfsNode* local_node, struct HttpR
 static int ipfs_core_http_process_bootstrap_list(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	FILE* out = open_memstream((char**)&res->bytes, &res->bytes_size);
@@ -827,7 +846,8 @@ static int ipfs_core_http_process_bootstrap_list(struct IpfsNode* local_node, st
 		struct Libp2pVector* peers = local_node->repo->config->bootstrap_peers;
 		for (int i = 0; i < peers->total; i++) {
 			struct IPFSAddr* addr = (struct IPFSAddr*)libp2p_utils_vector_get(peers, i);
-			if (i > 0) fprintf(out, ",");
+			if (i > 0)
+				fprintf(out, ",");
 			fprintf(out, "\"%s\"", (addr && addr->entire_string) ? addr->entire_string : "");
 		}
 	}
@@ -839,7 +859,8 @@ static int ipfs_core_http_process_bootstrap_list(struct IpfsNode* local_node, st
 static int ipfs_core_http_process_swarm_addrs(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* addr = (local_node && local_node->repo && local_node->repo->config && local_node->repo->config->addresses && local_node->repo->config->addresses->swarm_head && local_node->repo->config->addresses->swarm_head->item) ? (const char*)local_node->repo->config->addresses->swarm_head->item : "";
@@ -887,7 +908,8 @@ int ipfs_core_http_process_swarm(struct IpfsNode* local_node, struct HttpRequest
 static int ipfs_core_http_process_id(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 
@@ -920,9 +942,9 @@ static int ipfs_core_http_process_id(struct IpfsNode* local_node, struct HttpReq
 	}
 	size_t pk_b64_len = 0;
 	libp2p_crypto_encoding_base64_encode(
-		pk_bytes,
-		pk_bytes_len,
-		(unsigned char*)pk_b64, pk_b64_max, &pk_b64_len);
+	        pk_bytes,
+	        pk_bytes_len,
+	        (unsigned char*)pk_b64, pk_b64_max, &pk_b64_len);
 	pk_b64[pk_b64_len] = '\0';
 
 	// Build addresses array from swarm_head linked list
@@ -930,7 +952,8 @@ static int ipfs_core_http_process_id(struct IpfsNode* local_node, struct HttpReq
 	struct Libp2pLinkedList* curr = local_node->repo->config->addresses->swarm_head;
 	int first = 1;
 	while (curr) {
-		if (!first) strncat(addr_buf, ",", sizeof(addr_buf) - strlen(addr_buf) - 1);
+		if (!first)
+			strncat(addr_buf, ",", sizeof(addr_buf) - strlen(addr_buf) - 1);
 		strncat(addr_buf, "\"", sizeof(addr_buf) - strlen(addr_buf) - 1);
 		strncat(addr_buf, (char*)curr->item, sizeof(addr_buf) - strlen(addr_buf) - 1);
 		strncat(addr_buf, "\"", sizeof(addr_buf) - strlen(addr_buf) - 1);
@@ -947,17 +970,17 @@ static int ipfs_core_http_process_id(struct IpfsNode* local_node, struct HttpReq
 		return 0;
 	}
 	snprintf((char*)res->bytes, bytes_needed,
-		"{"
-		"\"ID\":\"%s\","
-		"\"PublicKey\":\"%s\","
-		"\"Addresses\":[%s],"
-		"\"AgentVersion\":\"c-ipfs/%s\","
-		"\"ProtocolVersion\":\"ipfs/0.1.0\""
-		"}",
-		local_node->identity->peer->id,
-		pk_b64,
-		addr_buf,
-		C_IPFS_VERSION);
+	         "{"
+	         "\"ID\":\"%s\","
+	         "\"PublicKey\":\"%s\","
+	         "\"Addresses\":[%s],"
+	         "\"AgentVersion\":\"c-ipfs/%s\","
+	         "\"ProtocolVersion\":\"ipfs/0.1.0\""
+	         "}",
+	         local_node->identity->peer->id,
+	         pk_b64,
+	         addr_buf,
+	         C_IPFS_VERSION);
 	res->bytes_size = strlen((char*)res->bytes);
 	free(pk_b64);
 	return 1;
@@ -967,7 +990,8 @@ static int ipfs_core_http_process_version_deps(struct IpfsNode* local_node, stru
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "[]";
@@ -986,7 +1010,8 @@ static int ipfs_core_http_process_version(struct IpfsNode* local_node, struct Ht
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	/* kubo's System is <arch>/<goos>; report the real target, not a
@@ -1026,7 +1051,8 @@ static int ipfs_core_http_process_version(struct IpfsNode* local_node, struct Ht
 }
 
 static int ipfs_core_http_process_block_stat(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
@@ -1067,7 +1093,8 @@ static int ipfs_core_http_process_block_stat(struct IpfsNode* local_node, struct
 }
 
 static int ipfs_core_http_process_block_get(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
@@ -1100,10 +1127,12 @@ static int ipfs_core_http_process_block_get(struct IpfsNode* local_node, struct 
 }
 
 static int ipfs_core_http_process_block_put(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->data || request->data_size == 0) return 0;
+	if (!request->data || request->data_size == 0)
+		return 0;
 
 	struct Block* block = ipfs_block_new_raw(request->data, request->data_size);
-	if (!block) return 0;
+	if (!block)
+		return 0;
 
 	size_t written = 0;
 	if (!ipfs_blockstore_put(local_node->blockstore->blockstoreContext, block, &written)) {
@@ -1119,7 +1148,8 @@ static int ipfs_core_http_process_block_put(struct IpfsNode* local_node, struct 
 	ipfs_block_free(block);
 
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	int bytes_needed = 64 + strlen(hash_str);
@@ -1135,12 +1165,14 @@ static int ipfs_core_http_process_block_put(struct IpfsNode* local_node, struct 
 }
 
 static int ipfs_core_http_process_cat(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	/* CID/path arguments traverse link names (#40) */
 	if (strchr(hash, '/') != NULL) {
 		*response = ipfs_core_http_response_new();
-		if (!*response) return 0;
+		if (!*response)
+			return 0;
 		struct HttpResponse* pres = *response;
 		pres->content_type = "application/octet-stream";
 		FILE* pfile = open_memstream((char**)&pres->bytes, &pres->bytes_size);
@@ -1208,12 +1240,14 @@ static int ipfs_core_http_process_cat(struct IpfsNode* local_node, struct HttpRe
 }
 
 static int ipfs_core_http_process_dht_put(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 2) return 0;
+	if (!request->arguments || request->arguments->total < 2)
+		return 0;
 	char* key = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	char* value = (char*)libp2p_utils_vector_get(request->arguments, 1);
 	int retVal = local_node->routing->PutValue(local_node->routing, (const unsigned char*)key, strlen(key), value, strlen(value));
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "{\"Value\":{}}";
@@ -1229,18 +1263,23 @@ static int ipfs_core_http_process_dht_put(struct IpfsNode* local_node, struct Ht
 }
 
 static int ipfs_core_http_process_dht_findpeer(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* peer_id = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Libp2pPeer* peer = NULL;
 	int retVal = local_node->routing->FindPeer(local_node->routing, (const unsigned char*)peer_id, strlen(peer_id), &peer);
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	if (!retVal || !peer) {
 		const char* msg = "{\"ID\":\"\"}";
 		res->bytes = (uint8_t*)malloc(strlen(msg) + 1);
-		if (res->bytes) { strcpy((char*)res->bytes, msg); res->bytes_size = strlen(msg); }
+		if (res->bytes) {
+			strcpy((char*)res->bytes, msg);
+			res->bytes_size = strlen(msg);
+		}
 		return retVal ? 1 : 0;
 	}
 	int bytes_needed = 64 + (int)strlen(peer_id);
@@ -1256,7 +1295,8 @@ static int ipfs_core_http_process_dht_findpeer(struct IpfsNode* local_node, stru
 }
 
 static int ipfs_core_http_process_dht_findprovs(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
@@ -1266,7 +1306,8 @@ static int ipfs_core_http_process_dht_findprovs(struct IpfsNode* local_node, str
 	int retVal = local_node->routing->FindProviders(local_node->routing, cid->hash, cid->hash_length, &peers);
 	ipfs_cid_free(cid);
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	FILE* out = open_memstream((char**)&res->bytes, &res->bytes_size);
@@ -1274,7 +1315,8 @@ static int ipfs_core_http_process_dht_findprovs(struct IpfsNode* local_node, str
 	if (retVal && peers) {
 		for (int i = 0; i < peers->total; i++) {
 			struct Libp2pPeer* peer = (struct Libp2pPeer*)libp2p_utils_vector_get(peers, i);
-			if (i > 0) fprintf(out, ",");
+			if (i > 0)
+				fprintf(out, ",");
 			fprintf(out, "{\"ID\":\"%s\",\"Addrs\":[", peer->id ? peer->id : "");
 			int first = 1;
 			for (struct Libp2pLinkedList* a = peer->addr_head; a != NULL; a = a->next) {
@@ -1289,7 +1331,8 @@ static int ipfs_core_http_process_dht_findprovs(struct IpfsNode* local_node, str
 	}
 	fprintf(out, "],\"Type\":4}");
 	fclose(out);
-	if (peers) libp2p_utils_vector_free(peers);
+	if (peers)
+		libp2p_utils_vector_free(peers);
 	return 1;
 }
 
@@ -1309,7 +1352,8 @@ static int pin_decode_cid_arg(const char* hash, struct Cid** cid) {
 }
 
 static int ipfs_core_http_process_pin_rm(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!pin_decode_cid_arg(hash, &cid)) {
@@ -1317,9 +1361,11 @@ static int ipfs_core_http_process_pin_rm(struct IpfsNode* local_node, struct Htt
 	}
 	int retVal = ipfs_pin_rm(local_node->repo, cid->hash, cid->hash_length);
 	ipfs_cid_free(cid);
-	if (!retVal) return 0;
+	if (!retVal)
+		return 0;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	int bytes_needed = 32 + (int)strlen(hash);
@@ -1335,7 +1381,8 @@ static int ipfs_core_http_process_pin_rm(struct IpfsNode* local_node, struct Htt
 }
 
 static int ipfs_core_http_process_pin_add(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!pin_decode_cid_arg(hash, &cid)) {
@@ -1354,9 +1401,11 @@ static int ipfs_core_http_process_pin_add(struct IpfsNode* local_node, struct Ht
 	}
 	int retVal = ipfs_pin_add(local_node->repo, cid->hash, cid->hash_length, mode);
 	ipfs_cid_free(cid);
-	if (!retVal) return 0;
+	if (!retVal)
+		return 0;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	int bytes_needed = 32 + strlen(hash);
@@ -1375,7 +1424,8 @@ static int ipfs_core_http_process_pin_ls(struct IpfsNode* local_node, struct Htt
 	(void)request;
 	struct PinEntry* entries = ipfs_pin_load(local_node->repo);
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	FILE* out = open_memstream((char**)&res->bytes, &res->bytes_size);
@@ -1385,27 +1435,28 @@ static int ipfs_core_http_process_pin_ls(struct IpfsNode* local_node, struct Htt
 	while (curr) {
 		char hash_str[256] = {0};
 		if (ipfs_cid_hash_to_base58(curr->hash, curr->hash_size, (unsigned char*)hash_str, 256)) {
-			if (!first) fprintf(out, ",");
+			if (!first)
+				fprintf(out, ",");
 			fprintf(out, "\"%s\":{\"Type\":\"%s\"}", hash_str,
-				curr->mode == Recursive ? "recursive" : (curr->mode == Direct ? "direct" : "indirect"));
+			        curr->mode == Recursive ? "recursive" : (curr->mode == Direct ? "direct" : "indirect"));
 			first = 0;
 		}
 		curr = curr->next;
 	}
 	fprintf(out, "}");
 	fclose(out);
-	if (entries) ipfs_pin_entry_free(entries);
+	if (entries)
+		ipfs_pin_entry_free(entries);
 	return 1;
 }
-
 
 
 /* ---- pubsub API routes (#27/#17/#49): pub into the hub, ls/peers snapshots,
  * and the long-lived NDJSON sub stream (kubo shape, #49 phase 2) ---------- */
 
-int ipfs_pubsub_hub_publish(struct IpfsNode *node, const char *topic, const uint8_t *data, size_t data_len);
-int ipfs_pubsub_hub_topics_json(struct IpfsNode *node, char *out, size_t cap);
-int ipfs_pubsub_hub_peers_json(struct IpfsNode *node, char *out, size_t cap);
+int ipfs_pubsub_hub_publish(struct IpfsNode* node, const char* topic, const uint8_t* data, size_t data_len);
+int ipfs_pubsub_hub_topics_json(struct IpfsNode* node, char* out, size_t cap);
+int ipfs_pubsub_hub_peers_json(struct IpfsNode* node, char* out, size_t cap);
 
 /* kubo's HTTP pubsub layer carries topics multibase-encoded ('u' + unpadded
  * base64url); sub envelopes use the same encoding for data/seqno. Ours is a
@@ -1431,9 +1482,12 @@ static char* pubsub_b64u_encode(const uint8_t* in, size_t in_len) {
 	out[o++] = 'u';
 	for (size_t i = 0; i < written; i++) {
 		unsigned char c = tmp[i];
-		if (c == '+') c = '-';
-		else if (c == '/') c = '_';
-		else if (c == '=') break;
+		if (c == '+')
+			c = '-';
+		else if (c == '/')
+			c = '_';
+		else if (c == '=')
+			break;
 		out[o++] = (char)c;
 	}
 	out[o] = '\0';
@@ -1453,8 +1507,10 @@ static char* pubsub_topic_from_arg(const char* arg) {
 			int valid = 1;
 			for (i = 0; i < raw_len; i++) {
 				char c = arg[1 + i];
-				if (c == '-') c = '+';
-				else if (c == '_') c = '/';
+				if (c == '-')
+					c = '+';
+				else if (c == '_')
+					c = '/';
 				else if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
 				           (c >= '0' && c <= '9')))
 					valid = 0;
@@ -1720,7 +1776,7 @@ static int refs_link_to_string(const struct NodeLink* link, char** out) {
 }
 
 static int refs_walk(struct IpfsNode* node, const unsigned char* hash, size_t hash_size,
-		int recursive, struct CidSet* seen, FILE* out) {
+                     int recursive, struct CidSet* seen, FILE* out) {
 	struct HashtableNode* hnode = NULL;
 	if (!ipfs_exporter_get_node(node, hash, hash_size, &hnode) || hnode == NULL)
 		return 0;
@@ -1775,7 +1831,7 @@ static int ipfs_core_http_process_refs(struct IpfsNode* local_node, struct HttpR
 	const unsigned char* dg = NULL;
 	size_t dg_len = 0;
 	int ok = ipfs_cid_digest(cid, &dg, &dg_len) &&
-		refs_walk(local_node, dg, dg_len, recursive, seen, out);
+	         refs_walk(local_node, dg, dg_len, recursive, seen, out);
 	fclose(out);
 	if (seen != NULL)
 		ipfs_cid_set_destroy(&seen);
@@ -1824,7 +1880,8 @@ static int ipfs_core_http_process_ping(struct IpfsNode* local_node, struct HttpR
 
 	struct YamuxSession* session = NULL;
 	if (ipfs_v2_dial_cached(base, peer_id[0] != 0 ? peer_id : NULL,
-				&local_node->identity->private_key, local_node, &session) != 0 || session == NULL) {
+	                        &local_node->identity->private_key, local_node, &session) != 0 ||
+	    session == NULL) {
 		fprintf(out, "{\"Success\":false,\"Time\":0,\"Text\":\"connect failed\"}\n");
 		fclose(out);
 		return 1;
@@ -1881,7 +1938,7 @@ static int ipfs_core_http_process_dns(struct IpfsNode* local_node, struct HttpRe
 	int dns_err = ipfs_dnslink_resolve(&path, domain);
 	if (dns_err != 0 || path == NULL) {
 		libp2p_logger_error("http_request", "dns resolve of %s failed: %d (%s)\n", domain, dns_err,
-			dns_err > 0 && dns_err < 27 ? Err[dns_err] : "?");
+		                    dns_err > 0 && dns_err < 27 ? Err[dns_err] : "?");
 		return 0;
 	}
 	*response = ipfs_core_http_response_new();
@@ -1918,7 +1975,8 @@ static int ipfs_core_http_process_shutdown(struct IpfsNode* local_node, struct H
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "{\"Message\":\"Shutdown initiated\"}";
@@ -1940,7 +1998,8 @@ static int ipfs_core_http_process_repo_version(struct IpfsNode* local_node, stru
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "{\"Version\":\"18\"}";
@@ -1959,9 +2018,11 @@ static int ipfs_core_http_process_repo_gc(struct IpfsNode* local_node, struct Ht
 	(void)request;
 	size_t reclaimed = 0;
 	int retVal = ipfs_gc_collect(local_node->repo, &reclaimed);
-	if (!retVal) return 0;
+	if (!retVal)
+		return 0;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	int bytes_needed = 64;
@@ -1977,11 +2038,13 @@ static int ipfs_core_http_process_repo_gc(struct IpfsNode* local_node, struct Ht
 }
 
 static int ipfs_core_http_process_add(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->data || request->data_size == 0) return 0;
+	if (!request->data || request->data_size == 0)
+		return 0;
 
 	char tmpfile[512];
 	const char* tmpdir = getenv("TMPDIR");
-	if (!tmpdir) tmpdir = "/tmp";
+	if (!tmpdir)
+		tmpdir = "/tmp";
 	int tmpfile_len = snprintf(tmpfile, sizeof(tmpfile), "%s/ipfs_api_add_XXXXXX", tmpdir);
 	if (tmpfile_len < 0 || (size_t)tmpfile_len >= sizeof(tmpfile)) {
 		libp2p_logger_error("http_request", "ipfs_core_http_process_add: temp path too long\n");
@@ -2004,7 +2067,8 @@ static int ipfs_core_http_process_add(struct IpfsNode* local_node, struct HttpRe
 	size_t bytes_written = 0;
 	int retVal = ipfs_import_file(NULL, tmpfile, &node, local_node, &bytes_written, 0);
 	unlink(tmpfile);
-	if (!retVal || !node) return 0;
+	if (!retVal || !node)
+		return 0;
 
 	/* kubo parity: add pins by default — without this, added content
 	 * (ipfswatch's whole purpose) does not survive a repo gc. Recursive
@@ -2021,7 +2085,8 @@ static int ipfs_core_http_process_add(struct IpfsNode* local_node, struct HttpRe
 	ipfs_hashtable_node_free(node);
 
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	/* kubo parity: Name echoes the uploaded part's filename (basename),
@@ -2059,7 +2124,8 @@ static int ipfs_core_http_process_add(struct IpfsNode* local_node, struct HttpRe
 }
 
 static int ipfs_core_http_process_dag_get(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
 	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
@@ -2068,7 +2134,8 @@ static int ipfs_core_http_process_dag_get(struct IpfsNode* local_node, struct Ht
 	struct HashtableNode* node = NULL;
 	int retVal = ipfs_merkledag_get(cid->hash, cid->hash_length, &node, local_node->repo);
 	ipfs_cid_free(cid);
-	if (!retVal || !node) return 0;
+	if (!retVal || !node)
+		return 0;
 
 	*response = ipfs_core_http_response_new();
 	if (!*response) {
@@ -2098,9 +2165,10 @@ static int ipfs_core_http_process_dag_get(struct IpfsNode* local_node, struct Ht
 	while (link) {
 		char link_hash[256] = {0};
 		if (ipfs_cid_hash_to_base58(link->hash, link->hash_size, (unsigned char*)link_hash, 256)) {
-			if (!first) fprintf(out, ",");
+			if (!first)
+				fprintf(out, ",");
 			fprintf(out, "{\"Name\":\"%s\",\"Hash\":\"%s\",\"Size\":%zu}",
-				link->name ? link->name : "", link_hash, link->t_size);
+			        link->name ? link->name : "", link_hash, link->t_size);
 			first = 0;
 		}
 		link = link->next;
@@ -2112,7 +2180,8 @@ static int ipfs_core_http_process_dag_get(struct IpfsNode* local_node, struct Ht
 }
 
 static int ipfs_core_http_process_dag_put(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->data || request->data_size == 0) return 0;
+	if (!request->data || request->data_size == 0)
+		return 0;
 
 	struct HashtableNode* node = NULL;
 	if (!ipfs_hashtable_node_protobuf_decode(request->data, request->data_size, &node)) {
@@ -2133,7 +2202,8 @@ static int ipfs_core_http_process_dag_put(struct IpfsNode* local_node, struct Ht
 	ipfs_hashtable_node_free(node);
 
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	int bytes_needed = 64 + strlen(hash_str);
@@ -2154,7 +2224,8 @@ static int ipfs_core_http_process_get(struct IpfsNode* local_node, struct HttpRe
 }
 
 static int ipfs_core_http_process_resolve(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* path = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	char* result = NULL;
 	if (!ipfs_namesys_resolver_resolve(local_node, path, 1, &result) || !result) {
@@ -2162,7 +2233,8 @@ static int ipfs_core_http_process_resolve(struct IpfsNode* local_node, struct Ht
 	}
 	*response = ipfs_core_http_response_new();
 	if (!*response) {
-		if (result) free(result);
+		if (result)
+			free(result);
 		return 0;
 	}
 	struct HttpResponse* res = *response;
@@ -2183,17 +2255,25 @@ static int ipfs_core_http_process_resolve(struct IpfsNode* local_node, struct Ht
 
 static int ipfs_core_http_process_config_show(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
-	if (!local_node || !local_node->repo || !local_node->repo->path) return 0;
+	if (!local_node || !local_node->repo || !local_node->repo->path)
+		return 0;
 	char config_path[4096];
 	snprintf(config_path, sizeof(config_path), "%s/config", local_node->repo->path);
 	FILE* f = fopen(config_path, "r");
-	if (!f) return 0;
+	if (!f)
+		return 0;
 	fseek(f, 0, SEEK_END);
 	long sz = ftell(f);
 	fseek(f, 0, SEEK_SET);
-	if (sz < 0) { fclose(f); return 0; }
+	if (sz < 0) {
+		fclose(f);
+		return 0;
+	}
 	*response = ipfs_core_http_response_new();
-	if (!*response) { fclose(f); return 0; }
+	if (!*response) {
+		fclose(f);
+		return 0;
+	}
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	res->bytes = (uint8_t*)malloc((size_t)sz + 1);
@@ -2241,7 +2321,8 @@ static int ipfs_core_http_process_config_show(struct IpfsNode* local_node, struc
 static int ipfs_core_http_process_key_list(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	char* peer_id = (local_node && local_node->identity && local_node->identity->peer) ? local_node->identity->peer->id : "";
@@ -2261,7 +2342,8 @@ static int ipfs_core_http_process_commands(struct IpfsNode* local_node, struct H
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "[\"add\",\"cat\",\"get\",\"ls\",\"id\",\"version\",\"block\",\"dag\",\"pin\",\"repo\",\"config\",\"bootstrap\",\"swarm\",\"key\",\"name\",\"resolve\",\"object\",\"shutdown\",\"commands\"]";
@@ -2280,7 +2362,8 @@ static int ipfs_core_http_process_diag_sys(struct IpfsNode* local_node, struct H
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "{\"Memory\":{\"Sys\":0},\"NumGoroutine\":1}";
@@ -2298,7 +2381,8 @@ static int ipfs_core_http_process_diag_sys(struct IpfsNode* local_node, struct H
 static int ipfs_core_http_process_stats_repo(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	long long size_bytes = 0, num_objects = 0;
@@ -2309,8 +2393,8 @@ static int ipfs_core_http_process_stats_repo(struct IpfsNode* local_node, struct
 	}
 	char msg[900];
 	snprintf(msg, sizeof(msg),
-		"{\"RepoSize\":%lld,\"StorageMax\":0,\"NumObjects\":%lld,\"RepoPath\":\"%s\",\"Version\":\"fs-repo@18\"}",
-		size_bytes, num_objects, repo_path);
+	         "{\"RepoSize\":%lld,\"StorageMax\":0,\"NumObjects\":%lld,\"RepoPath\":\"%s\",\"Version\":\"fs-repo@18\"}",
+	         size_bytes, num_objects, repo_path);
 	res->bytes = (uint8_t*)malloc(strlen(msg) + 1);
 	if (!res->bytes) {
 		ipfs_core_http_response_free(res);
@@ -2327,7 +2411,8 @@ static int ipfs_core_http_process_stats_repo(struct IpfsNode* local_node, struct
 static int ipfs_core_http_process_cadence(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	char msg[512];
@@ -2351,7 +2436,8 @@ static int ipfs_core_http_process_stats_bw(struct IpfsNode* local_node, struct H
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	/* totals from the v2 yamux payload counters; rates are deltas between
@@ -2369,7 +2455,7 @@ static int ipfs_core_http_process_stats_bw(struct IpfsNode* local_node, struct H
 	last_ts = now;
 	char msg[160];
 	snprintf(msg, sizeof(msg), "{\"TotalIn\":%llu,\"TotalOut\":%llu,\"RateIn\":%.0f,\"RateOut\":%.0f}",
-		total_in, total_out, rate_in, rate_out);
+	         total_in, total_out, rate_in, rate_out);
 	res->bytes = (uint8_t*)malloc(strlen(msg) + 1);
 	if (!res->bytes) {
 		ipfs_core_http_response_free(res);
@@ -2385,7 +2471,8 @@ static int ipfs_core_http_process_stats_dht(struct IpfsNode* local_node, struct 
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "{\"Buckets\":[],\"TableSize\":0}";
@@ -2404,7 +2491,8 @@ static int ipfs_core_http_process_stats_bitswap(struct IpfsNode* local_node, str
 	(void)local_node;
 	(void)request;
 	*response = ipfs_core_http_response_new();
-	if (!*response) return 0;
+	if (!*response)
+		return 0;
 	struct HttpResponse* res = *response;
 	res->content_type = "application/json";
 	const char* msg = "{\"BlocksReceived\":0,\"BlocksSent\":0,\"DataReceived\":0,\"DataSent\":0,\"DupBlksReceived\":0,\"DupDataReceived\":0,\"MessagesReceived\":0,\"MessagesSent\":0,\"Peers\":[]}";
@@ -2420,13 +2508,15 @@ static int ipfs_core_http_process_stats_bitswap(struct IpfsNode* local_node, str
 }
 
 static int ipfs_core_http_process_ls(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
-	if (!request->arguments || request->arguments->total < 1) return 0;
+	if (!request->arguments || request->arguments->total < 1)
+		return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	/* CID/path arguments traverse link names (#40); the walker also serves
 	 * plain CIDs, so use it whenever it can */
 	{
 		*response = ipfs_core_http_response_new();
-		if (!*response) return 0;
+		if (!*response)
+			return 0;
 		struct HttpResponse* pres = *response;
 		pres->content_type = "application/json";
 		FILE* pfile = open_memstream((char**)&pres->bytes, &pres->bytes_size);
@@ -2463,13 +2553,14 @@ static int ipfs_core_http_process_ls(struct IpfsNode* local_node, struct HttpReq
 	while (link) {
 		char link_hash[256] = {0};
 		if (ipfs_cid_hash_to_base58(link->hash, link->hash_size, (unsigned char*)link_hash, 256)) {
-			if (!first) fprintf(out, ",");
+			if (!first)
+				fprintf(out, ",");
 			int type = 2; // default to file
-			if (link->name && strlen(link->name) > 0 && link->name[strlen(link->name)-1] == '/') {
+			if (link->name && strlen(link->name) > 0 && link->name[strlen(link->name) - 1] == '/') {
 				type = 1; // directory
 			}
 			fprintf(out, "{\"Name\":\"%s\",\"Hash\":\"%s\",\"Size\":%zu,\"Type\":%d}",
-				link->name ? link->name : "", link_hash, link->t_size, type);
+			        link->name ? link->name : "", link_hash, link->t_size, type);
 			first = 0;
 		}
 		link = link->next;
@@ -2640,7 +2731,7 @@ char* ipfs_core_http_request_build_url_start(struct IpfsNode* local_node) {
 int ipfs_core_http_request_add_commands(struct HttpRequest* request, char** url) {
 	// command
 	int addl_length = strlen(request->command) + 2;
-	char* string1 = (char*) malloc(strlen(*url) + addl_length);
+	char* string1 = (char*)malloc(strlen(*url) + addl_length);
 	if (string1 != NULL) {
 		sprintf(string1, "%s/%s", *url, request->command);
 		free(*url);
@@ -2648,7 +2739,7 @@ int ipfs_core_http_request_add_commands(struct HttpRequest* request, char** url)
 		// sub_command
 		if (request->sub_command != NULL) {
 			addl_length = strlen(request->sub_command) + 2;
-			string1 = (char*) malloc(strlen(*url) + addl_length);
+			string1 = (char*)malloc(strlen(*url) + addl_length);
 			sprintf(string1, "%s/%s", *url, request->sub_command);
 			free(*url);
 			*url = string1;
@@ -2666,9 +2757,9 @@ int ipfs_core_http_request_add_parameters(struct HttpRequest* request, char** ur
 	// params
 	if (request->params != NULL) {
 		for (int i = 0; i < request->params->total; i++) {
-			struct HttpParam* curr_param = (struct HttpParam*) libp2p_utils_vector_get(request->params, i);
+			struct HttpParam* curr_param = (struct HttpParam*)libp2p_utils_vector_get(request->params, i);
 			int len = strlen(curr_param->name) + strlen(curr_param->value) + 2;
-			char* str = (char*) malloc(strlen(*url) + len);
+			char* str = (char*)malloc(strlen(*url) + len);
 			if (str == NULL) {
 				return 0;
 			}
@@ -2680,10 +2771,10 @@ int ipfs_core_http_request_add_parameters(struct HttpRequest* request, char** ur
 	// args
 	if (request->arguments != NULL) {
 		int isFirst = 1;
-		for(int i = 0; i < request->arguments->total; i++) {
-			char* arg = (char*) libp2p_utils_vector_get(request->arguments, i);
+		for (int i = 0; i < request->arguments->total; i++) {
+			char* arg = (char*)libp2p_utils_vector_get(request->arguments, i);
 			int len = strlen(arg) + strlen(*url) + 6;
-			char* str = (char*) malloc(len);
+			char* str = (char*)malloc(len);
 			if (str == NULL)
 				return 0;
 			if (isFirst)
@@ -2706,7 +2797,7 @@ size_t curl_cb(void* ptr, size_t size, size_t nmemb, struct curl_string* str) {
 	size_t new_len = str->len + size * nmemb;
 	str->ptr = realloc(str->ptr, new_len + 1);
 	if (str->ptr != NULL) {
-		memcpy(str->ptr + str->len, ptr, size*nmemb);
+		memcpy(str->ptr + str->len, ptr, size * nmemb);
 		str->ptr[new_len] = '\0';
 		str->len = new_len;
 	}
@@ -2721,7 +2812,7 @@ size_t curl_cb(void* ptr, size_t size, size_t nmemb, struct curl_string* str) {
  * @param result_size the size of the results
  * @returns true(1) on success, false(0) on error
  */
-int ipfs_core_http_request_get(struct IpfsNode* local_node, struct HttpRequest* request, char** result, size_t *result_size) {
+int ipfs_core_http_request_get(struct IpfsNode* local_node, struct HttpRequest* request, char** result, size_t* result_size) {
 	if (request == NULL || request->command == NULL)
 		return 0;
 
@@ -2740,7 +2831,7 @@ int ipfs_core_http_request_get(struct IpfsNode* local_node, struct HttpRequest* 
 	}
 
 	// do the GET using libcurl
-	CURL *curl;
+	CURL* curl;
 	CURLcode res;
 	struct curl_string s;
 	s.len = 0;
@@ -2760,8 +2851,7 @@ int ipfs_core_http_request_get(struct IpfsNode* local_node, struct HttpRequest* 
 		if (strcmp(s.ptr, "404 page not found") != 0) {
 			*result = s.ptr;
 			*result_size = s.len;
-		}
-		else
+		} else
 			res = -1;
 	} else {
 		libp2p_logger_error("http_request", "Results of [%s] returned failure. Return value: %d.\n", url, res);
@@ -2781,7 +2871,7 @@ int ipfs_core_http_request_get(struct IpfsNode* local_node, struct HttpRequest* 
  * @param data_size the data length
  * @returns true(1) on success, false(0) on error
  */
-int ipfs_core_http_request_post(struct IpfsNode* local_node, struct HttpRequest* request, char** result, size_t* result_size, char *data, size_t data_size) {
+int ipfs_core_http_request_post(struct IpfsNode* local_node, struct HttpRequest* request, char** result, size_t* result_size, char* data, size_t data_size) {
 	if (request == NULL || request->command == NULL || data == NULL)
 		return 0;
 
@@ -2800,7 +2890,7 @@ int ipfs_core_http_request_post(struct IpfsNode* local_node, struct HttpRequest*
 	}
 
 	// do the POST using libcurl
-	CURL *curl;
+	CURL* curl;
 	CURLcode res;
 	struct curl_string s;
 	s.len = 0;
@@ -2808,14 +2898,13 @@ int ipfs_core_http_request_post(struct IpfsNode* local_node, struct HttpRequest*
 	s.ptr[0] = '\0';
 
 	struct curl_httppost *post = NULL, *last = NULL;
-	CURLFORMcode curl_form_ret = curl_formadd(&post,		&last,
-						CURLFORM_COPYNAME,	"filename",
-						CURLFORM_PTRCONTENTS,	data,
-						CURLFORM_CONTENTTYPE,	"application/octet-stream",
-						CURLFORM_FILENAME,	"",
-						CURLFORM_CONTENTSLENGTH,	data_size,
-						CURLFORM_END);
-
+	CURLFORMcode curl_form_ret = curl_formadd(&post, &last,
+	                                          CURLFORM_COPYNAME, "filename",
+	                                          CURLFORM_PTRCONTENTS, data,
+	                                          CURLFORM_CONTENTTYPE, "application/octet-stream",
+	                                          CURLFORM_FILENAME, "",
+	                                          CURLFORM_CONTENTSLENGTH, data_size,
+	                                          CURLFORM_END);
 
 
 	if (CURL_FORMADD_OK != curl_form_ret) {
@@ -2840,8 +2929,7 @@ int ipfs_core_http_request_post(struct IpfsNode* local_node, struct HttpRequest*
 		if (strcmp(s.ptr, "404 page not found") != 0) {
 			*result = s.ptr;
 			*result_size = s.len;
-		}
-		else
+		} else
 			res = -1;
 	} else {
 		//libp2p_logger_error("http_request", "Results of [%s] returned failure. Return value: %d.\n", url, res);
