@@ -27,6 +27,37 @@ this exact system; c-ipfs adopts the same model rather than inventing:
   event kinds — the design reference for threading and maintainer model
   (ngit/docs/architecture/maintainer-model.md).
 
+### External scan: degit (cqfn/degit) and Entire (Thomas Dohmke, 2026-12)
+
+- **degit (`/Users/Shared/github/degit`, audited 2026-12-10):** an early
+  Ruby prototype — `lib/degit/deploy.rb` is a stub (`"To be continued..."`).
+  Nothing to port. Its README is only a requirements checklist (PRs, issues
+  + milestones, stars/followers, GitHub-like web UI, public-only repos,
+  volunteer "board of deputies" moderation). c-ipfs already ships working
+  `git-remote-ipfs` + NIP-34 (30617/1621) + Blossom, well past degit.
+  Adopt only: milestones as a `d`-tag namespace on kind-1621 issues, and
+  maintainer/moderator allowlists from the repo's 30617 maintainer set
+  instead of a global "board of deputies".
+- **Entire (ZDNet, "GitHub's former CEO launches a distributed Git network
+  built for the agentic coding age"):** two ideas worth adopting on our
+  existing primitives:
+  1. *Regional read mirrors for agent swarms* (their benchmark: 570k
+     shallow-clones/hr, 586 pushes/s): we already have multi-region droplet
+     fleets (`scripts/do-fleet.sh`), Blossom blob serving (`BUD-01/02/04`),
+     IPFS/IPNS mirrors, and `ipfswatch --topic` gossipsub sync. Package a
+     one-step `ipfs git mirror <github-url> --regions ...` workflow on
+     `do-fleet.sh` + `git-remote-ipfs` rather than building new infra.
+  2. *Agent session provenance alongside code* ("semantic memory layer",
+     agent Blame/Review — who edited a line and *why*): extend our git-notes
+     model with an optional **agent attestation** note/ref
+     (`refs/notes/cipfs-agent`) + NIP-34 comment tags:
+     `["agent", "<tool>"], ["model", "<id>"], ["session", "<id>"],
+     ["prompt-sha256", "<hex>"], ["why", "<summary>"]`.
+     Because notes live in git refs and Nostr events, `git log --notes`
+     and `ipfs nostr git comments <sha>` surface agent Blame/Review with
+     zero centralized backend. PoW / sig verification reuses our existing
+     Schnorr verification (`nostr/store.c`).
+
 ## Model (adopted unchanged from the gnostr chain)
 
 - Local store: a per-repo git notes ref (`refs/notes/<...>` from
@@ -66,6 +97,12 @@ this exact system; c-ipfs adopts the same model rather than inventing:
    same FFI. The gnostr-chat TUI (src/tui.rs) is the layout reference.
 5. Optional later: NIP-13 PoW mining parity with gnostr
    (`mine_note`) if comment spam becomes real.
+6. Agent provenance + regional mirrors (Entire-inspired, on our stack):
+   optional `--agent/--model/--session/--why` flags on
+   `ipfs nostr git comment` writing `refs/notes/cipfs-agent` + NIP-34 tags
+   (agent Blame/Review in `comments <sha>`), and a `scripts/git-mirror.sh`
+   recipe combining `do-fleet.sh` + Blossom + `git-remote-ipfs` for
+   multi-region agent read mirrors.
 
 ## Relationship to hybrid chat (PLAN_HYBRID_CHAT)
 
