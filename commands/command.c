@@ -8,7 +8,7 @@ int commands_command_init(struct Command* cmd) {
 	if (cmd->arguments == NULL)
 		return 0;
 	// allocate memory for each argument
-	for(int i = 0; i < cmd->argument_count; i++)
+	for (int i = 0; i < cmd->argument_count; i++)
 		cmd->arguments[i] = malloc(sizeof(struct Argument));
 
 	// allocate memory for CommandOption array
@@ -16,19 +16,19 @@ int commands_command_init(struct Command* cmd) {
 	if (cmd->options == NULL)
 		return 0;
 	// allocate memory for each CommandOption
-	for(int i = 0; i < cmd->option_count; i++)
+	for (int i = 0; i < cmd->option_count; i++)
 		cmd->options[i] = malloc(sizeof(struct CommandOption));
 	return 1;
 }
 
 int commands_command_free(struct Command* cmd) {
 	// arguments
-	for(int i = 0; i < cmd->argument_count; i++)
+	for (int i = 0; i < cmd->argument_count; i++)
 		commands_argument_free(cmd->arguments[i]);
 	free(cmd->arguments);
 
 	//command options
-	for(int i = 0; i < cmd->option_count; i++)
+	for (int i = 0; i < cmd->option_count; i++)
 		commands_command_option_free(cmd->options[i]);
 	free(cmd->options);
 	return 0;

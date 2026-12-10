@@ -14,7 +14,7 @@
  * @returns true(1) on success, false(0) otherwise
  */
 int cli_parse(int argc, char** argv, FILE* inStream, struct Command** cmd, struct Request* request) {
-	*cmd = (struct Command*) malloc(sizeof(struct Command));
+	*cmd = (struct Command*)malloc(sizeof(struct Command));
 	if (*cmd == NULL) {
 		libp2p_logger_error("parse", "Unable to allocate memory for the command structure.\n");
 		return 0;

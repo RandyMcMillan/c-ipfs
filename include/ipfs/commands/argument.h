@@ -1,7 +1,8 @@
 #ifndef __COMMANDS_ARGUMENT_H__
 #define __COMMANDS_ARGUMENT_H__
 
-enum ArgumentType { string, file };
+enum ArgumentType { string,
+                    file };
 
 struct Argument {
 	char* name;

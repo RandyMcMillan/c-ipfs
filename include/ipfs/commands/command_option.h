@@ -3,7 +3,12 @@
 
 #include <stdint.h>
 
-enum Kind { invalid, boolean, integer, unsignedInt, decimal, str };
+enum Kind { invalid,
+            boolean,
+            integer,
+            unsignedInt,
+            decimal,
+            str };
 
 struct CommandOption {
 	char** names;
