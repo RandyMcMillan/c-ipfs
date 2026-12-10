@@ -1,0 +1,117 @@
+# PLAN_RELAY_SWARM — hybrid nostr relays over an ipfs shared state
+
+Status: research + design (2026-12-09). Designer todo batch: crawler+asmap
+revisit, negentropy research, relay swarm with shared state, NIP-50
+search, blossom, decentralized CDN, MM/MR fleet testing.
+
+## The core idea
+
+A nostr relay is a replicated event store with a gossip problem. c-ipfs
+already has every layer a better relay needs:
+
+| Relay concern | What c-ipfs already has |
+|---|---|
+| event store | `nostr/store.c` (LMDB-backed, NIP-01 validated writes) |
+| wire protocol | `core/nostr_relay.c` (EVENT/REQ/CLOSE, NIP-11, landing page) |
+| P2P distribution | gossipsub mesh (pool-verified wire routing), bitswap |
+| content-addressed export | `car/car_export.c` — the whole store CARs out |
+| blob media | Blossom BUD-01 phases (oracle-tested `bud_oracle.rs`) |
+| peer discovery | crawler catalog (`nostr/crawl.c`), mDNS, DHT rendezvous |
+| WAN transports | v2 noise/yamux/ws/quic, relay-v2, DCUtR hole punching |
+
+The swarm design: **IPFS is the shared state layer.** Relays don't sync
+events relay-to-relay with bespoke replication — they pin each other's
+store CARs and bitswap deltas. Any relay can reconstruct any other
+relay's state from content addresses; the nostr wire stays a thin
+read/write API over a store whose canonical transport is ipfs.
+
+## Components, in build order
+
+### 1. Negentropy relay sync (the efficient delta)
+
+Negentropy (hoytech/negentropy, strfry's sync protocol) is a
+set-reconciliation protocol: two peers exchange ~log-sized fingerprints
+to find the symmetric difference of their event sets, then transfer
+only the missing events — vs our crawler's full REQ harvest, which is
+O(store) per sync. For a relay swarm syncing every few minutes,
+negentropy is the difference between feasible and not at 10M events.
+
+- Wire: `["NEG-ENTROPY", id, filter, payload]` / `["NEG-ENTROPY-RANGE",...]`
+  messages over the existing websocket (strfry-compatible framing).
+- C impl: bounded-memory interval fingerprinting over the LMDB store's
+  id-sorted key space (store keys are event ids — the fingerprint tree
+  is a binary range split, no new index needed).
+- Reuses: the relay's existing REQ machinery for the delta transfer.
+- Deliberate interop shim: strfry-compatible so a c-ipfs relay can sync
+  with the existing relay fleet, not just itself (register in
+  docs/INTEROP.md).
+
+### 2. NIP-50 search
+
+NIP-50 = search capability: relay advertises `50` in NIP-11
+`supported_nips` (one line in `core/nostr_relay.c:158`) and honors a
+`search` filter field (free-text query over event content).
+
+- v1: substring scan over the store on REQ (fine to ~100k events,
+  honest NIP-11 ` limitation ` field).
+- v2 (with the swarm): search indexes are just more CAR-exportable
+  data — inverted index shards as ipfs objects, bitswap'd on demand.
+  A tiny relay serves the index; a big relay pins it.
+
+### 3. Blossom in the swarm
+
+Blobs are already content-addressed (sha256) — blossom BUD-01 is a
+thin auth layer over what ipfs does natively. In the swarm: relay A
+accepts an upload, stores the blob locally AND announces the sha256 as
+an ipfs CID-derived address; relays B..N pin on first fetch. The
+"decentralized CDN" is then literally bitswap with blossom auth at the
+edge. Our `bud_oracle.rs` is the conformance gate.
+
+### 4. Crawler + asmap revisit
+
+`docs/PLAN_NOSTR_CRAWLER.md` already carries the asmap analysis: the
+crawl catalog scores relays; asmap adds ASN-level topology so the swarm
+can (a) place replicas in distinct ASes for censorship resistance and
+(b) prefer low-AS-diversity peers for sync efficiency. The revisit:
+emit the crawl catalog AS a CAR (it already fits the store schema) so
+the topology data itself is content-addressed swarm state.
+
+### 5. The MM/MR fleet tool (`scripts/do-fleet.sh`)
+
+Wide-matrix testing needs more than BPro+M1+droplet. The DO API
+patterns already exist in `scripts/do-nat-test.sh` (create droplet with
+ssh key + tags, run remote script, destroy). The fleet tool:
+
+```bash
+scripts/do-fleet.sh up 3 syd1,fra1,nyc3   # N droplets across regions
+scripts/do-fleet.sh deploy                 # install latest release via
+                                           # install-act.sh/deploy.sh flow
+scripts/do-fleet.sh run test/scripts/test_multimachine_comms.sh
+scripts/do-fleet.sh down
+```
+
+- Droplets run the release binary + relay (7777) + swarm-connect mesh.
+- The existing MM gates (comms, watch-topic, git-remote) run MR by
+  pointing MM_PEER_ADDR at fleet members.
+- Cost guard: tagged droplets (`c-ipfs,fleet`), `down` destroys by tag,
+  nightly sweep script as backstop.
+- This is also the pool's soak vehicle: their N-in-process model +
+  the fleet = the stability evidence the protocol needs.
+
+### 6. Applications the stack unlocks (beyond relays)
+
+- **Decentralized CDN:** blossom + bitswap + pin-on-fetch (§3) — a
+  CDN where every consumer is a replica.
+- **Hybrid chat bridge:** gossipsub rooms ↔ nostr timelines (the
+  PLAN_HYBRID_CHAT bridge) becomes WAN-durable via the relay swarm.
+- **Git over the swarm:** NIP-34 repo events + git-remote-ipfs over
+  MR fleet = distributed code hosting with nostr indexing.
+- **Ops bus:** the comms-gate channels (nostr note + gossipsub) backed
+  by relay persistence = searchable, replicated operations log.
+
+## Non-goals for v1 of the swarm
+
+- No consensus/CRDT between relays — replication is last-write-wins per
+  event id (nostr semantics), conflicts resolved by first-seen.
+- No economic layer (no paid pinning; pin policies are config).
+- No NIP-17-only relays — kind 4/44 keep working (they do today).
