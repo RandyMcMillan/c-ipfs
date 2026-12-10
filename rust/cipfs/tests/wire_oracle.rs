@@ -39,7 +39,6 @@ fn fresh_repo(tag: &str) -> std::path::PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "rust interop: noise+ping GREEN via ed25519 identities (7e183f7); identify + gossipsub exchange with rust-libp2p still fails (go/js pass) — debug the identify response next; run with --ignored"]
 async fn rust_libp2p_wire_interop() {
     // --- the rust-libp2p oracle swarm ---
     let mut swarm = SwarmBuilder::with_new_identity()
@@ -87,6 +86,9 @@ async fn rust_libp2p_wire_interop() {
                         identify::Event::Received { info, .. },
                     )) => {
                         let _ = ev_tx.send(format!("identify:{}", info.agent_version)).await;
+                    }
+                    SwarmEvent::Behaviour(OracleBehaviourEvent::Identify(ev)) => {
+                        eprintln!("oracle identify event: {ev:?}");
                     }
                     SwarmEvent::Behaviour(OracleBehaviourEvent::Ping(ev)) => {
                         if ev.result.is_ok() {

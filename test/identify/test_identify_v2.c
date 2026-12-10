@@ -52,8 +52,17 @@ int test_identify_v2_roundtrip(void)
         memset(&peer, 0, sizeof(peer));
         if (libp2p_identify_receive(receiver, &peer)) {
             if (peer.peer_id != NULL && strlen(peer.peer_id) > 0 &&
-                peer.addr_head != NULL) {
-                ok = 1;
+                peer.addr_head != NULL && peer.addr_head->next != NULL &&
+                peer.addr_head->item != NULL && peer.addr_head->next->item != NULL) {
+                struct MultiAddress* a0 = (struct MultiAddress*)peer.addr_head->item;
+                struct MultiAddress* a1 = (struct MultiAddress*)peer.addr_head->next->item;
+                if (a0->raw_string != NULL && a1->raw_string != NULL &&
+                    ((strcmp(a0->raw_string, "/ip4/127.0.0.1/tcp/4001") == 0 &&
+                      strcmp(a1->raw_string, "/ip4/192.168.1.1/tcp/4002") == 0) ||
+                     (strcmp(a0->raw_string, "/ip4/192.168.1.1/tcp/4002") == 0 &&
+                      strcmp(a1->raw_string, "/ip4/127.0.0.1/tcp/4001") == 0))) {
+                    ok = 1;
+                }
             }
         }
         if (peer.peer_id != NULL)

@@ -9,6 +9,8 @@
 
 #include "libp2p/conn/multistream.h"
 #include "libp2p/crypto/encoding/base58.h"
+#include "libp2p/crypto/identity_key.h"
+#include "libp2p/crypto/key.h"
 #include "libp2p/conn/noise.h"
 #include "libp2p/conn/yamux.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
@@ -211,6 +213,23 @@ static int ipfs_v2_record_sign(void* ctx, const unsigned char* data, size_t len,
     return libp2p_crypto_rsa_sign(rsa, (const char*)data, len, sig, sig_len);
 }
 
+static int ipfs_v2_record_sign_ed25519(void* ctx, const unsigned char* data, size_t len,
+                                       unsigned char** sig, size_t* sig_len) {
+    struct Ed25519PrivateKey* ed = (struct Ed25519PrivateKey*)ctx;
+    if (ed == NULL || sig == NULL || sig_len == NULL)
+        return 0;
+    unsigned char* out = (unsigned char*)malloc(64);
+    if (out == NULL)
+        return 0;
+    if (!libp2p_crypto_sign_ed25519(ed->seed, data, len, out)) {
+        free(out);
+        return 0;
+    }
+    *sig = out;
+    *sig_len = 64;
+    return 1;
+}
+
 void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode *local_node,
                                   const char *observed_addr)
 {
@@ -254,12 +273,8 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
         }
     }
 
-    /* libp2p_identify_send_response_ipfs wraps the DER in a KEYTYPE_RSA
-     * PublicKey protobuf, so this stays RSA-only; ed25519 identities pass
-     * NULL/0 and the response simply omits the pubkey field. */
-    struct RsaPrivateKey *rsa = &local_node->identity->private_key.rsa;
-
-    
+    struct Libp2pIdentityKey *idk = &local_node->identity->private_key;
+    struct RsaPrivateKey *rsa = &idk->rsa;
 
 /* Convert the observed multiaddr string to binary multiaddr bytes (field 4
      * is a bytes field). */
@@ -289,19 +304,28 @@ void ipfs_v2_listen_send_identify(struct Libp2pV2Stream *stream, struct IpfsNode
         }
     }
 
-    libp2p_identify_send_response_ipfs(
+    int is_ed = (idk->key_type == KEYTYPE_ED25519);
+    const unsigned char *pub_bytes = is_ed ? idk->ed25519.pub
+                                           : (const unsigned char *)rsa->public_key_der;
+    size_t pub_len = is_ed ? sizeof(idk->ed25519.pub) : rsa->public_key_length;
+    libp2p_identify_record_sign_fn signer = is_ed ? ipfs_v2_record_sign_ed25519
+                                                  : ipfs_v2_record_sign;
+    void *signer_ctx = is_ed ? (void *)&idk->ed25519 : (void *)rsa;
+
+    libp2p_identify_send_response_ipfs_ex(
         stream,
         local_node->identity->peer ? local_node->identity->peer->id : NULL,
-        (const unsigned char *)rsa->public_key_der,
-        rsa->public_key_length,
+        idk->key_type,
+        pub_bytes,
+        pub_len,
         listen_addrs,
         listen_count,
         obs_bytes,
         obs_len,
         peer_id_bytes_len > 0 ? peer_id_bytes : NULL,
         peer_id_bytes_len,
-        getenv("IDENTIFY_NORECORD") ? NULL : ipfs_v2_record_sign,
-        rsa);
+        getenv("IDENTIFY_NORECORD") ? NULL : signer,
+        signer_ctx);
 
     if (obs_ma != NULL)
         multiaddress_free(obs_ma);

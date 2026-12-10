@@ -333,6 +333,7 @@ gnostr-pool deployment) and the gated kubo interop paths are unaffected.
 | c-ipfs ↔ kubo: gossipsub pub/sub both directions (signed publishes) | `test/scripts/test_kubo_pubsub.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs ← public network: gh-pages manifest CIDs (self-verifying sha256) | `test/scripts/test_public_fetch.sh` | `helia-interop.yml` (public-fetch job) |
 | c-libp2p ↔ libp2p-js: subsystem suite (identify/ping/FIN-storm/mux) | `helia/compat-suite.js` (via `test_helia_interop.sh` Test 6) | `helia-interop.yml` |
+| `cipfs` ↔ rust-libp2p 0.54: tcp+noise+yamux dial, identify (Ed25519 pubkey + binary addrs), ping, gossipsub both directions | `rust/cipfs/tests/wire_oracle.rs` (`make rust-test`) | `rust.yml` |
 
 Local entry points: `make test-helia`, `make helia-serve`, `make helia`.
 
