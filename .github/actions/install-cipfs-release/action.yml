@@ -1,10 +1,10 @@
 name: Install latest c-ipfs release binary
 description: >
-  Downloads the latest GitHub RELEASE linux binary and places it at
-  ./main/ipfs (and the ipfswatch hardlink) so test scripts that expect a
-  built tree work unchanged. For scheduled/dispatch behavioral workflows
-  that test the SHIPPED product (interop drift, NAT) rather than a code
-  change — push/PR workflows must keep building from source.
+  Downloads the latest GitHub RELEASE binary for the runner OS/arch and
+  places it at ./main/ipfs (and the ipfswatch hardlink) so test scripts
+  that expect a built tree work unchanged. For scheduled/dispatch behavioral
+  workflows that test the SHIPPED product (interop drift, NAT) rather than
+  a code change — push/PR workflows must keep building from source.
 runs:
   using: composite
   steps:
@@ -12,34 +12,43 @@ runs:
       shell: bash
       run: |
         set -e
-        # Pick the highest semantic-version release that actually carries the
-        # linux_amd64 tarball. /releases/latest sorts by publish time, so
-        # re-publishing an older tag (e.g. v0.4.21) or an in-flight release
-        # with no assets yet must not shadow the newest complete release.
-        TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases?per_page=30" | python3 -c '
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64)  PLATFORM=linux_amd64 ;;
+          Linux-aarch64) PLATFORM=linux_arm64 ;;
+          Darwin-arm64)  PLATFORM=darwin_arm64 ;;
+          Darwin-x86_64) PLATFORM=darwin_amd64 ;;
+          *) echo "::error::unsupported platform $(uname -s)-$(uname -m)"; exit 1 ;;
+        esac
+        # Pick the highest semantic-version release that actually carries
+        # this platform's tarball. /releases/latest sorts by publish time,
+        # so re-publishing an older tag (e.g. v0.4.21) or an in-flight
+        # release with no assets yet must not shadow the newest release.
+        TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases?per_page=30" | python3 -c "
         import json, re, sys
-        best, best_key = "", None
+        platform = '$PLATFORM'
+        best, best_key = '', None
         for r in json.load(sys.stdin):
-            if r.get("draft"):
+            if r.get('draft'):
                 continue
-            tag = r.get("tag_name", "")
-            m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+            tag = r.get('tag_name', '')
+            m = re.fullmatch(r'v(\d+)\.(\d+)\.(\d+)', tag)
             if not m:
                 continue
-            ver = ".".join(m.groups())
-            asset = f"c-ipfs_{ver}_linux_amd64.tar.gz"
-            if any(a.get("name") == asset for a in r.get("assets", [])):
+            ver = '.'.join(m.groups())
+            asset = f'c-ipfs_{ver}_{platform}.tar.gz'
+            if any(a.get('name') == asset for a in r.get('assets', [])):
                 key = tuple(int(x) for x in m.groups())
                 if best_key is None or key > best_key:
                     best, best_key = tag, key
         print(best)
-        ')
-        [ -n "$TAG" ] || { echo "::error::could not resolve latest release with linux_amd64 assets"; exit 1; }
+        ")
+        [ -n "$TAG" ] || { echo "::error::could not resolve latest release with $PLATFORM assets"; exit 1; }
         VER=${TAG#v}
+        PKG="c-ipfs_${VER}_${PLATFORM}"
         curl -fsSL --max-time 300 -o /tmp/c-ipfs-rel.tar.gz \
-          "https://github.com/RandyMcMillan/c-ipfs/releases/download/$TAG/c-ipfs_${VER}_linux_amd64.tar.gz"
+          "https://github.com/RandyMcMillan/c-ipfs/releases/download/$TAG/$PKG.tar.gz"
         tar -xzf /tmp/c-ipfs-rel.tar.gz -C /tmp
         mkdir -p main
-        install -m 755 "/tmp/c-ipfs_${VER}_linux_amd64/bin/c-ipfs" main/ipfs
+        install -m 755 "/tmp/$PKG/bin/c-ipfs" main/ipfs
         ln -f main/ipfs main/ipfswatch
         echo "installed $($PWD/main/ipfs version | head -1) at ./main/ipfs"

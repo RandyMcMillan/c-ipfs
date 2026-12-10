@@ -31,6 +31,11 @@ on:
         type: string
         required: false
         default: ''
+      macos:
+        description: Also run helia-interop and kubo-relay-interop on macos-latest
+        type: boolean
+        required: false
+        default: true
   workflow_call:
     inputs:
       kubo_version:
@@ -43,6 +48,11 @@ on:
         type: string
         required: false
         default: ''
+      macos:
+        description: Also run helia-interop and kubo-relay-interop on macos-latest
+        type: boolean
+        required: false
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -53,7 +63,11 @@ permissions:
 
 jobs:
   helia-interop:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((inputs.macos == true && '["ubuntu-latest", "macos-latest"]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       HAS_LSQUIC: true
@@ -120,7 +134,11 @@ jobs:
           ./test/scripts/test_webui_api.sh ./main/ipfs 5098
 
   kubo-relay-interop:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((inputs.macos == true && '["ubuntu-latest", "macos-latest"]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
       HAS_LSQUIC: true

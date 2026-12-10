@@ -44,6 +44,11 @@ on:
         type: string
         required: false
         default: ''
+      macos:
+        description: Also run the interop matrix on macos-latest
+        type: boolean
+        required: false
+        default: true
   workflow_call:
     inputs:
       interop_mode:
@@ -76,6 +81,11 @@ on:
         type: string
         required: false
         default: ''
+      macos:
+        description: Also run the interop matrix on macos-latest
+        type: boolean
+        required: false
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -115,7 +125,11 @@ jobs:
 
   kubo-interop:
     needs: wait-for-cache
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((inputs.macos == true && '["ubuntu-latest", "macos-latest"]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       HAS_LSQUIC: true
@@ -130,8 +144,6 @@ jobs:
       - name: Restore shared cache
         id: shared-cache
         uses: ./.github/actions/restore-deps-cache
-        with:
-          key: Linux-shared-cache-${{ github.sha }}
 
       - uses: ./.github/actions/install-build-deps
 
@@ -170,7 +182,11 @@ jobs:
   # Address field — kubo nests Identify.Addresses); c-ipfs must match.
   webui-api-differential:
     needs: wait-for-cache
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((inputs.macos == true && '["ubuntu-latest", "macos-latest"]') || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       HAS_LSQUIC: true
@@ -185,8 +201,6 @@ jobs:
       - name: Restore shared cache
         id: shared-cache
         uses: ./.github/actions/restore-deps-cache
-        with:
-          key: Linux-shared-cache-${{ github.sha }}
 
       - uses: ./.github/actions/install-build-deps
 
