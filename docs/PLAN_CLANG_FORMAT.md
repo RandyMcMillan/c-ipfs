@@ -39,9 +39,12 @@ commits.
   `.git` here is a gitfile).
 - On `git push`, `githooks/pre-push` runs `clang-format --style=file
   --dry-run --Werror` on `.c`/`.h` files changed vs `@{u}` (plus uncommitted
-  and untracked C files).
+  and untracked C files), then runs `scripts/clang_format_token_check.py`
+  (~8s, C pushes only) to prove the local `clang-format` version preserves
+  every C token, string/char literal, and `#define` directive.
 - Missing `clang-format` fails with an install hint; `SKIP_FORMAT_HOOK=1`
-  is the documented one-off bypass.
+  bypasses the whole hook and `SKIP_TOKEN_CHECK=1` skips only the 8s
+  whole-tree token pass.
 - Verify on every burn-down commit: `make format-check FILES='...'` exits 0.
 
 ## Phase 2 — baseline + burn-down order

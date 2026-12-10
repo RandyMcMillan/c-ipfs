@@ -53,3 +53,14 @@ if ! "$CLANG_FORMAT" --style=file --dry-run --Werror "${files[@]}"; then
     echo "pre-push: bypass once with SKIP_FORMAT_HOOK=1 git push ..." >&2
     exit 1
 fi
+
+# Whole-tree lexical guard (~8s, C pushes only): proves the local
+# clang-format version cannot alter string/char literals, #define macros,
+# or C tokens (JSON format strings and wire protocol tags stay intact).
+if [ "${SKIP_TOKEN_CHECK:-0}" != "1" ] && [ -f scripts/clang_format_token_check.py ]; then
+    echo "pre-push: verifying token/literal/macro equivalence..."
+    if ! CLANG_FORMAT="$CLANG_FORMAT" python3 scripts/clang_format_token_check.py; then
+        echo "pre-push: token-equivalence check failed — aborting push (SKIP_TOKEN_CHECK=1 to bypass)." >&2
+        exit 1
+    fi
+fi
