@@ -1,0 +1,180 @@
+#!/bin/bash
+# do-fleet.sh — multi-region c-ipfs fleet for wide-matrix testing (MM/MR).
+#
+# Spins DigitalOcean droplets across regions running the LATEST RELEASED
+# c-ipfs with the nostr relay enabled — the soak/scale vehicle for the
+# relay-swarm plan (docs/PLAN_RELAY_SWARM.md) and the pool's maturity
+# evidence. Droplets are the state of record (tagged "fleet"); the local
+# state file is just a convenience.
+#
+#   do-fleet.sh up 3 "syd1,fra1"   # create N droplets, regions round-robin
+#   do-fleet.sh deploy             # install latest release + relay on each
+#   do-fleet.sh status             # list fleet members (from the DO API)
+#   do-fleet.sh run SCRIPT [ARGS]  # scp + run a script on every member
+#   do-fleet.sh ip                 # print member IPs (for MM_PEER_ADDR)
+#   do-fleet.sh down               # destroy the whole fleet (asks first)
+#
+# Needs: TOKEN env (DigitalOcean API token), the account's registered ssh
+# key reachable as the default key (id 61345287). Cost guard: s-1vcpu-1gb
+# default, tagged, `down` destroys by tag.
+export CURL_HOME=${CURL_HOME:-/nonexistent}
+curl() { command curl --disable "$@"; }
+set -euo pipefail
+
+STATE=${FLEET_STATE:-/tmp/do-fleet.env}
+API=https://api.digitalocean.com/v2
+SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+SCP="scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+SIZE=${FLEET_SIZE:-s-1vcpu-1gb-35gb}
+IMAGE=ubuntu-24-04-x64
+SSH_KEY_ID=${FLEET_SSH_KEY_ID:-61345287}
+REGIONS_DEFAULT="syd1,fra1,nyc3"
+
+die() { echo "ERROR: $1" >&2; exit 1; }
+need_token() { [ -n "${TOKEN:-}" ] || die "TOKEN env var not set (DigitalOcean API token)"; }
+
+api() { # api METHOD PATH [JSON]
+    local m="$1" p="$2" d="${3:-}"
+    if [ -n "$d" ]; then
+        curl -sf -X "$m" -H "Content-Type: application/json" \
+             -H "Authorization: Bearer $TOKEN" -d "$d" "$API$p"
+    else
+        curl -sf -X "$m" -H "Authorization: Bearer $TOKEN" "$API$p"
+    fi
+}
+
+# fleet list from the API: "id name region ip status" lines (the state of record)
+fleet_ls() {
+    api GET "/droplets?tag_name=fleet" | python3 -c '
+import sys, json
+for d in json.load(sys.stdin)["droplets"]:
+    pubs = [x["ip_address"] for x in d["networks"]["v4"] if x["type"] == "public"]
+    print(d["id"], d["name"], d["region"]["slug"], pubs[0] if pubs else "-", d["status"])' 2>/dev/null || true
+}
+
+droplet_ip() { # id -> public ipv4 (waits for active)
+    for i in $(seq 1 60); do
+        local j st ip
+        j=$(api GET "/droplets/$1" 2>/dev/null || true)
+        st=$(echo "$j" | python3 -c 'import sys,json; print(json.load(sys.stdin)["droplet"]["status"])' 2>/dev/null || true)
+        ip=$(echo "$j" | python3 -c 'import sys,json
+d=json.load(sys.stdin)["droplet"]
+n=[x["ip_address"] for x in d["networks"]["v4"] if x["type"]=="public"]
+print(n[0] if n else "")' 2>/dev/null || true)
+        if [ "$st" = "active" ] && [ -n "$ip" ]; then echo "$ip"; return 0; fi
+        sleep 5
+    done
+    return 1
+}
+
+create_one() { # name region -> droplet id
+    api POST /droplets "{\"name\":\"$1\",\"region\":\"$2\",\"size\":\"$SIZE\",\"image\":\"$IMAGE\",\"ssh_keys\":[$SSH_KEY_ID],\"backups\":false,\"ipv6\":true,\"monitoring\":true,\"tags\":[\"c-ipfs\",\"fleet\"]}" \
+        | python3 -c 'import sys,json; print(json.load(sys.stdin)["droplet"]["id"])'
+}
+
+latest_ver() { # -> 0.X.Y (from the GitHub latest release)
+    local rel_json tag
+    rel_json=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest")
+    tag=$(awk -F'"' '/"tag_name"/ {print $4; exit}' <<< "$rel_json")
+    echo "${tag#v}"
+}
+
+provision() { # ip — install latest release + relay-enabled config + systemd
+    local ip="$1" ver
+    ver=$(latest_ver)
+    $SSH "root@$ip" bash -s "$ver" <<'REMOTE'
+set -e
+ver="$1"
+cd /root
+curl -fsSL --max-time 300 -o c-ipfs.tar.gz \
+    "https://github.com/RandyMcMillan/c-ipfs/releases/download/v${ver}/c-ipfs_${ver}_linux_amd64.tar.gz"
+tar -xzf c-ipfs.tar.gz
+mv "c-ipfs_${ver}_linux_amd64" /opt/c-ipfs
+mkdir -p /root/.c-ipfs
+IPFS_PATH=/root/.c-ipfs /opt/c-ipfs/bin/c-ipfs init >/dev/null 2>&1 || true
+python3 - "$ver" <<'PY'
+import json, sys
+p = "/root/.c-ipfs/config"
+c = json.load(open(p))
+c["Bootstrap"] = []
+c["Nostr"] = {"Relay": {"Enabled": True, "Port": 7777}}
+json.dump(c, open(p, "w"))
+PY
+cat > /etc/systemd/system/c-ipfs.service <<'UNIT'
+[Unit]
+Description=c-ipfs fleet node
+After=network.target
+
+[Service]
+Environment=IPFS_PATH=/root/.c-ipfs
+ExecStart=/opt/c-ipfs/bin/c-ipfs daemon
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now c-ipfs
+sleep 3
+/opt/c-ipfs/bin/c-ipfs version | head -1
+ss -tln | grep -E "4001|7777" | head -2
+REMOTE
+}
+
+case "${1:-}" in
+up)
+    need_token
+    n="${2:?usage: do-fleet.sh up <count> [regions]}"
+    regions="${3:-$REGIONS_DEFAULT}"
+    : > "$STATE"
+    for i in $(seq 1 "$n"); do
+        r=$(echo "$regions" | cut -d, -f $(( (i - 1) % $(echo "$regions" | tr -cd ',' | wc -c | awk '{print $1+1}') + 1 )))
+        name="c-ipfs-fleet-$(date +%s)-$i"
+        echo "creating $name in $r ..."
+        id=$(create_one "$name" "$r")
+        ip=$(droplet_ip "$id")
+        echo "$id $name $r $ip" >> "$STATE"
+        echo "  $name -> $ip"
+    done
+    echo "fleet up: $(wc -l < "$STATE" | tr -d ' ') member(s). 'deploy' next."
+    ;;
+deploy)
+    [ -s "$STATE" ] || die "no fleet state ($STATE) — run 'up' first (or use 'status')"
+    while read -r _name _r ip; do
+        echo "== provisioning $ip"
+        provision "$ip"
+    done < "$STATE"
+    ;;
+status)
+    need_token
+    fleet_ls | awk '{printf "%-8s %-28s %-6s %-16s %s\n", $1, $2, $3, $4, $5}'
+    ;;
+ip)
+    if [ -s "$STATE" ]; then awk '{print $4}' "$STATE"; else need_token; fleet_ls | awk '{print $4}'; fi
+    ;;
+run)
+    script="${2:?usage: do-fleet.sh run <script> [args...]}"
+    [ -s "$STATE" ] || die "no fleet state ($STATE)"
+    [ -f "$script" ] || die "script not found: $script"
+    while read -r _name _r ip; do
+        echo "== $ip: $script ${*:3}"
+        $SCP "$script" "root@$ip:/tmp/fleet-run.sh" >/dev/null
+        $SSH "root@$ip" bash /tmp/fleet-run.sh "${@:3}" || echo "  (rc=$? on $ip)"
+    done < "$STATE"
+    ;;
+down)
+    need_token
+    ids=$(fleet_ls | awk '{print $1}')
+    [ -n "$ids" ] || { echo "fleet empty"; exit 0; }
+    echo "destroying fleet:"; fleet_ls
+    read -r -p "confirm [yes]: " a
+    [ "$a" = "yes" ] || { echo "aborted"; exit 1; }
+    for id in $ids; do api DELETE "/droplets/$id" || true; done
+    rm -f "$STATE"
+    echo "fleet down"
+    ;;
+*)
+    sed -n '2,20p' "$0"
+    exit 1
+    ;;
+esac
