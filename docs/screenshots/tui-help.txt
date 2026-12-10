@@ -14,7 +14,7 @@
                     │  j / k       scroll the active list (messages, logs)     │
                     │  l / s / f   logs: level floor / source tag / follow     │
                     │  ?           toggle this help                            │
-                    │  q           quit                                        │
+                    │  q / Ctrl+C  quit                                        │
                     │                                                          │
                     │press any key to dismiss                                  │
                     │                                                          │

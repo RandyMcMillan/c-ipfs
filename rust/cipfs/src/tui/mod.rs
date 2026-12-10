@@ -23,6 +23,13 @@ use ratatui::{
 
 const RING_CAP: usize = 500;
 
+/// True for Ctrl+C. Raw mode disables the terminal driver's SIGINT, so the
+/// event loops must check this on the full `KeyEvent` before `App::on_key`.
+pub fn is_ctrl_c(key: &crossterm::event::KeyEvent) -> bool {
+    key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL)
+        && key.code == crossterm::event::KeyCode::Char('c')
+}
+
 /// Ring buffer with a hard cap; oldest drops first.
 fn push_ring<T>(ring: &mut VecDeque<T>, item: T) {
     if ring.len() >= RING_CAP {
@@ -262,6 +269,9 @@ impl App {
     }
 
     /// Handle one key press. Returns true when the app should quit.
+    /// Callers must check [`is_ctrl_c`] on the full `KeyEvent` first:
+    /// raw mode disables the terminal's SIGINT, and Ctrl+C quits even when
+    /// the help overlay would otherwise consume the key.
     pub fn on_key(&mut self, code: crossterm::event::KeyCode) -> bool {
         use crossterm::event::KeyCode;
         if self.show_help {
@@ -422,7 +432,7 @@ pub fn draw(f: &mut ratatui::Frame, app: &mut App) {
             "  j / k       scroll the active list (messages, logs)",
             "  l / s / f   logs: level floor / source tag / follow",
             "  ?           toggle this help",
-            "  q           quit",
+            "  q / Ctrl+C  quit",
             "",
             "press any key to dismiss",
         ]

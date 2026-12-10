@@ -21,13 +21,31 @@ use crossterm::{
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 
-use cipfs::tui::{demo, screenshot, App, CipfsClient, Client, Message};
+use cipfs::tui::{demo, is_ctrl_c, screenshot, App, CipfsClient, Client, Message};
 
 const REFRESH: Duration = Duration::from_secs(2);
 const USAGE: &str = "usage: cipfs-tui <repo-path> [--online]\n       \
                      cipfs-tui --demo\n       \
                      cipfs-tui --screenshot <dir>\n       \
                      cipfs-tui --version";
+
+/// Restores cooked mode + the main screen on quit, early `?` error, or panic.
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen)?;
+        Ok(Self)
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    }
+}
 
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     let pos = args.iter().position(|a| a == flag)?;
@@ -73,8 +91,7 @@ fn main() -> io::Result<()> {
     let client = CipfsClient::new(&node, &repo, online);
     let mut app = App::new(client.node_info());
 
-    enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    let _guard = TerminalGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
     let mut last_refresh = Instant::now() - REFRESH;
@@ -91,15 +108,15 @@ fn main() -> io::Result<()> {
 
         if event::poll(Duration::from_millis(200))? {
             if let Event::Key(key) = event::read()? {
-                if app.on_key(key.code) {
+                if is_ctrl_c(&key) || app.on_key(key.code) {
                     break Ok(());
                 }
             }
         }
     };
 
-    disable_raw_mode()?;
-    execute!(io::stdout(), LeaveAlternateScreen)?;
+    drop(terminal);
+    drop(_guard);
     let _ = node.stop();
     result
 }
@@ -107,8 +124,7 @@ fn main() -> io::Result<()> {
 fn run_demo() -> io::Result<()> {
     let mut app = demo::demo_app();
 
-    enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen)?;
+    let _guard = TerminalGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
     let result = loop {
@@ -116,15 +132,15 @@ fn run_demo() -> io::Result<()> {
 
         if event::poll(Duration::from_millis(200))? {
             if let Event::Key(key) = event::read()? {
-                if app.on_key(key.code) {
+                if is_ctrl_c(&key) || app.on_key(key.code) {
                     break Ok(());
                 }
             }
         }
     };
 
-    disable_raw_mode()?;
-    execute!(io::stdout(), LeaveAlternateScreen)?;
+    drop(terminal);
+    drop(_guard);
     result
 }
 

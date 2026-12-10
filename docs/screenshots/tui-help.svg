@@ -33,7 +33,7 @@
 <text x="353.2" y="364.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="154.1" lengthAdjust="spacing">toggle this help</text>
 <text x="777.0" y="364.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
 <text x="208.7" y="385.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
-<text x="237.6" y="385.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">q</text>
+<text x="237.6" y="385.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="96.3" lengthAdjust="spacing">q / Ctrl+C</text>
 <text x="353.2" y="385.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve" textLength="38.5" lengthAdjust="spacing">quit</text>
 <text x="777.0" y="385.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>
 <text x="208.7" y="406.0" fill="#839496" font-size="16" font-family="DejaVu Sans Mono, Menlo, Consolas, Liberation Mono, monospace" xml:space="preserve">│</text>

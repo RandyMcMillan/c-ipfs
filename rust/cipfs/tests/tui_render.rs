@@ -3,9 +3,10 @@
 
 #![cfg(feature = "tui")]
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{backend::TestBackend, Terminal};
 
-use cipfs::tui::{App, Client, Message, Tab};
+use cipfs::tui::{is_ctrl_c, App, Client, Message, Tab};
 
 /// MockClient mirrors the (crate-private) mock in the lib; keeping a local
 /// copy here lets the tests exercise the public surface only.
@@ -193,6 +194,31 @@ fn node_tab_shows_wire_counters() {
     assert!(out.contains("1.5 KiB"), "human-readable in:\n{out}");
     assert!(out.contains("net out:"), "net-out row:\n{out}");
     assert!(out.contains("2.0 KiB"), "human-readable out:\n{out}");
+}
+
+#[test]
+fn ctrl_c_quits_even_over_help_overlay() {
+    assert!(is_ctrl_c(&KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL
+    )));
+    assert!(is_ctrl_c(&KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT
+    )));
+    assert!(!is_ctrl_c(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)));
+    assert!(!is_ctrl_c(&KeyEvent::new(
+        KeyCode::Char('q'),
+        KeyModifiers::CONTROL
+    )));
+
+    // Event-loop contract: is_ctrl_c short-circuits before on_key, so an
+    // open help overlay cannot swallow Ctrl+C as a mere dismiss.
+    let mut app = fixture_app();
+    app.on_key(KeyCode::Char('?'));
+    assert!(app.show_help());
+    let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert!(is_ctrl_c(&key) || app.on_key(key.code));
 }
 
 #[test]
