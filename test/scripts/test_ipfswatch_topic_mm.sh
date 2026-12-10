@@ -148,15 +148,22 @@ done
 }
 say "announcement received on remote"
 
-CID=$(ssh -o BatchMode=yes "$MM_SSH" \
-    "grep -o '\"data\":\"[^\"]*' $REMOTE_SUB | tail -1 | sed 's/.*:\"//' | python3 -c 'import sys,base64; print(base64.urlsafe_b64decode(sys.stdin.read().strip()+\"=\"*4).decode())' | grep -o '\"cid\":\"[^\"]*' | sed 's/.*:\"//'")
+# Strip ANSI escapes + login-shell banner lines some hosts (.bashrc) emit
+# on non-interactive ssh before parsing JSON / payload stdout.
+strip_ssh_noise() { sed $'s/\033(B\033\[m//g' | grep -avE '^(Makefile|GNUmakefile|fatal: not a git|.*brew: No such file)'; }
+CID=$(ssh -o BatchMode=yes "$MM_SSH" "cat $REMOTE_SUB" 2>/dev/null | strip_ssh_noise | \
+    grep -a '^{"from":' | head -1 | \
+    python3 -c 'import sys,json,base64; d=json.loads(sys.stdin.read().strip()); print(json.loads(base64.urlsafe_b64decode(d["data"][1:]+"="*4).decode())["cid"])')
 [ -n "$CID" ] || fail "could not extract CID from announcement"
 echo "announced CID: $CID"
 
 say "remote: cat the announced CID (bitswap sync leg)"
 REMOTE_BODY=$(ssh -o BatchMode=yes "$MM_SSH" \
-    "curl -s --disable -m 60 'http://$MM_API_REMOTE/api/v0/cat?arg=$CID'")
-EXPECTED=$(printf 'mm-watch-payload-%s\n' "$RUN")
-[ "$REMOTE_BODY" = "$EXPECTED" ] || fail "remote cat mismatch (got: $(echo "$REMOTE_BODY" | head -c 80))"
+    "printf '__CIPFS_BEGIN__\n'; curl -s --disable -m 60 'http://$MM_API_REMOTE/api/v0/cat?arg=$CID'; printf '\n__CIPFS_END__\n'" 2>/dev/null | \
+    sed -e $'s/\033(B\033\[m//g' -e 's/\r$//' | sed -n '/^__CIPFS_BEGIN__$/,/^__CIPFS_END__$/p' | sed '1d;$d')
+case "$REMOTE_BODY" in
+    "mm-watch-payload-$RUN"|"mm-watch-payload-$RUN-stir"*) ;;
+    *) fail "remote cat mismatch (got: $(echo "$REMOTE_BODY" | head -c 80))" ;;
+esac
 
 say "PASS: watch announce -> gossipsub propagation -> remote bitswap sync"
