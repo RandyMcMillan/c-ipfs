@@ -14,11 +14,31 @@ static void *xmalloc(size_t n) {
     return p;
 }
 
+static void *xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n);
+    if (!q) abort();
+    return q;
+}
+
+static char *xstrdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = xmalloc(n);
+    memcpy(p, s, n);
+    return p;
+}
+
 static void append(uint8_t **buf, size_t *len, size_t *cap, const uint8_t *data, size_t dlen) {
+    if (dlen > SIZE_MAX - *len) abort();
     if (*len + dlen > *cap) {
         size_t newcap = *cap ? *cap * 2 : 256;
-        while (newcap < *len + dlen) newcap *= 2;
-        *buf = realloc(*buf, newcap);
+        while (newcap < *len + dlen) {
+            if (newcap > SIZE_MAX / 2) {
+                newcap = *len + dlen;
+                break;
+            }
+            newcap *= 2;
+        }
+        *buf = xrealloc(*buf, newcap);
         *cap = newcap;
     }
     memcpy(*buf + *len, data, dlen);
@@ -161,7 +181,7 @@ int dag_cbor_value_array_append(struct DagCborValue *arr, struct DagCborValue *i
     if (!arr || arr->type != DAG_CBOR_TYPE_ARRAY || !item) return 0;
     if (arr->as.array.count == arr->as.array.capacity) {
         size_t newcap = arr->as.array.capacity ? arr->as.array.capacity * 2 : 8;
-        arr->as.array.items = realloc(arr->as.array.items, newcap * sizeof(*arr->as.array.items));
+        arr->as.array.items = xrealloc(arr->as.array.items, newcap * sizeof(*arr->as.array.items));
         arr->as.array.capacity = newcap;
     }
     arr->as.array.items[arr->as.array.count++] = item;
@@ -178,13 +198,14 @@ int dag_cbor_value_map_set(struct DagCborValue *map, const char *key, struct Dag
             return 1;
         }
     }
+    char *key_copy = xstrdup(key);
     if (map->as.map.count == map->as.map.capacity) {
         size_t newcap = map->as.map.capacity ? map->as.map.capacity * 2 : 8;
-        map->as.map.keys = realloc(map->as.map.keys, newcap * sizeof(*map->as.map.keys));
-        map->as.map.values = realloc(map->as.map.values, newcap * sizeof(*map->as.map.values));
+        map->as.map.keys = xrealloc(map->as.map.keys, newcap * sizeof(*map->as.map.keys));
+        map->as.map.values = xrealloc(map->as.map.values, newcap * sizeof(*map->as.map.values));
         map->as.map.capacity = newcap;
     }
-    map->as.map.keys[map->as.map.count] = strdup(key);
+    map->as.map.keys[map->as.map.count] = key_copy;
     map->as.map.values[map->as.map.count] = val;
     map->as.map.count++;
     return 1;
@@ -403,13 +424,20 @@ static int decode_map(const uint8_t *buf, size_t len, size_t *pos, uint64_t coun
     for (uint64_t i = 0; i < count; i++) {
         struct DagCborValue *key = NULL;
         if (!decode_value(buf, len, pos, &key)) { dag_cbor_value_free(v); return 0; }
-        if (key->type != DAG_CBOR_TYPE_STRING) { dag_cbor_value_free(key); dag_cbor_value_free(v); return 0; }
-        char *keystr = strdup(key->as.string.data);
-        dag_cbor_value_free(key);
+        if (key->type != DAG_CBOR_TYPE_STRING || strlen(key->as.string.data) != key->as.string.len) {
+            dag_cbor_value_free(key);
+            dag_cbor_value_free(v);
+            return 0;
+        }
         struct DagCborValue *val = NULL;
-        if (!decode_value(buf, len, pos, &val)) { free(keystr); dag_cbor_value_free(v); return 0; }
-        dag_cbor_value_map_set(v, keystr, val);
-        free(keystr);
+        if (!decode_value(buf, len, pos, &val)) { dag_cbor_value_free(key); dag_cbor_value_free(v); return 0; }
+        int ok = dag_cbor_value_map_set(v, key->as.string.data, val);
+        dag_cbor_value_free(key);
+        if (!ok) {
+            dag_cbor_value_free(val);
+            dag_cbor_value_free(v);
+            return 0;
+        }
     }
     *out = v;
     return 1;
@@ -418,14 +446,14 @@ static int decode_map(const uint8_t *buf, size_t len, size_t *pos, uint64_t coun
 static int decode_value(const uint8_t *buf, size_t len, size_t *pos, struct DagCborValue **out) {
     if (*pos >= len) return 0;
     /* tag 42 link */
-    if (buf[*pos] == 0xD8 && *pos + 1 < len && buf[*pos+1] == 42) {
+    if (buf[*pos] == 0xD8 && len - *pos >= 2 && buf[*pos+1] == 42) {
         *pos += 2;
         if (*pos >= len) return 0;
         uint8_t bh = buf[(*pos)++];
         if ((bh & 0xE0) != 0x40) return 0;
         size_t plen = bh & 0x1F;
         if (plen == 24) { if (*pos >= len) return 0; plen = buf[(*pos)++]; }
-        if (*pos + plen > len) return 0;
+        if (plen < 1 || plen > len - *pos) return 0;
         if (buf[*pos] != MULTIBASE_BINARY_PREFIX) return 0;
         (*pos)++;
         struct DagCborValue *v = dag_cbor_value_new_link(buf + *pos, plen - 1);
@@ -445,16 +473,14 @@ static int decode_value(const uint8_t *buf, size_t len, size_t *pos, struct DagC
     }
     if (major == 1) { /* negative int */
         uint64_t val;
-        /* consume first byte via decode_uint on (b & 0x1F) adjusted: use same decode but major already consumed? decode_uint expects first byte present */
-        /* We already haven't consumed. Let decode_uint handle the whole first byte. */
         if (!decode_uint(buf, len, pos, &val)) return 0;
-        *out = dag_cbor_value_new_int((int64_t)(-1 - (int64_t)val));
+        *out = dag_cbor_value_new_int((int64_t)(~val));
         return *out != NULL;
     }
     if (major == 2) { /* bytes */
         uint64_t n;
         if (!decode_uint(buf, len, pos, &n)) return 0;
-        if (*pos + n > len) return 0;
+        if (n > len - *pos) return 0;
         struct DagCborValue *v = dag_cbor_value_new_bytes(buf + *pos, (size_t)n);
         *pos += n;
         *out = v;
@@ -463,15 +489,17 @@ static int decode_value(const uint8_t *buf, size_t len, size_t *pos, struct DagC
     if (major == 3) { /* text string */
         uint64_t n;
         if (!decode_uint(buf, len, pos, &n)) return 0;
-        if (*pos + n > len) return 0;
-        char *s = xmalloc(n + 1);
-        memcpy(s, buf + *pos, n);
-        s[n] = '\0';
-        struct DagCborValue *v = dag_cbor_value_new_string(s);
-        free(s);
+        if (n > len - *pos) return 0;
+        struct DagCborValue *v = xmalloc(sizeof(*v));
+        memset(v, 0, sizeof(*v));
+        v->type = DAG_CBOR_TYPE_STRING;
+        v->as.string.data = xmalloc((size_t)n + 1);
+        memcpy(v->as.string.data, buf + *pos, (size_t)n);
+        v->as.string.data[n] = '\0';
+        v->as.string.len = (size_t)n;
         *pos += n;
         *out = v;
-        return v != NULL;
+        return 1;
     }
     if (major == 4) { /* array */
         uint64_t n;
@@ -507,7 +535,7 @@ static int decode_value(const uint8_t *buf, size_t len, size_t *pos, struct DagC
             uint32_t mant = h & 0x3FF;
             double d;
             if (exp == 0) d = ldexp((double)mant, -24);
-            else if (exp == 31) d = mant ? (0.0 / 0.0) : (1.0 / 0.0);
+            else if (exp == 31) d = mant ? NAN : INFINITY;
             else d = ldexp((double)(mant + 1024), exp - 25);
             *out = dag_cbor_value_new_float(sign ? -d : d);
             return *out != NULL;
@@ -540,5 +568,10 @@ int dag_cbor_decode(const uint8_t *buf, size_t len, struct DagCborValue **out) {
     if (!buf || !out || len == 0) return 0;
     size_t pos = 0;
     if (!decode_value(buf, len, &pos, out)) return 0;
+    if (pos != len) {
+        dag_cbor_value_free(*out);
+        *out = NULL;
+        return 0;
+    }
     return 1;
 }

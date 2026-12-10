@@ -1,3 +1,5 @@
+#include <math.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -228,4 +230,112 @@ int test_dag_cbor_value_roundtrip(void) {
     dag_cbor_value_free(m);
     dag_cbor_value_free(dec);
     return ok;
+}
+
+int test_dag_cbor_decode_strict_and_bounds(void) {
+    int retVal = 0;
+    struct DagCborValue *dec = NULL;
+
+    /* trailing garbage after a valid value must be rejected */
+    const uint8_t trailing[] = {0x01, 0x00};
+    if (dag_cbor_decode(trailing, sizeof(trailing), &dec) || dec != NULL) {
+        fprintf(stderr, "should reject trailing bytes\n");
+        goto exit;
+    }
+
+    /* zero-length tag-42 link payload */
+    const uint8_t empty_link[] = {0xD8, 0x2A, 0x40};
+    if (dag_cbor_decode(empty_link, sizeof(empty_link), &dec) || dec != NULL) {
+        fprintf(stderr, "should reject empty tag-42 link\n");
+        goto exit;
+    }
+
+    /* 64-bit byte-string length that would wrap *pos + n */
+    const uint8_t wrap_bytes[] = {0x5B, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    if (dag_cbor_decode(wrap_bytes, sizeof(wrap_bytes), &dec) || dec != NULL) {
+        fprintf(stderr, "should reject wrapping byte-string length\n");
+        goto exit;
+    }
+
+    /* map key with an embedded NUL would truncate/collide in the C map API */
+    const uint8_t nul_key[] = {0xA1, 0x62, 'a', 0x00, 0x01};
+    if (dag_cbor_decode(nul_key, sizeof(nul_key), &dec) || dec != NULL) {
+        fprintf(stderr, "should reject embedded-NUL map key\n");
+        goto exit;
+    }
+
+    /* INT64_MIN negative-int boundary must not hit signed-overflow UB */
+    struct DagCborValue *minv = dag_cbor_value_new_int(INT64_MIN);
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    if (!dag_cbor_encode(minv, &buf, &len)) {
+        dag_cbor_value_free(minv);
+        goto exit;
+    }
+    dag_cbor_value_free(minv);
+    if (!dag_cbor_decode(buf, len, &dec)) {
+        free(buf);
+        fprintf(stderr, "failed to decode INT64_MIN\n");
+        goto exit;
+    }
+    free(buf);
+    int min_ok = (dec->type == DAG_CBOR_TYPE_INT && dec->as.integer == INT64_MIN);
+    dag_cbor_value_free(dec);
+    dec = NULL;
+    if (!min_ok) {
+        fprintf(stderr, "INT64_MIN roundtrip mismatch\n");
+        goto exit;
+    }
+
+    /* half-float +/-Inf and NaN */
+    const uint8_t pos_inf[] = {0xF9, 0x7C, 0x00};
+    const uint8_t quiet_nan[] = {0xF9, 0x7E, 0x00};
+    if (!dag_cbor_decode(pos_inf, sizeof(pos_inf), &dec) || !isinf(dec->as.floating) || dec->as.floating < 0) {
+        fprintf(stderr, "half-float +Inf mismatch\n");
+        goto exit;
+    }
+    dag_cbor_value_free(dec);
+    dec = NULL;
+    if (!dag_cbor_decode(quiet_nan, sizeof(quiet_nan), &dec) || !isnan(dec->as.floating)) {
+        fprintf(stderr, "half-float NaN mismatch\n");
+        goto exit;
+    }
+    dag_cbor_value_free(dec);
+    dec = NULL;
+
+    /* exercise array + map growth past initial capacity (8) */
+    struct DagCborValue *m = dag_cbor_value_new_map();
+    char key[16];
+    for (int i = 0; i < 20; i++) {
+        snprintf(key, sizeof(key), "k%02d", i);
+        if (!dag_cbor_value_map_set(m, key, dag_cbor_value_new_int(i))) {
+            dag_cbor_value_free(m);
+            goto exit;
+        }
+    }
+    if (!dag_cbor_value_map_set(m, "k05", dag_cbor_value_new_string("replaced"))) {
+        dag_cbor_value_free(m);
+        goto exit;
+    }
+    buf = NULL;
+    len = 0;
+    if (!dag_cbor_encode(m, &buf, &len) || !dag_cbor_decode(buf, len, &dec)) {
+        free(buf);
+        dag_cbor_value_free(m);
+        goto exit;
+    }
+    free(buf);
+    dag_cbor_value_free(m);
+    int map_ok = (dec->type == DAG_CBOR_TYPE_MAP && dec->as.map.count == 20);
+    dag_cbor_value_free(dec);
+    dec = NULL;
+    if (!map_ok) {
+        fprintf(stderr, "20-entry map roundtrip mismatch\n");
+        goto exit;
+    }
+
+    retVal = 1;
+exit:
+    dag_cbor_value_free(dec);
+    return retVal;
 }
