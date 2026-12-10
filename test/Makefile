@@ -99,14 +99,18 @@ CFLAGS_V2 = -O0 -I../c-libp2p/v2/include -I../c-libp2p/include -I../include -I..
 $(V2_OBJS):
 	$(MAKE) -C ../c-libp2p/v2
 
-%.o: %.c $(DEPS)
+# Order-only on $(NOSTR_LIB): c-libnostr's CMake configure generates
+# c-libnostr/build/include/nostr_features.h, which nostr/*.c includes.
+# Without this, `make -C test -j test_v2_kubo` raced crawl.o ahead of
+# cmake -B and failed with "nostr_features.h: No such file or directory".
+%.o: %.c $(DEPS) | $(NOSTR_LIB)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
 test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
 	$(CC) -o $@ $(OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 $(NOSTR_LIB):
-	$(MAKE) -C ../c-libnostr build
+	$(MAKE) -C .. c-libnostr
 
 # Standalone v2-stack dialer used by Kubo interop tests (avoids testit.o main).
 test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_v2_kubo.o
