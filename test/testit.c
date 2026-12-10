@@ -258,6 +258,7 @@ int build_test_collection() {
 	add_test("test_block_protobuf_decode_bounds", test_block_protobuf_decode_bounds, 3);
 	add_test("test_repo_bootstrap_peers_init", test_repo_bootstrap_peers_init, 1);
 	add_test("test_ipfs_datastore_put", test_ipfs_datastore_put, 1);
+	add_test("test_datastore_ds_key_roundtrip", test_datastore_ds_key_roundtrip, 1);
 	add_test("test_node", test_node, 1);
 	add_test("test_node_link_encode_decode", test_node_link_encode_decode, 1);
 	add_test("test_node_encode_decode", test_node_encode_decode, 1);
