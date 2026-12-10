@@ -785,3 +785,74 @@ jobs:
             sleep 10
           done
           echo "::warning::announcement not retrievable from offchain.pub after 6 attempts — check relay health"
+
+      # Dogfooded NIP-04 DM: the release key sends a release receipt DM to
+      # the repo identity and reads it back with `nostr dm recv`. Uses the
+      # established release key (offchain.pub WoT-rejects fresh pubkeys).
+      # Warning-only: public kind-4 serving is patchy and must not red an
+      # already-published release.
+      - name: Send + verify release DM (nostr dm)
+        env:
+          NOSTR_RELEASE_KEY: ${{ secrets.NOSTR_RELEASE_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$NOSTR_RELEASE_KEY" ]; then
+            echo "NOSTR_RELEASE_KEY not configured; skipping release DM"
+            exit 0
+          fi
+          RELAY_PUB=891e81c0fd319a53c52984ec00ac7363168ff44e256176537a08cef4cc79105f
+          MARK="c-ipfs $TAG released (run ${{ github.run_id }})"
+          "$CIPFS" nostr dm send --seckey "$NOSTR_RELEASE_KEY" --to "$RELAY_PUB" \
+            --kind 4 --text "$MARK — ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --relay wss://offchain.pub || {
+              echo "::warning::release DM publish failed (relay WoT/policy or connectivity)"
+              exit 0
+            }
+          for i in 1 2 3 4; do
+            if "$CIPFS" nostr dm recv --seckey "$NOSTR_RELEASE_KEY" --with "$RELAY_PUB" \
+                 --limit 5 --relay wss://offchain.pub 2>/dev/null | grep -q "$MARK"; then
+              echo "DM readback OK: release receipt decrypted from offchain.pub"
+              exit 0
+            fi
+            echo "DM readback attempt $i: not yet served; retrying in 8s"
+            sleep 8
+          done
+          echo "::warning::release DM not served by offchain.pub after 4 attempts — check relay kind-4 policy"
+
+  # Failure alert: a tag build that fails before announce (e.g. unpushed
+  # c-libp2p/c-multiaddr submodule commits in actions/checkout) otherwise
+  # fails silently. Downloads the latest published release's linux binary
+  # to send a best-effort NIP-04 DM to the repo identity; never masks the
+  # original workflow failure.
+  notify-failure:
+    needs: [verify, build, announce]
+    if: ${{ !cancelled() && failure() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Send release failure DM (nostr)
+        env:
+          NOSTR_RELEASE_KEY: ${{ secrets.NOSTR_RELEASE_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          if [ -z "$NOSTR_RELEASE_KEY" ]; then
+            echo "NOSTR_RELEASE_KEY not configured; skipping failure DM"
+            exit 0
+          fi
+          PREV_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+          if [ -z "$PREV_TAG" ]; then
+            echo "no published release binary available to send failure DM"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/prev"
+          gh release download "$PREV_TAG" -R "$GITHUB_REPOSITORY" \
+            -p 'c-ipfs_*_linux_amd64.tar.gz' -D "$RUNNER_TEMP/prev" --clobber || exit 0
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP"/prev/c-ipfs_*_linux_amd64.tar.gz
+          BIN=$(echo "$RUNNER_TEMP"/c-ipfs_*_linux_amd64/bin/c-ipfs)
+          RELAY_PUB=891e81c0fd319a53c52984ec00ac7363168ff44e256176537a08cef4cc79105f
+          "$BIN" nostr dm send --seckey "$NOSTR_RELEASE_KEY" --to "$RELAY_PUB" --kind 4 \
+            --text "c-ipfs release FAILED: ${GITHUB_REF_NAME:-unknown} (verify=${{ needs.verify.result }} build=${{ needs.build.result }}) — ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --relay wss://offchain.pub || echo "::warning::failure DM publish failed"
