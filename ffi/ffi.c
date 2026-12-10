@@ -293,12 +293,13 @@ char* ipfs_ffi_node_listening_addrs(uint64_t handle) {
         return NULL;
     }
 
-    /* Build a newline-separated list from config swarm addresses */
+    /* Build a newline-separated list from config swarm addresses, replacing
+     * a bare /tcp/0 with the actual bound ephemeral port once listening. */
     size_t total = 0;
     struct Libp2pLinkedList* curr = node->repo->config->addresses->swarm_head;
     while (curr) {
         if (curr->item) {
-            total += strlen((char*)curr->item) + 1;
+            total += strlen((char*)curr->item) + 16;
         }
         curr = curr->next;
     }
@@ -316,7 +317,20 @@ char* ipfs_ffi_node_listening_addrs(uint64_t handle) {
     curr = node->repo->config->addresses->swarm_head;
     while (curr) {
         if (curr->item) {
-            strcat(result, (char*)curr->item);
+            const char* item = (const char*)curr->item;
+            const char* p0 = strstr(item, "/tcp/0");
+            if (p0 != NULL && p0[6] == '\0' && node->bound_swarm_port > 0) {
+                char ep[128];
+                size_t iplen = (size_t)(p0 - item);
+                if (iplen >= sizeof(ep))
+                    iplen = sizeof(ep) - 1;
+                memcpy(ep, item, iplen);
+                snprintf(ep + iplen, sizeof(ep) - iplen, "/tcp/%u",
+                         (unsigned)node->bound_swarm_port);
+                strcat(result, ep);
+            } else {
+                strcat(result, item);
+            }
             strcat(result, "\n");
         }
         curr = curr->next;

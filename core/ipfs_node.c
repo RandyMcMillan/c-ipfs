@@ -39,6 +39,7 @@ struct IpfsNode* ipfs_node_new() {
 		node->repo = NULL;
 		node->routing = NULL;
 		node->api_context = NULL;
+		node->bound_swarm_port = 0;
 		node->discovery = NULL;
 		node->nostr_store = NULL;
 		pthread_mutex_init(&node->nostr_store_lock, NULL);

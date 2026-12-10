@@ -733,6 +733,22 @@ int test_ffi_init_repo_with_config_port_zero(void) {
     if (!ok)
         fprintf(stderr, "expected bound API port > 0, got %s\n", api ? api : "(null)");
     if (api) ipfs_ffi_free_string(api);
+    /* Wait briefly for the detached swarm Listen thread to bind, then assert
+     * listening_addrs reports the live ephemeral port, not config's /tcp/0. */
+    char* sw = NULL;
+    for (int i = 0; i < 50; i++) {
+        if (sw) ipfs_ffi_free_string(sw);
+        sw = ipfs_ffi_node_listening_addrs(h);
+        if (sw && strstr(sw, "/ip4/127.0.0.1/tcp/") != NULL && strstr(sw, "/tcp/0") == NULL)
+            break;
+        usleep(100000);
+    }
+    uint16_t sw_port = 0;
+    if (sw == NULL || !ffi_parse_port(sw, &sw_port, ip, sizeof(ip)) || sw_port == 0) {
+        fprintf(stderr, "expected bound swarm port > 0, got %s\n", sw ? sw : "(null)");
+        ok = 0;
+    }
+    if (sw) ipfs_ffi_free_string(sw);
     ipfs_ffi_node_stop(h);
     rmrf(tmp);
     return ok;

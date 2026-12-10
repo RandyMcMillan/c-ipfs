@@ -304,6 +304,8 @@ void* ipfs_null_listen (void *ptr)
     }
 
     libp2p_logger_info("null", "Ipfs listening on %d\n", listen_param->port);
+    if (listen_param->local_node != NULL)
+        listen_param->local_node->bound_swarm_port = listen_param->port;
 
 #ifdef HAS_LSQUIC
     /* Start a QUIC listener thread for each /quic-v1 swarm address in config. */
@@ -357,7 +359,9 @@ void* ipfs_null_listen (void *ptr)
 			break;
 		}
 		if (numDescriptors > 0) {
-			s = socket_accept4(socketfd, &(listen_param->ipv4), &(listen_param->port));
+			uint32_t remote_ip = 0;
+			uint16_t remote_port = 0;
+			s = socket_accept4(socketfd, &remote_ip, &remote_port);
 			if (count >= CONNECTIONS) { // limit reached.
 				close (s);
 				continue;

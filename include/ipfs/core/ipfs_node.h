@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pthread.h>
+#include <stdint.h>
 #include "libp2p/net/protocol.h"
 #include "libp2p/peer/peerstore.h"
 #include "libp2p/peer/providerstore.h"
@@ -44,6 +45,8 @@ struct IpfsNode {
 	struct Exchange* exchange;
 	struct Libp2pVector* protocol_handlers;
 	struct ApiContext* api_context;
+	/* actual TCP port bound by ipfs_null_listen (set when config uses /tcp/0) */
+	uint16_t bound_swarm_port;
 	struct Dialer* dialer;
 	struct SwarmContext* swarm;
 	struct Libp2pDiscovery* discovery;
