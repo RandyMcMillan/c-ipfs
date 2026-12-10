@@ -37,15 +37,15 @@
  */
 
 struct Cid {
-	int version; // CID version
-	int codec; // codec used (i.e. CID_RAW, CID_PROTOBUF
+	int version;         // CID version
+	int codec;           // codec used (i.e. CID_RAW, CID_PROTOBUF
 	unsigned char* hash; // the multihash
-	size_t hash_length; // the length of hash
+	size_t hash_length;  // the length of hash
 };
 
 struct CidSet {
-    struct Cid *cid;
-    struct CidSet *next;
+	struct Cid* cid;
+	struct CidSet* next;
 };
 
 /***
@@ -133,7 +133,7 @@ int ipfs_cid_hash_to_base58(const unsigned char* hash, size_t hash_length, unsig
  * @param result a place to allocate and store the string
  * @returns a pointer to the string (*result) or NULL if there was a problem
  */
-char* ipfs_cid_to_string(const struct Cid* cid, char **result);
+char* ipfs_cid_to_string(const struct Cid* cid, char** result);
 
 /***
  * Create a CID from raw CID bytes.
@@ -171,14 +171,14 @@ size_t ipfs_cid_to_bytes_size(const struct Cid* cid);
  */
 int ipfs_cid_to_bytes(const struct Cid* cid, unsigned char* buffer, size_t buffer_length, size_t* bytes_written);
 
-struct CidSet *ipfs_cid_set_new ();
-void ipfs_cid_set_destroy (struct CidSet **set);
-int ipfs_cid_set_add (struct CidSet *set, struct Cid *cid, int visit);
-int ipfs_cid_set_has (struct CidSet *set, struct Cid *cid);
-int ipfs_cid_set_remove (struct CidSet *set, struct Cid *cid);
-int ipfs_cid_set_len (struct CidSet *set);
-unsigned char **ipfs_cid_set_keys (struct CidSet *set);
-int ipfs_cid_set_foreach (struct CidSet *set, int (*func)(struct Cid *));
+struct CidSet* ipfs_cid_set_new();
+void ipfs_cid_set_destroy(struct CidSet** set);
+int ipfs_cid_set_add(struct CidSet* set, struct Cid* cid, int visit);
+int ipfs_cid_set_has(struct CidSet* set, struct Cid* cid);
+int ipfs_cid_set_remove(struct CidSet* set, struct Cid* cid);
+int ipfs_cid_set_len(struct CidSet* set);
+unsigned char** ipfs_cid_set_keys(struct CidSet* set);
+int ipfs_cid_set_foreach(struct CidSet* set, int (*func)(struct Cid*));
 
 /**
  * Compare two cids

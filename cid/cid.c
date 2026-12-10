@@ -17,16 +17,14 @@
 /* Bounded varint read: c-protobuf's varint_decode takes `int len` and
  * signals truncation/malformation only via *used == 0. */
 static int cid_decode_varint(const unsigned char* buf, size_t remaining,
-                             unsigned long long* out, size_t* used)
-{
+                             unsigned long long* out, size_t* used) {
 	if (remaining == 0 || remaining > INT_MAX)
 		return 0;
 	*out = varint_decode(buf, (int)remaining, used);
 	return *used > 0;
 }
 
-static int cid_check_length_delimited(const unsigned char* buf, size_t remaining)
-{
+static int cid_check_length_delimited(const unsigned char* buf, size_t remaining) {
 	unsigned long long len = 0;
 	size_t n = 0;
 	if (!cid_decode_varint(buf, remaining, &len, &n))
@@ -35,34 +33,33 @@ static int cid_check_length_delimited(const unsigned char* buf, size_t remaining
 }
 
 static int cid_skip_field(const unsigned char* buf, size_t remaining,
-                          enum WireType wire_type, size_t* used)
-{
+                          enum WireType wire_type, size_t* used) {
 	unsigned long long val = 0;
 	size_t n = 0;
 	switch (wire_type) {
-		case WIRETYPE_VARINT:
-			return cid_decode_varint(buf, remaining, &val, used);
-		case WIRETYPE_64BIT:
-			if (remaining < 8)
-				return 0;
-			*used = 8;
-			return 1;
-		case WIRETYPE_LENGTH_DELIMITED:
-			if (!cid_decode_varint(buf, remaining, &val, &n) || val > remaining - n)
-				return 0;
-			*used = n + (size_t)val;
-			return 1;
-		case WIRETYPE_32BIT:
-			if (remaining < 4)
-				return 0;
-			*used = 4;
-			return 1;
-		default:
+	case WIRETYPE_VARINT:
+		return cid_decode_varint(buf, remaining, &val, used);
+	case WIRETYPE_64BIT:
+		if (remaining < 8)
 			return 0;
+		*used = 8;
+		return 1;
+	case WIRETYPE_LENGTH_DELIMITED:
+		if (!cid_decode_varint(buf, remaining, &val, &n) || val > remaining - n)
+			return 0;
+		*used = n + (size_t)val;
+		return 1;
+	case WIRETYPE_32BIT:
+		if (remaining < 4)
+			return 0;
+		*used = 4;
+		return 1;
+	default:
+		return 0;
 	}
 }
 
-enum WireType ipfs_cid_message_fields[] = { WIRETYPE_VARINT, WIRETYPE_VARINT, WIRETYPE_LENGTH_DELIMITED };
+enum WireType ipfs_cid_message_fields[] = {WIRETYPE_VARINT, WIRETYPE_VARINT, WIRETYPE_LENGTH_DELIMITED};
 
 static int ipfs_cid_codec_valid(int codec) {
 	switch (codec) {
@@ -190,7 +187,7 @@ int ipfs_cid_digest(const struct Cid* cid, const unsigned char** digest, size_t*
 
 size_t ipfs_cid_protobuf_encode_size(const struct Cid* cid) {
 	if (cid != NULL)
-		return 11+12+cid->hash_length+11;
+		return 11 + 12 + cid->hash_length + 11;
 	return 0;
 }
 
@@ -247,37 +244,37 @@ int ipfs_cid_protobuf_decode(unsigned char* buffer, size_t buffer_length, struct
 		size_t bytes_read = 0;
 		unsigned long long v = 0;
 		switch (field_no) {
-			case (1):
-				if (field_type != WIRETYPE_VARINT ||
-				    !cid_decode_varint(buffer + pos, remaining, &v, &bytes_read) ||
-				    v > INT_MAX)
-					goto exit;
-				version = (int)v;
-				pos += bytes_read;
-				break;
-			case (2):
-				if (field_type != WIRETYPE_VARINT ||
-				    !cid_decode_varint(buffer + pos, remaining, &v, &bytes_read) ||
-				    v > INT_MAX)
-					goto exit;
-				codec = (int)v;
-				pos += bytes_read;
-				break;
-			case (3):
-				if (field_type != WIRETYPE_LENGTH_DELIMITED ||
-				    !cid_check_length_delimited(buffer + pos, remaining) ||
-				    protobuf_decode_length_delimited(buffer + pos, remaining,
-				        (char**)&hash, &hash_length, &bytes_read) == 0 ||
-				    bytes_read == 0 || bytes_read > remaining)
-					goto exit;
-				have_hash = 1;
-				pos += bytes_read;
-				break;
-			default:
-				if (!cid_skip_field(buffer + pos, remaining, field_type, &bytes_read))
-					goto exit;
-				pos += bytes_read;
-				break;
+		case (1):
+			if (field_type != WIRETYPE_VARINT ||
+			    !cid_decode_varint(buffer + pos, remaining, &v, &bytes_read) ||
+			    v > INT_MAX)
+				goto exit;
+			version = (int)v;
+			pos += bytes_read;
+			break;
+		case (2):
+			if (field_type != WIRETYPE_VARINT ||
+			    !cid_decode_varint(buffer + pos, remaining, &v, &bytes_read) ||
+			    v > INT_MAX)
+				goto exit;
+			codec = (int)v;
+			pos += bytes_read;
+			break;
+		case (3):
+			if (field_type != WIRETYPE_LENGTH_DELIMITED ||
+			    !cid_check_length_delimited(buffer + pos, remaining) ||
+			    protobuf_decode_length_delimited(buffer + pos, remaining,
+			                                     (char**)&hash, &hash_length, &bytes_read) == 0 ||
+			    bytes_read == 0 || bytes_read > remaining)
+				goto exit;
+			have_hash = 1;
+			pos += bytes_read;
+			break;
+		default:
+			if (!cid_skip_field(buffer + pos, remaining, field_type, &bytes_read))
+				goto exit;
+			pos += bytes_read;
+			break;
 		}
 	}
 
@@ -304,13 +301,13 @@ exit:
  * @returns the new Cid or NULL if there was a problem
  */
 struct Cid* ipfs_cid_new(int version, const unsigned char* hash, size_t hash_length, int codec) {
-	struct Cid* cid = (struct Cid*) malloc(sizeof(struct Cid));
+	struct Cid* cid = (struct Cid*)malloc(sizeof(struct Cid));
 	if (cid != NULL) {
 		cid->hash_length = hash_length;
 		if (hash_length == 0 || hash == NULL) {
 			cid->hash = NULL;
 		} else {
-			cid->hash = (unsigned char*) malloc(sizeof(unsigned char) * hash_length);
+			cid->hash = (unsigned char*)malloc(sizeof(unsigned char) * hash_length);
 			if (cid->hash == NULL) {
 				free(cid);
 				return NULL;
@@ -348,14 +345,14 @@ int ipfs_cid_free(struct Cid* cid) {
 struct Cid* ipfs_cid_copy(const struct Cid* original) {
 	if (original == NULL || (original->hash_length > 0 && original->hash == NULL))
 		return NULL;
-	struct Cid* copy = (struct Cid*) malloc(sizeof(struct Cid));
+	struct Cid* copy = (struct Cid*)malloc(sizeof(struct Cid));
 	if (copy != NULL) {
 		copy->codec = original->codec;
 		copy->version = original->version;
 		copy->hash_length = original->hash_length;
 		copy->hash = NULL;
 		if (original->hash_length > 0) {
-			copy->hash = (unsigned char*) malloc(original->hash_length);
+			copy->hash = (unsigned char*)malloc(original->hash_length);
 			if (copy->hash == NULL) {
 				free(copy);
 				return NULL;
@@ -406,7 +403,7 @@ int ipfs_cid_decode_hash_from_base58(const unsigned char* incoming, size_t incom
 	// Attempt multibase decode for any recognized prefix
 	size_t buffer_size = multibase_decode_size(incoming[0], incoming, incoming_length);
 	if (buffer_size > 0) {
-		unsigned char* buffer = (unsigned char*) malloc(buffer_size);
+		unsigned char* buffer = (unsigned char*)malloc(buffer_size);
 		if (buffer == NULL)
 			return 0;
 
@@ -462,7 +459,6 @@ int ipfs_cid_decode_hash_from_base58(const unsigned char* incoming, size_t incom
  * @returns true(1) on success
  */
 int ipfs_cid_hash_to_base58(const unsigned char* hash, size_t hash_length, unsigned char* buffer, size_t max_buffer_length) {
-
 	int multihash_len = hash_length + 2;
 	unsigned char multihash[multihash_len];
 	if (mh_new(multihash, MH_H_SHA2_256, hash, hash_length) < 0) {
@@ -475,7 +471,7 @@ int ipfs_cid_hash_to_base58(const unsigned char* hash, size_t hash_length, unsig
 	if (b58_size > max_buffer_length) // buffer too small
 		return 0;
 
-	if( libp2p_crypto_encoding_base58_encode(multihash, multihash_len, &buffer, &max_buffer_length) == 0) {
+	if (libp2p_crypto_encoding_base58_encode(multihash, multihash_len, &buffer, &max_buffer_length) == 0) {
 		return 0;
 	}
 
@@ -488,7 +484,7 @@ int ipfs_cid_hash_to_base58(const unsigned char* hash, size_t hash_length, unsig
  * @param result a place to allocate and store the string
  * @returns a pointer to the string (*result) or NULL if there was a problem
  */
-char* ipfs_cid_to_string(const struct Cid* cid, char **result) {
+char* ipfs_cid_to_string(const struct Cid* cid, char** result) {
 	if (cid == NULL) {
 		*result = NULL;
 		return NULL;
@@ -509,7 +505,7 @@ char* ipfs_cid_to_string(const struct Cid* cid, char **result) {
 			return NULL;
 		}
 		size_t str_len = libp2p_crypto_encoding_base58_encode_size(mh_len) + 1;
-		char *str = (char*) malloc(str_len);
+		char* str = (char*)malloc(str_len);
 		*result = str;
 		if (str != NULL) {
 			if (!libp2p_crypto_encoding_base58_encode(multihash, mh_len, (unsigned char**)&str, &str_len)) {
@@ -528,7 +524,7 @@ char* ipfs_cid_to_string(const struct Cid* cid, char **result) {
 	size_t version_size = varint_encoding_length(cid->version);
 	size_t codec_size = varint_encoding_length(cid->codec);
 	size_t cid_bytes_length = version_size + codec_size + cid->hash_length;
-	unsigned char* cid_bytes = (unsigned char*) malloc(cid_bytes_length);
+	unsigned char* cid_bytes = (unsigned char*)malloc(cid_bytes_length);
 	if (cid_bytes == NULL) {
 		*result = NULL;
 		return NULL;
@@ -542,7 +538,7 @@ char* ipfs_cid_to_string(const struct Cid* cid, char **result) {
 	memcpy(&cid_bytes[bytes_written], cid->hash, cid->hash_length);
 
 	size_t str_len = multibase_encode_size(MULTIBASE_BASE32, cid_bytes, cid_bytes_length);
-	char* str = (char*) malloc(str_len);
+	char* str = (char*)malloc(str_len);
 	if (str == NULL) {
 		free(cid_bytes);
 		*result = NULL;
@@ -682,7 +678,7 @@ int ipfs_cid_compare(const struct Cid* a, const struct Cid* b) {
 	if (a->hash_length != b->hash_length) {
 		return b->hash_length - a->hash_length;
 	}
-	for(size_t i = 0; i < a->hash_length; i++) {
+	for (size_t i = 0; i < a->hash_length; i++) {
 		if (a->hash[i] != b->hash[i]) {
 			return ((int)b->hash[i] - (int)a->hash[i]);
 		}
