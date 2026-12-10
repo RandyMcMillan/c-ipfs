@@ -342,12 +342,19 @@ static void handle_neg_open(struct nip01_session* sess, struct nip01_out* out,
 		send_notice(out, "error: bad NEG-OPEN");
 		return;
 	}
-	if (t[3].type != JSMN_OBJECT || t[4].type != JSMN_STRING) {
+	if (t[3].type != JSMN_OBJECT) {
 		send_neg_err(out, sub_id, "CLOSED");
 		return;
 	}
-	size_t hexlen = (size_t)(t[4].end - t[4].start);
-	const char* hex = json + t[4].start;
+	/* The filter object spans 1 + its key/value tokens ({"kinds":[1]} is
+	 * 4 tokens, not 1) — the hex message follows the whole filter subtree. */
+	int msg_tok = 3 + token_subtree(t, ntok, 3);
+	if (msg_tok >= ntok || t[msg_tok].type != JSMN_STRING) {
+		send_neg_err(out, sub_id, "CLOSED");
+		return;
+	}
+	size_t hexlen = (size_t)(t[msg_tok].end - t[msg_tok].start);
+	const char* hex = json + t[msg_tok].start;
 	if (hexlen % 2 != 0 || hexlen / 2 > NEG_MSG_CAP) {
 		send_neg_err(out, sub_id, "CLOSED");
 		return;

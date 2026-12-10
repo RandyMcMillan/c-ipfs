@@ -127,7 +127,7 @@ say "remote: wait for the announcement (gossipsub mesh settle)"
 # swarm connect — so keep producing changes while waiting; a real watcher
 # on a live tree does exactly that.
 # NB: the pubsub sub stream carries base64url JSON, and the watch
-# publishes a stripped payload {"cid":"..."} — base64 prefix eyJjaWQiOiI,
+# publishes a stripped payload {"cid":"..."} — base64 prefix eyJjaWQiOiJ,
 # never plaintext "sync.txt" or the full add response.
 FOUND=""
 touch_n=0
@@ -136,7 +136,7 @@ for i in $(seq 1 90); do
         touch_n=$((touch_n + 1))
         printf 'mm-watch-payload-%s-stir%d\n' "$RUN" "$touch_n" > "$WORK/watch/stir${touch_n}.txt"
     fi
-    if ssh -o BatchMode=yes "$MM_SSH" "grep -q 'eyJjaWQiOiI' $REMOTE_SUB 2>/dev/null"; then
+    if ssh -o BatchMode=yes "$MM_SSH" "grep -q 'eyJjaWQiOiJ' $REMOTE_SUB 2>/dev/null"; then
         FOUND=1; break
     fi
     sleep 2
