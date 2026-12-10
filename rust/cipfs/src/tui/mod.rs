@@ -8,9 +8,11 @@
 
 mod client;
 pub mod demo;
+mod runner;
 pub mod screenshot;
 
 pub use client::{CipfsClient, Client, Message};
+pub use runner::{run, TuiOptions, USAGE};
 
 use std::collections::VecDeque;
 
@@ -74,6 +76,34 @@ impl Tab {
             Tab::Pubsub => 2,
             Tab::Logs => 3,
         }
+    }
+
+    /// Parse a `--tab` selector: `1`..`4` (matching the hotkeys) or a
+    /// case-insensitive tab name (`node`, `swarm`, `pubsub`, `logs`).
+    pub fn from_arg(s: &str) -> Option<Tab> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "node" => Some(Tab::Node),
+            "2" | "swarm" => Some(Tab::Swarm),
+            "3" | "pubsub" => Some(Tab::Pubsub),
+            "4" | "logs" => Some(Tab::Logs),
+            _ => None,
+        }
+    }
+}
+
+impl std::str::FromStr for Tab {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Tab::from_arg(s).ok_or_else(|| {
+            format!("invalid tab '{s}' (expected 1-4 or node, swarm, pubsub, logs)")
+        })
+    }
+}
+
+impl std::fmt::Display for Tab {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
     }
 }
 

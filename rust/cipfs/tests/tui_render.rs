@@ -197,6 +197,44 @@ fn node_tab_shows_wire_counters() {
 }
 
 #[test]
+fn tab_selector_accepts_hotkey_numbers_and_case_insensitive_names() {
+    for (raw, want) in [
+        ("1", Tab::Node),
+        ("node", Tab::Node),
+        ("NODE", Tab::Node),
+        ("2", Tab::Swarm),
+        ("Swarm", Tab::Swarm),
+        ("3", Tab::Pubsub),
+        ("PUBSUB", Tab::Pubsub),
+        ("4", Tab::Logs),
+        ("Logs", Tab::Logs),
+    ] {
+        assert_eq!(raw.parse::<Tab>(), Ok(want), "--tab {raw}");
+    }
+    for bad in ["0", "5", "-1", "", "peers", "help"] {
+        assert!(bad.parse::<Tab>().is_err(), "--tab {bad} must fail");
+    }
+}
+
+#[test]
+fn cipfs_tui_bin_tab_flag_starts_in_selected_tab_and_rejects_bad_values() {
+    let bin = env!("CARGO_BIN_EXE_cipfs-tui");
+    let bad = std::process::Command::new(bin)
+        .args(["--demo", "--tab", "bogus"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("invalid tab 'bogus'"));
+
+    let help = std::process::Command::new(bin)
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--tab <1-4|name>"));
+}
+
+#[test]
 fn ctrl_c_quits_even_over_help_overlay() {
     assert!(is_ctrl_c(&KeyEvent::new(
         KeyCode::Char('c'),

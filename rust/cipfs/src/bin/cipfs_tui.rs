@@ -1,170 +1,71 @@
-//! `cipfs-tui` — thin terminal shell over `cipfs::tui` (docs/PLAN_TUI.md).
+//! `cipfs-tui` — standalone alias over `cipfs::tui::run` (docs/PLAN_TUI.md).
 //!
-//! All state, rendering, and key handling live in the library (testable
-//! with TestBackend); this binary only bootstraps the terminal, spawns the
-//! pubsub pump, and runs the event loop.
-//!
-//! Usage: cipfs-tui <repo-path> [--online]
-//!        cipfs-tui --demo
-//!        cipfs-tui --screenshot <dir>
-//!        cipfs-tui --version
+//! Canonical entry point is `cipfs tui`; this binary keeps the standalone
+//! name without requiring the `cli` (clap) feature.
 
-use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
-use std::time::{Duration, Instant};
 
-use crossterm::{
-    event::{self, Event},
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
-use ratatui::{backend::CrosstermBackend, Terminal};
+use cipfs::tui::{Tab, TuiOptions, USAGE};
 
-use cipfs::tui::{demo, is_ctrl_c, screenshot, App, CipfsClient, Client, Message};
-
-const REFRESH: Duration = Duration::from_secs(2);
-const USAGE: &str = "usage: cipfs-tui <repo-path> [--online]\n       \
-                     cipfs-tui --demo\n       \
-                     cipfs-tui --screenshot <dir>\n       \
-                     cipfs-tui --version";
-
-/// Restores cooked mode + the main screen on quit, early `?` error, or panic.
-struct TerminalGuard;
-
-impl TerminalGuard {
-    fn enter() -> io::Result<Self> {
-        enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen)?;
-        Ok(Self)
-    }
-}
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
-    }
-}
-
-fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
-    let pos = args.iter().position(|a| a == flag)?;
-    args.get(pos + 1).map(String::as_str)
-}
-
-fn main() -> io::Result<()> {
+fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--version") {
+    match parse(&args) {
+        Ok(None) => {}
+        Ok(Some(opts)) => {
+            if let Err(e) = cipfs::tui::run(opts) {
+                eprintln!("cipfs-tui: {e}");
+                std::process::exit(1);
+            }
+        }
+        Err(msg) => {
+            eprintln!("cipfs-tui: {msg}\n{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn parse(args: &[String]) -> Result<Option<TuiOptions>, String> {
+    if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("cipfs-tui {}", cipfs::version());
-        return Ok(());
+        return Ok(None);
     }
-    if let Some(dir) = flag_value(&args, "--screenshot") {
-        let mut app = demo::demo_app();
-        screenshot::write_all(PathBuf::from(dir).as_path(), &mut app)?;
-        return Ok(());
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return Ok(None);
     }
-    if args.iter().any(|a| a == "--demo") {
-        return run_demo();
-    }
-    let online = args.iter().any(|a| a == "--online");
-    let Some(repo) = args.iter().find(|a| !a.starts_with("--")) else {
-        eprintln!("{USAGE}");
-        std::process::exit(2);
-    };
-    let repo = PathBuf::from(repo);
-    if !repo.is_dir() {
-        if let Err(e) = cipfs::init_repo(&repo) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-    }
-    let node = match cipfs::Node::start(&repo, online) {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-    };
-
-    let msg_rx = spawn_pubsub_pump(&node);
-
-    let client = CipfsClient::new(&node, &repo, online);
-    let mut app = App::new(client.node_info());
-
-    let _guard = TerminalGuard::enter()?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-
-    let mut last_refresh = Instant::now() - REFRESH;
-    let result = loop {
-        if last_refresh.elapsed() >= REFRESH {
-            app.on_tick(&client);
-            last_refresh = Instant::now();
-        }
-        while let Ok(m) = msg_rx.try_recv() {
-            app.push_message(&m);
-        }
-
-        terminal.draw(|f| cipfs::tui::draw(f, &mut app))?;
-
-        if event::poll(Duration::from_millis(200))? {
-            if let Event::Key(key) = event::read()? {
-                if is_ctrl_c(&key) || app.on_key(key.code) {
-                    break Ok(());
+    let mut opts = TuiOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--online" => {
+                opts.online = true;
+                i += 1;
+            }
+            "--demo" => {
+                opts.demo = true;
+                i += 1;
+            }
+            "--screenshot" => {
+                let dir = args
+                    .get(i + 1)
+                    .ok_or("--screenshot requires a directory")?;
+                opts.screenshot = Some(PathBuf::from(dir));
+                i += 2;
+            }
+            "--tab" => {
+                let raw = args.get(i + 1).ok_or("--tab requires 1-4 or a tab name")?;
+                opts.tab = Some(raw.parse::<Tab>()?);
+                i += 2;
+            }
+            flag if flag.starts_with('-') => return Err(format!("unknown flag {flag}")),
+            repo => {
+                if opts.repo.is_some() {
+                    return Err(format!("unexpected extra argument {repo}"));
                 }
+                opts.repo = Some(PathBuf::from(repo));
+                i += 1;
             }
         }
-    };
-
-    drop(terminal);
-    drop(_guard);
-    let _ = node.stop();
-    result
-}
-
-fn run_demo() -> io::Result<()> {
-    let mut app = demo::demo_app();
-
-    let _guard = TerminalGuard::enter()?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-
-    let result = loop {
-        terminal.draw(|f| cipfs::tui::draw(f, &mut app))?;
-
-        if event::poll(Duration::from_millis(200))? {
-            if let Event::Key(key) = event::read()? {
-                if is_ctrl_c(&key) || app.on_key(key.code) {
-                    break Ok(());
-                }
-            }
-        }
-    };
-
-    drop(terminal);
-    drop(_guard);
-    result
-}
-
-/// Subscribe to the demo topic and pump decoded messages into the channel
-/// the App drains each frame.
-fn spawn_pubsub_pump(node: &cipfs::Node) -> Receiver<Message> {
-    let (tx, rx) = channel::<Message>();
-    let sub = node.subscribe("cipfs-tui").ok();
-    std::thread::spawn(move || {
-        if let Some(sub) = sub {
-            loop {
-                match sub.next(1000) {
-                    Ok(Some(m)) => {
-                        let from = m.from.unwrap_or_else(|| "self".into());
-                        let data = String::from_utf8_lossy(&m.data).into_owned();
-                        if tx.send(Message { from, data }).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        }
-    });
-    rx
+    }
+    Ok(Some(opts))
 }
