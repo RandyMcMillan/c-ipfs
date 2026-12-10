@@ -40,6 +40,10 @@ growing (bugfixes only, noted in its header).
    Pubsub: subscribe input, publish composer, per-topic message list with
    follow/pause. Logs: level filter, source filter, follow. Files/pins tab:
    `add` by path, pin ls/add/rm, cid inspector (block links, unixfs type).
+   Watch / ignore controls: `'i'` toggles `.ipfsignore` respect on the
+   selected watch root / add composer (persisted as `--no-ignore` parity
+   with `cipfs add` and `cipfswatch`), plus an active-watchers sub-view
+   listing running `cipfswatch` processes, watched roots, and gossip topics.
    Data widgets: repo/disk usage (kubo `stats repo`-shaped), block + event
    store counts, network I/O counters (wire bytes in/out — the yamux layer
    already keeps global counters; expose via FFI), each on the Node tab.
@@ -94,6 +98,10 @@ growing (bugfixes only, noted in its header).
      library widgets.
   4. Model-per-view state machines (`timeline/{selection,pagination,tab}`):
     peer/message lists get isolated, testable selection/pagination logic.
+- **Browser / GH Pages interop:** native `cipfs` stays the desktop/embedded
+  TUI backend; the browser track compiles the pure-C crawler/ASMap codec to
+  WASM with a JS WebSocket driver (see `docs/PLAN_CRAWL_WASM.md`) and reuses
+  the same `docs/screenshots` Solarized theme + relay-directory JSON schema.
 
 ## Explicit non-goals (v1 of this plan)
 
