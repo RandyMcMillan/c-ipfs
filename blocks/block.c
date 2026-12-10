@@ -2,12 +2,14 @@
  * The implementation of methods around IPFS blocks
  */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "libp2p/crypto/sha256.h"
 #include "ipfs/blocks/block.h"
 #include "ipfs/cid/cid.h"
+#include "varint.h"
 
 /***
  * The protobuf functions
@@ -59,48 +61,127 @@ int ipfs_blocks_block_protobuf_encode(const struct Block* block, unsigned char* 
  * @param block the block to fill
  * @returns true(1) on success
  */
+/* Bounded protobuf varint read: c-protobuf's varint_decode takes `int len`
+ * and reports truncation only via *bytes == 0. Reject >INT_MAX slices and
+ * zero-progress reads so callers can never loop forever or narrow-wrap. */
+static int block_decode_varint(const unsigned char* buf, size_t remaining,
+                               unsigned long long* out, size_t* used)
+{
+	if (remaining == 0 || remaining > INT_MAX)
+		return 0;
+	*out = varint_decode(buf, (int)remaining, used);
+	return *used > 0;
+}
+
+/* Pre-validate a length-delimited field before calling c-protobuf's
+ * protobuf_decode_length_delimited, which mallocs + memcpy's the declared
+ * field_size without checking it against the remaining buffer. */
+static int block_check_length_delimited(const unsigned char* buf, size_t remaining)
+{
+	unsigned long long len = 0;
+	size_t n = 0;
+	if (!block_decode_varint(buf, remaining, &len, &n))
+		return 0;
+	return len <= remaining - n;
+}
+
+/* Skip an unknown field per the protobuf wire spec so unrecognized fields
+ * never desynchronize subsequent tags. Deprecated groups are rejected. */
+static int block_skip_field(const unsigned char* buf, size_t remaining,
+                            enum WireType wire_type, size_t* used)
+{
+	unsigned long long val = 0;
+	size_t n = 0;
+	switch (wire_type) {
+		case WIRETYPE_VARINT:
+			return block_decode_varint(buf, remaining, &val, used);
+		case WIRETYPE_64BIT:
+			if (remaining < 8)
+				return 0;
+			*used = 8;
+			return 1;
+		case WIRETYPE_LENGTH_DELIMITED:
+			if (!block_decode_varint(buf, remaining, &val, &n) || val > remaining - n)
+				return 0;
+			*used = n + (size_t)val;
+			return 1;
+		case WIRETYPE_32BIT:
+			if (remaining < 4)
+				return 0;
+			*used = 4;
+			return 1;
+		default:
+			return 0;
+	}
+}
+
 int ipfs_blocks_block_protobuf_decode(const unsigned char* buffer, const size_t buffer_length, struct Block** block) {
 	size_t pos = 0;
 	int retVal = 0;
 	unsigned char* temp_buffer = NULL;
-	size_t temp_size;
+	size_t temp_size = 0;
+	struct Block* decoded = NULL;
 
-	*block = ipfs_block_new();
-	if (*block == NULL)
+	if (block == NULL || (buffer == NULL && buffer_length > 0))
+		return 0;
+	*block = NULL;
+
+	decoded = ipfs_block_new();
+	if (decoded == NULL)
 		goto exit;
 
-	while(pos < buffer_length) {
-		size_t bytes_read = 0;
-		int field_no;
-		enum WireType field_type;
-		if (protobuf_decode_field_and_type(&buffer[pos], buffer_length, &field_no, &field_type, &bytes_read) == 0) {
+	while (pos < buffer_length) {
+		size_t tag_len = 0;
+		unsigned long long tag = 0;
+		if (!block_decode_varint(buffer + pos, buffer_length - pos, &tag, &tag_len))
 			goto exit;
-		}
-		pos += bytes_read;
-		switch(field_no) {
+		pos += tag_len;
+
+		int field_no = (int)(tag >> 3);
+		enum WireType field_type = (enum WireType)(tag & 0x07);
+		if (field_no <= 0)
+			goto exit;
+
+		size_t remaining = buffer_length - pos;
+		size_t bytes_read = 0;
+		switch (field_no) {
 			case (1): // data
-				if (protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&((*block)->data), &((*block)->data_length), &bytes_read) == 0)
+				if (field_type != WIRETYPE_LENGTH_DELIMITED ||
+				    !block_check_length_delimited(buffer + pos, remaining) ||
+				    protobuf_decode_length_delimited(buffer + pos, remaining,
+				        (char**)&decoded->data, &decoded->data_length, &bytes_read) == 0 ||
+				    bytes_read == 0 || bytes_read > remaining)
 					goto exit;
 				pos += bytes_read;
 				break;
 			case (2): // cid
-				if (protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp_buffer, &temp_size, &bytes_read) == 0)
+				if (field_type != WIRETYPE_LENGTH_DELIMITED ||
+				    !block_check_length_delimited(buffer + pos, remaining) ||
+				    protobuf_decode_length_delimited(buffer + pos, remaining,
+				        (char**)&temp_buffer, &temp_size, &bytes_read) == 0 ||
+				    bytes_read == 0 || bytes_read > remaining)
 					goto exit;
 				pos += bytes_read;
-				if (ipfs_cid_protobuf_decode(temp_buffer, temp_size, &((*block)->cid)) == 0)
+				if (ipfs_cid_protobuf_decode(temp_buffer, temp_size, &decoded->cid) == 0)
 					goto exit;
 				free(temp_buffer);
 				temp_buffer = NULL;
 				break;
+			default:
+				if (!block_skip_field(buffer + pos, remaining, field_type, &bytes_read))
+					goto exit;
+				pos += bytes_read;
+				break;
 		}
 	}
 
+	*block = decoded;
+	decoded = NULL;
 	retVal = 1;
 
 exit:
-	if (retVal == 0) {
-		ipfs_block_free(*block);
-	}
+	if (decoded != NULL)
+		ipfs_block_free(decoded);
 	if (temp_buffer != NULL)
 		free(temp_buffer);
 
