@@ -1,4 +1,6 @@
 #include <ctype.h>
+#include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,7 +30,7 @@ static int multibase_encode_base32(const unsigned char* incoming, size_t incomin
 	}
 
 	for (size_t i = 0; i < encoded_length; i++) {
-		results[i] = (unsigned char) tolower(encoded[i]);
+		results[i] = (unsigned char) tolower((unsigned char)encoded[i]);
 	}
 	results[encoded_length] = '\0';
 	*results_length = encoded_length + 1;
@@ -41,13 +43,15 @@ static int multibase_decode_base32(const unsigned char* incoming, size_t incomin
 		return 0;
 
 	size_t payload_length = incoming_length - 1;
+	if (payload_length > SIZE_MAX - 8)
+		return 0;
 	size_t padded_length = ((payload_length + 7) / 8) * 8;
 	unsigned char* encoded = (unsigned char*) malloc(padded_length + 1);
 	if (encoded == NULL)
 		return 0;
 
 	for (size_t i = 0; i < payload_length; i++) {
-		encoded[i] = (unsigned char) toupper(incoming[i + 1]);
+		encoded[i] = (unsigned char) toupper((unsigned char)incoming[i + 1]);
 	}
 	for (size_t i = payload_length; i < padded_length; i++) {
 		encoded[i] = '=';
@@ -75,6 +79,8 @@ static int multibase_decode_base32(const unsigned char* incoming, size_t incomin
  * @returns true(1) on success
  */
 int multibase_encode(const char base, const unsigned char* incoming, size_t incoming_length, unsigned char* results, size_t results_max_length, size_t* results_length) {
+	if (results == NULL || results_length == NULL || (incoming == NULL && incoming_length > 0) || results_max_length == 0)
+		return 0;
 	*results_length = results_max_length;
 	int retVal = 0;
 
@@ -87,6 +93,10 @@ int multibase_encode(const char base, const unsigned char* incoming, size_t inco
 			break;
 		case(MULTIBASE_BASE16):
 			retVal = libp2p_crypto_encoding_base16_encode(incoming, incoming_length, results, results_length);
+			/* base16_encode reports strlen (no NUL); base58/base32 include the
+			 * NUL in *results_length, which multibase_decode relies on. */
+			if (retVal)
+				(*results_length)++;
 			break;
 		default: // unsupported format
 			return 0;
@@ -116,15 +126,22 @@ int multibase_encode(const char base, const unsigned char* incoming, size_t inco
  * @returns the appropriate size of the buffer
  */
 int multibase_encode_size(const char base, const unsigned char* incoming, size_t incoming_length) {
+	(void)incoming;
+	size_t sz;
 	switch (base) {
 	case (MULTIBASE_BASE58_BTC):
-			return libp2p_crypto_encoding_base58_encode_size(incoming_length) + 1;
+			sz = libp2p_crypto_encoding_base58_encode_size(incoming_length) + 1;
+			break;
 	case (MULTIBASE_BASE32):
-			return libp2p_crypto_encoding_base32_encode_size(incoming_length) + 1;
+			sz = libp2p_crypto_encoding_base32_encode_size(incoming_length) + 1;
+			break;
 	case (MULTIBASE_BASE16):
-			return libp2p_crypto_encoding_base16_encode_size(incoming_length);
+			sz = libp2p_crypto_encoding_base16_encode_size(incoming_length);
+			break;
+	default:
+			return 0;
 	}
-	return 0;
+	return sz > INT_MAX ? 0 : (int)sz;
 }
 
 /**
@@ -137,13 +154,15 @@ int multibase_encode_size(const char base, const unsigned char* incoming, size_t
  * @returns true(1) on success
  */
 int multibase_decode(const unsigned char* incoming, size_t incoming_length, unsigned char* results, size_t results_max_length, size_t* results_length) {
-	if (incoming == NULL || incoming_length == 0)
+	if (incoming == NULL || incoming_length == 0 || results == NULL || results_length == NULL)
 		return 0;
 
 	*results_length = results_max_length;
 	int retVal = 0;
 
-	const char base = incoming[0];
+	const unsigned char base = incoming[0];
+	if (base & 0x80)
+		return 0;
 
 	switch (base) {
 		case (MULTIBASE_BASE58_BTC):
@@ -173,13 +192,21 @@ int multibase_decode(const unsigned char* incoming, size_t incoming_length, unsi
  * @returns the appropriate size of the buffer
  */
 int multibase_decode_size(const char base, const unsigned char* incoming, size_t incoming_length) {
+	(void)incoming;
+	size_t payload_length = incoming_length > 0 ? incoming_length - 1 : 0;
+	size_t sz;
 	switch (base) {
 	case (MULTIBASE_BASE58_BTC):
-			return libp2p_crypto_encoding_base58_decode_size(incoming_length) + 1;
+			sz = libp2p_crypto_encoding_base58_decode_size(payload_length) + 1;
+			break;
 	case (MULTIBASE_BASE32):
-			return libp2p_crypto_encoding_base32_decode_size(incoming_length > 0 ? incoming_length - 1 : 0);
+			sz = libp2p_crypto_encoding_base32_decode_size(payload_length);
+			break;
 	case (MULTIBASE_BASE16):
-			return libp2p_crypto_encoding_base16_decode_size(incoming_length);
+			sz = libp2p_crypto_encoding_base16_decode_size(payload_length);
+			break;
+	default:
+			return 0;
 	}
-	return 0;
+	return sz > INT_MAX ? 0 : (int)sz;
 }
