@@ -45,6 +45,19 @@ thing the Rust crawler cannot do: anchor crawl output in IPFS.
    Shitlist filtering (gnostr's `shitlist.yaml` shape) applies at
    ingest. Gate: crawl the default set, assert ≥1 metadata doc parsed +
    stored, print a table.
+   **STATUS 2026-12-10 (bootstrap parity with gnostr/crawler):** without
+   `--relays`, the target set merges four sources (`crawl_load_bootstrap`):
+   (1) the 57 embedded seeds aligned with `gnostr/crawler/src/relays.yaml`
+   (+ our `syd1` relay), (2) optional `<repo>/nostr/relays.yaml`,
+   (3) the two online HTTPS lists (`permissionlesstech/bitchat`
+   `online_relays_gps.csv` and `sesseor/nostr-relays-list` `relays.txt`;
+   skip with `--offline`, force with `--online`), and (4) all previously
+   cataloged LMDB relays. Lines are normalized with gnostr's
+   `relay_io` rules (`crawl_parse_relay_line`: `- ` YAML markers, CSV
+   first-column truncation, bare-host `wss://` upgrade, trailing-slash
+   dedupe, private/CGNAT IPv4 rejection). `--discover` caps concurrent
+   websocket REQ streams at `--max-active-relays` (default 50, matching
+   gnostr) while NIP-11 probing every uncataloged relay in the full set.
 2. **Discovery: NIP-65 + r-tag relay harvest + event ingest**: per-relay
    streaming REQ (the `ipfs_nostr_relay_query` path already frames
    EVENT/EOSE) for recent kind-10002 (NIP-65 relay-list metadata — the

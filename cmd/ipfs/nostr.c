@@ -138,12 +138,17 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "                                   (scripts/nostr-logpipe.sh reassembly)\n");
     fprintf(out, "  crawl [--relays <file>] [--shitlist <file>] [--workers N]\n");
     fprintf(out, "        [--timeout <ms>] [--limit N] [--discover] [--no-ingest]\n");
+    fprintf(out, "        [--offline|--online] [--max-active-relays N]\n");
     fprintf(out, "        [--report] [--export] [--publish]\n");
     fprintf(out, "                                   Harvest NIP-11 docs into the LMDB\n");
-    fprintf(out, "                                   catalog; --discover streams per-relay\n");
-    fprintf(out, "                                   REQ (NIP-65/r-tags), probes new relays\n");
-    fprintf(out, "                                   and ingests events into the local\n");
-    fprintf(out, "                                   store; --no-ingest skips the store;\n");
+    fprintf(out, "                                   catalog (embedded 57 seeds + repo\n");
+    fprintf(out, "                                   nostr/relays.yaml + online lists +\n");
+    fprintf(out, "                                   prior catalog; --offline skips online);\n");
+    fprintf(out, "                                   --discover streams per-relay REQ on up\n");
+    fprintf(out, "                                   to --max-active-relays (default 50),\n");
+    fprintf(out, "                                   probes new relays and ingests events\n");
+    fprintf(out, "                                   into the local store; --no-ingest skips\n");
+    fprintf(out, "                                   the event store;\n");
     fprintf(out, "                                   --report prints the scored catalog\n");
     fprintf(out, "                                   (uptime %% / latency / events); --export\n");
     fprintf(out, "                                   renders the directory (relays.json +\n");
@@ -1091,12 +1096,17 @@ int ipfs_nostr(int argc, char** argv) {
         const char *workers_s = get_arg(argc, argv, "--workers");
         const char *timeout_s = get_arg(argc, argv, "--timeout");
         const char *limit_s = get_arg(argc, argv, "--limit");
+        const char *max_active_s = get_arg(argc, argv, "--max-active-relays");
         int workers = workers_s ? atoi(workers_s) : 8;
         long timeout_ms = timeout_s ? atol(timeout_s) : 5000;
         int limit = limit_s ? atoi(limit_s) : 200;
+        int max_active = max_active_s ? atoi(max_active_s) : 50;
+        int fetch_online = !has_flag(argc, argv, "--offline") ||
+                           has_flag(argc, argv, "--online");
         if (workers < 1) workers = 1;
         if (timeout_ms < 250) timeout_ms = 250;
         if (limit < 1) limit = 1;
+        if (max_active < 1) max_active = 50;
         char *home = ipfs_repo_get_home_directory(argc, argv);
         if (has_flag(argc, argv, "--export")) {
             char root_cid[128] = {0};
@@ -1109,10 +1119,10 @@ int ipfs_nostr(int argc, char** argv) {
             ret = ipfs_nostr_crawl_discover(home, relays_file, shitlist_file,
                                             workers, timeout_ms, limit,
                                             !has_flag(argc, argv, "--no-ingest"),
-                                            NULL, NULL);
+                                            fetch_online, max_active, NULL, NULL);
         else
             ret = ipfs_nostr_crawl_run(home, relays_file, shitlist_file,
-                                       workers, timeout_ms, NULL, NULL);
+                                       workers, timeout_ms, fetch_online, NULL, NULL);
     }
     else if (strcmp(subcmd, "asmap") == 0) {
         char *home = ipfs_repo_get_home_directory(argc, argv);

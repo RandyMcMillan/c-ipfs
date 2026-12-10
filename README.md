@@ -80,8 +80,11 @@ be put on PATH; `BIN_NAME=ipfs` if you want the plain name.
   store. Includes NIP-11 metadata, NIP-50 `search`, negentropy set
   reconciliation (`ipfs nostr negsync`, differential-tested against
   strfry), CAR snapshot export/import (`ipfs nostr store-export` /
-  `store-import`), and a relay crawler with Team Cymru ASN / `asmap.json`
-  export. Multi-region droplet fleets: `scripts/do-fleet.sh`.
+  `store-import`), and a relay crawler (57 embedded seeds + repo
+  `nostr/relays.yaml` + online lists + prior catalog; `--offline` to skip
+  online) feeding `ipfs nostr asmap` (Bitcoin Core binary `asmap.raw`
+  codec + Team Cymru ASN / `asmap.json` export). Multi-region droplet
+  fleets: `scripts/do-fleet.sh`.
 
 - **Rust workspace** (`rust/`): safe `cipfs` crate + `cipfs-sys` FFI over
   `libipfs.a`, shipping `cipfs`, `cipfswatch`, `cgnostr`, and git remote
@@ -96,7 +99,7 @@ make test-all NETWORK=1    # + public-network suites
 make nat-test ROLE=relay   # two-machine NAT/relay/DCUtR test (see scripts/nat-test.sh)
 ```
 
-`make test-all` runs the C battery (188 tests) plus the sync/tui/nostr/
+`make test-all` runs the C battery (189 tests) plus the sync/tui/nostr/
 blossom/webui/ipfswatch gates, the pubsub surface + mesh gates
 (pubsub-http and pubsub-mesh, both with kubo as the differential control),
 kubo-interop suites (noise, swarm, relay, IPNS-pubsub,

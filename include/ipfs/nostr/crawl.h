@@ -24,6 +24,8 @@
  *                    NULL = no filtering
  * @param workers thread-pool size (clamped to 1..32; default 8)
  * @param timeout_ms per-relay curl timeout (default 5000)
+ * @param fetch_online nonzero to merge the online bootstrap lists (bitchat
+ *        CSV + sesseor TXT) when relays_file is NULL
  * @param out_ok/out_total optional outcome counts (relays stored / attempted)
  * @returns 1 when at least one relay document was fetched and stored, 0 otherwise
  */
@@ -32,6 +34,7 @@ int ipfs_nostr_crawl_run(const char* repo_path,
                          const char* shitlist_file,
                          int workers,
                          long timeout_ms,
+                         int fetch_online,
                          int* out_ok,
                          int* out_total);
 
@@ -55,6 +58,10 @@ int ipfs_nostr_crawl_report(const char* repo_path);
  * Relay set / shitlist / workers / timeout_ms: same as ipfs_nostr_crawl_run.
  * @param limit per-relay event limit (default 200, clamped 1..1000)
  * @param ingest nonzero to ingest harvested events (0 = --no-ingest)
+ * @param fetch_online nonzero to merge the online bootstrap lists when
+ *        relays_file is NULL
+ * @param max_active cap on concurrent websocket harvest relays (default 50);
+ *        relays beyond the cap are still NIP-11 probed if not yet cataloged
  * @param out_new/out_candidates optional counts (relays stored / harvested)
  * @returns 1 when ≥1 new relay was probed+stored, or the harvest completed
  *          with nothing new to probe; 0 on operational failure or when
@@ -67,8 +74,17 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
                               long timeout_ms,
                               int limit,
                               int ingest,
+                              int fetch_online,
+                              int max_active,
                               int* out_new,
                               int* out_candidates);
+
+/**
+ * Parse one bootstrap-list line (YAML "- url", CSV "url,...", bare host, or
+ * ws(s):// URL) into a canonical dedupable relay URL, rejecting private/CGNAT
+ * IPv4 hosts (gnostr relay_io semantics). Returns 1 on success.
+ */
+int crawl_parse_relay_line(const char* line, char* out, size_t out_size);
 
 /**
  * Render the persisted catalog (scores included) as the relay-directory

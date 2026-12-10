@@ -49,14 +49,71 @@
 #define CRAWL_DEFAULT_WORKERS 8
 #define CRAWL_DEFAULT_TIMEOUT_MS 5000L
 
-/* built-in seed set (docs/PLAN_NOSTR_CRAWLER.md phase 1; syd1 is our own
- * node — read side is still incomplete there, it may fail the harvest) */
+/* Built-in seed set (docs/PLAN_NOSTR_CRAWLER.md phase 1): aligned with
+ * gnostr/crawler/src/relays.yaml plus our own syd1 relay. Used when
+ * --relays is not given, alongside <repo>/nostr/relays.yaml, the online
+ * bootstrap lists (unless --offline), and the existing LMDB catalog. */
 static const char* crawl_seed_relays[] = {
-	"wss://offchain.pub",
-	"wss://relay.damus.io",
+	"wss://relay.primal.net",
+	"wss://nostr-pub.semisol.dev",
+	"wss://nostr.land",
+	"wss://relay.nostrplebs.com",
+	"wss://auth.nostr1.com",
+	"wss://nostr.mom",
+	"wss://nostr.oxtr.dev",
+	"wss://relay.bullishbounty.com",
+	"wss://relay.ditto.pub",
 	"wss://nos.lol",
+	"wss://nostr-kyomu-haskell.onrender.com",
+	"wss://nostr-relay.amethyst.name",
+	"wss://relay.bitcoindistrict.org",
+	"wss://nostr.wine",
+	"wss://relay.divine.video",
+	"wss://soloco.nl",
+	"wss://haven.calva.dev",
+	"wss://groups.fiatjaf.com",
+	"wss://bitcoiner.social",
+	"wss://ditto.pub/relay",
 	"wss://relay.nostr.band",
+	"wss://relay.bitcoinpark.com",
+	"wss://purplepag.es",
+	"wss://pyramid.fiatjaf.com",
+	"wss://nostr-03.dorafactory.org",
+	"wss://relay.mostr.pub",
+	"wss://nostr.bitcoiner.social",
+	"wss://relay.nostr.net",
+	"wss://theforest.nostr1.com",
+	"wss://relay.momostr.pink",
+	"wss://eden.nostr.land",
+	"wss://premium.primal.net",
+	"wss://nostr-01.yakihonne.com",
+	"wss://offchain.pub",
+	"wss://bitcoinmaximalists.online",
+	"wss://nostr21.com",
+	"wss://relay.plebstr.com",
+	"wss://nostr-pub.wellorder.net",
+	"wss://nostrelites.org",
+	"wss://relay.damus.io",
+	"wss://relay.snort.social",
+	"wss://wot.sovbit.host",
+	"wss://lightning.red",
+	"wss://relay.sharegap.net",
+	"wss://herbstmeister.com",
+	"wss://ngit.danconwaydev.com",
+	"wss://blossom.gnostr.cloud",
+	"wss://relay.ngit.dev",
+	"wss://inner.sebastix.social",
+	"wss://top.testrelay.top",
+	"wss://nostr.bond",
+	"wss://shu04.shugur.net",
+	"wss://shu05.shugur.net",
 	"ws://209.38.92.146:7777",
+	NULL
+};
+
+static const char* crawl_online_sources[] = {
+	"https://raw.githubusercontent.com/permissionlesstech/bitchat/refs/heads/main/relays/online_relays_gps.csv",
+	"https://raw.githubusercontent.com/sesseor/nostr-relays-list/main/relays.txt",
 	NULL
 };
 
@@ -1087,6 +1144,173 @@ static int crawl_urls_contains(const struct crawl_urls* l, const char* needle)
 	return 0;
 }
 
+/* gnostr relay_io::preprocess_line + normalize_relay_entry: accepts YAML
+ * ("- wss://..."), CSV ("wss://...,..."), bare hosts ("nos.lol"), strips
+ * comments/quotes, upgrades bare hosts to wss://, and skips private/CGNAT
+ * IPv4 relay hosts. Returns 1 with a canonical dedupable URL in out. */
+int crawl_parse_relay_line(const char* line, char* out, size_t out_size)
+{
+	if (line == NULL || out == NULL || out_size == 0)
+		return 0;
+	while (isspace((unsigned char)*line))
+		line++;
+	if (*line == '\0' || *line == '#')
+		return 0;
+	if (*line == '-') {
+		line++;
+		while (isspace((unsigned char)*line))
+			line++;
+	}
+	char buf[CRAWL_MAX_URL];
+	if (strlen(line) >= sizeof(buf))
+		return 0;
+	strcpy(buf, line);
+	char* comma = strchr(buf, ',');
+	if (comma != NULL)
+		*comma = '\0';
+	char* hash = strchr(buf, '#');
+	if (hash != NULL)
+		*hash = '\0';
+	size_t len = strlen(buf);
+	while (len > 0 && isspace((unsigned char)buf[len - 1]))
+		buf[--len] = '\0';
+	char* s = buf;
+	if ((*s == '"' || *s == '\'') && len >= 2 && buf[len - 1] == *s) {
+		buf[len - 1] = '\0';
+		s++;
+	}
+	if (*s == '\0' || *s == '-')
+		return 0;
+	char norm[CRAWL_MAX_URL];
+	if (!crawl_normalize_url(s, norm, sizeof(norm)))
+		return 0;
+	const char* host = strstr(norm, "://");
+	host = host ? host + 3 : norm;
+	if (host[0] == '-' || host[0] == '\0')
+		return 0;
+	if (strncmp(host, "localhost", 9) != 0 && strncmp(host, "127.", 4) != 0) {
+		unsigned int a = 0, b = 0;
+		if (sscanf(host, "%u.%u.", &a, &b) == 2 && a <= 255 && b <= 255) {
+			if (a == 10 || (a == 172 && b >= 16 && b <= 31) ||
+			    (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127))
+				return 0;
+		}
+	}
+	if (strlen(norm) >= out_size)
+		return 0;
+	strcpy(out, norm);
+	return 1;
+}
+
+static size_t crawl_fetch_online_list(const char* url, struct crawl_urls* out)
+{
+	struct crawl_fetch f;
+	memset(&f, 0, sizeof(f));
+	CURL* curl = curl_easy_init();
+	if (curl == NULL)
+		return 0;
+	curl_easy_setopt(curl, CURLOPT_URL, url);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, crawl_write_cb);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &f);
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(curl, CURLOPT_USERAGENT, "c-ipfs-nostr-crawl/1.0");
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 8000L);
+	CURLcode res = curl_easy_perform(curl);
+	if (res == CURLE_OK)
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &f.http_status);
+	curl_easy_cleanup(curl);
+	if (res != CURLE_OK || f.http_status != 200 || f.body == NULL) {
+		fprintf(stderr, "crawl: online source %s unavailable (%s)\n",
+		        url, res != CURLE_OK ? curl_easy_strerror(res) : "HTTP error");
+		free(f.body);
+		return 0;
+	}
+	size_t added = 0;
+	char* save = NULL;
+	for (char* line = strtok_r(f.body, "\n", &save); line != NULL;
+	     line = strtok_r(NULL, "\n", &save)) {
+		char norm[CRAWL_MAX_URL];
+		if (crawl_parse_relay_line(line, norm, sizeof(norm)) &&
+		    !crawl_urls_contains(out, norm) && crawl_urls_add(out, norm))
+			added++;
+	}
+	free(f.body);
+	return added;
+}
+
+/* Build the relay set for crawl/discover:
+ *   --relays <file> (when given), else embedded seeds + <repo>/nostr/relays.yaml
+ *   + online bootstrap lists (when fetch_online) + existing LMDB catalog. */
+static int crawl_load_bootstrap(const char* repo_path, const char* relays_file,
+                                int fetch_online, struct crawl_urls* out,
+                                size_t* n_seeds, size_t* n_online, size_t* n_catalog)
+{
+	struct crawl_urls seeds = {0}, online = {0}, catalog = {0};
+	char line[1024], norm[CRAWL_MAX_URL];
+
+	if (relays_file != NULL) {
+		FILE* f = fopen(relays_file, "r");
+		if (f == NULL) {
+			fprintf(stderr, "crawl: cannot open %s: %s\n", relays_file, strerror(errno));
+			return 0;
+		}
+		while (fgets(line, sizeof(line), f) != NULL)
+			if (crawl_parse_relay_line(line, norm, sizeof(norm)) &&
+			    !crawl_urls_contains(&seeds, norm))
+				crawl_urls_add(&seeds, norm);
+		fclose(f);
+	} else {
+		for (int i = 0; crawl_seed_relays[i] != NULL; i++)
+			if (crawl_parse_relay_line(crawl_seed_relays[i], norm, sizeof(norm)) &&
+			    !crawl_urls_contains(&seeds, norm))
+				crawl_urls_add(&seeds, norm);
+		char user_yaml[1200];
+		snprintf(user_yaml, sizeof(user_yaml), "%s/nostr/relays.yaml", repo_path);
+		FILE* uf = fopen(user_yaml, "r");
+		if (uf != NULL) {
+			while (fgets(line, sizeof(line), uf) != NULL)
+				if (crawl_parse_relay_line(line, norm, sizeof(norm)) &&
+				    !crawl_urls_contains(&seeds, norm))
+					crawl_urls_add(&seeds, norm);
+			fclose(uf);
+		}
+		if (fetch_online) {
+			for (int i = 0; crawl_online_sources[i] != NULL; i++)
+				crawl_fetch_online_list(crawl_online_sources[i], &online);
+		}
+		struct crawl_db db;
+		if (crawl_db_open(repo_path, 1, &db)) {
+			struct crawl_urls cat_raw = {0};
+			if (crawl_db_load_urls(&db, &cat_raw)) {
+				for (size_t i = 0; i < cat_raw.count; i++)
+					if (crawl_parse_relay_line(cat_raw.items[i], norm, sizeof(norm)) &&
+					    !crawl_urls_contains(&catalog, norm))
+						crawl_urls_add(&catalog, norm);
+			}
+			crawl_urls_free(&cat_raw);
+			crawl_db_close(&db);
+		}
+	}
+
+	for (size_t i = 0; i < seeds.count; i++)
+		if (!crawl_urls_contains(out, seeds.items[i]))
+			crawl_urls_add(out, seeds.items[i]);
+	for (size_t i = 0; i < online.count; i++)
+		if (!crawl_urls_contains(out, online.items[i]))
+			crawl_urls_add(out, online.items[i]);
+	for (size_t i = 0; i < catalog.count; i++)
+		if (!crawl_urls_contains(out, catalog.items[i]))
+			crawl_urls_add(out, catalog.items[i]);
+
+	if (n_seeds) *n_seeds = seeds.count;
+	if (n_online) *n_online = online.count;
+	if (n_catalog) *n_catalog = catalog.count;
+	crawl_urls_free(&seeds);
+	crawl_urls_free(&online);
+	crawl_urls_free(&catalog);
+	return out->count > 0;
+}
+
 /* harvested candidate: a normalized URL + the relay it was seen on */
 struct crawl_candidates {
 	char** url;
@@ -1342,29 +1566,23 @@ int ipfs_nostr_crawl_run(const char* repo_path,
                          const char* shitlist_file,
                          int workers,
                          long timeout_ms,
+                         int fetch_online,
                          int* out_ok,
                          int* out_total)
 {
 	struct crawl_urls relays = {0}, shitlist = {0}, targets = {0};
 	int stored = 0;
+	size_t n_seeds = 0, n_online = 0, n_catalog = 0;
 
-	if (relays_file) {
-		if (!crawl_load_list(relays_file, &relays, 1))
-			return 0;
-	} else {
-		for (int i = 0; crawl_seed_relays[i]; i++) {
-			if (!crawl_urls_add(&relays, crawl_seed_relays[i])) {
-				crawl_urls_free(&relays);
-				return 0;
-			}
-		}
-	}
-	if (relays.count == 0) {
+	if (!crawl_load_bootstrap(repo_path, relays_file, fetch_online, &relays,
+	                          &n_seeds, &n_online, &n_catalog)) {
 		fprintf(stderr, "crawl: relay set is empty%s%s\n",
 		        relays_file ? " (" : "", relays_file ? relays_file : "");
 		crawl_urls_free(&relays);
 		return 0;
 	}
+	fprintf(stderr, "crawl: relay set: %zu target(s) (%zu seeds/config, %zu online, %zu catalog)\n",
+	        relays.count, n_seeds, n_online, n_catalog);
 
 	if (shitlist_file && !crawl_load_list(shitlist_file, &shitlist, 0)) {
 		crawl_urls_free(&relays);
@@ -1501,6 +1719,8 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
                               long timeout_ms,
                               int limit,
                               int ingest,
+                              int fetch_online,
+                              int max_active,
                               int* out_new,
                               int* out_candidates)
 {
@@ -1509,35 +1729,33 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 	struct crawl_candidates candidates = {0};
 	struct NostrStore* store = NULL;
 	int stored = 0, probes_ok = 0, probes_fail = 0;
+	size_t n_seeds = 0, n_online = 0, n_catalog = 0;
 
-	/* relay set: --relays file or the built-in seed (same rules as run) */
-	if (relays_file) {
-		if (!crawl_load_list(relays_file, &relays, 1))
-			return 0;
-	} else {
-		for (int i = 0; crawl_seed_relays[i]; i++) {
-			if (!crawl_urls_add(&relays, crawl_seed_relays[i])) {
-				crawl_urls_free(&relays);
-				return 0;
-			}
-		}
-	}
-	if (relays.count == 0) {
+	if (!crawl_load_bootstrap(repo_path, relays_file, fetch_online, &relays,
+	                          &n_seeds, &n_online, &n_catalog)) {
 		fprintf(stderr, "crawl: relay set is empty%s%s\n",
 		        relays_file ? " (" : "", relays_file ? relays_file : "");
 		crawl_urls_free(&relays);
 		return 0;
 	}
+	fprintf(stderr, "crawl: relay set: %zu relay(s) (%zu seeds/config, %zu online, %zu catalog)\n",
+	        relays.count, n_seeds, n_online, n_catalog);
 	if (shitlist_file && !crawl_load_list(shitlist_file, &shitlist, 0)) {
 		crawl_urls_free(&relays);
 		return 0;
 	}
+	if (max_active <= 0)
+		max_active = 50;
 
-	/* normalized current set (exclusion list); only ws(s) entries can be
-	 * queried — the streaming REQ client dials websockets, not HTTP */
+	/* current = full known set (exclusion + NIP-11 probe targets);
+	 * query_set = active websocket harvest set, capped like gnostr's
+	 * --max-active-relays (default 50) so wide bootstrap lists don't
+	 * open hundreds of concurrent REQ streams. */
 	for (size_t i = 0; i < relays.count; i++) {
 		char norm[CRAWL_MAX_URL];
 		if (!crawl_normalize_url(relays.items[i], norm, sizeof(norm)))
+			continue;
+		if (crawl_shitlisted(norm, &shitlist))
 			continue;
 		if (!crawl_urls_add(&current, norm)) {
 			crawl_urls_free(&relays);
@@ -1545,7 +1763,8 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 			crawl_urls_free(&current);
 			return 0;
 		}
-		if (strncmp(norm, "ws://", 5) == 0 || strncmp(norm, "wss://", 6) == 0) {
+		if (query_set.count < (size_t)max_active &&
+		    (strncmp(norm, "ws://", 5) == 0 || strncmp(norm, "wss://", 6) == 0)) {
 			if (!crawl_urls_add(&query_set, norm)) {
 				crawl_urls_free(&relays);
 				crawl_urls_free(&shitlist);
@@ -1553,12 +1772,10 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 				crawl_urls_free(&query_set);
 				return 0;
 			}
-		} else {
-			fprintf(stderr, "crawl: %s: not queryable over websocket, NIP-11 only\n",
-			        relays.items[i]);
 		}
 	}
 	crawl_urls_free(&relays);
+	fprintf(stderr, "crawl: streaming harvest on %zu active relay(s)\n", query_set.count);
 	if (query_set.count == 0) {
 		fprintf(stderr, "crawl: no queryable (ws(s)://) relays in the set\n");
 		crawl_urls_free(&shitlist);
@@ -1690,18 +1907,16 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 		        h.ingested, h.ingest_dupes, h.ingest_invalid, h.ingest_too_big,
 		        ipfs_nostr_store_count(store));
 
-	if (queries_ok == 0) {
+	if (queries_ok == 0)
 		fprintf(stderr, "crawl: no relay answered the harvest REQ — "
-		        "cannot discover anything this run\n");
-		crawl_provenance_free(&h.provenance);
-		if (store)
-			ipfs_nostr_store_free(store);
-		crawl_candidates_free(&candidates);
-		crawl_db_close(&db);
-		crawl_urls_free(&shitlist);
-		crawl_urls_free(&current);
-		crawl_urls_free(&catalog);
-		return 0;
+		                "probing bootstrap NIP-11 documents only\n");
+
+	/* Also NIP-11 probe any bootstrap/catalog-new relays we did not stream
+	 * (beyond max_active) and have no stored NIP-11 document for yet. */
+	for (size_t i = 0; i < current.count; i++) {
+		if (!crawl_urls_contains(&catalog, current.items[i]) &&
+		    !crawl_candidates_contains(&candidates, current.items[i]))
+			crawl_candidates_add(&candidates, current.items[i], "");
 	}
 
 	if (candidates.count > 0) {
