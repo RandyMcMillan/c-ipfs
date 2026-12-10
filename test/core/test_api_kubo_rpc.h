@@ -14,446 +14,448 @@
 #include "ipfs/pubsub/pubsub.h"
 
 struct rpc_test_ctx {
-    struct IpfsNode* node;
-    int port;
+	struct IpfsNode* node;
+	int port;
 };
 
-static void* rpc_server_thread(void* arg)
-{
-    struct rpc_test_ctx* ctx = (struct rpc_test_ctx*)arg;
-    ipfs_start_http_rpc_server(ctx->node, ctx->port);
-    return NULL;
+static void* rpc_server_thread(void* arg) {
+	struct rpc_test_ctx* ctx = (struct rpc_test_ctx*)arg;
+	ipfs_start_http_rpc_server(ctx->node, ctx->port);
+	return NULL;
 }
 
-static int rpc_request(int port, const char* req, char* out, size_t out_len)
-{
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return 0;
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-    addr.sin_port = htons(port);
-    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-        close(fd);
-        return 0;
-    }
-    if (write(fd, req, strlen(req)) != (ssize_t)strlen(req)) {
-        close(fd);
-        return 0;
-    }
-    shutdown(fd, SHUT_WR);
-    size_t total = 0;
-    for (;;) {
-        if (total >= out_len - 1) break;
-        ssize_t n = read(fd, out + total, out_len - 1 - total);
-        if (n <= 0) break;
-        total += (size_t)n;
-    }
-    out[total] = '\0';
-    close(fd);
-    return 1;
+static int rpc_request(int port, const char* req, char* out, size_t out_len) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return 0;
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+	addr.sin_port = htons(port);
+	if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+		close(fd);
+		return 0;
+	}
+	if (write(fd, req, strlen(req)) != (ssize_t)strlen(req)) {
+		close(fd);
+		return 0;
+	}
+	shutdown(fd, SHUT_WR);
+	size_t total = 0;
+	for (;;) {
+		if (total >= out_len - 1)
+			break;
+		ssize_t n = read(fd, out + total, out_len - 1 - total);
+		if (n <= 0)
+			break;
+		total += (size_t)n;
+	}
+	out[total] = '\0';
+	close(fd);
+	return 1;
 }
 
-int test_api_kubo_rpc_id(void)
-{
-    const char* ipfs_path = "./tmp/test_api_kubo_rpc";
-    {
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
-        system(cmd);
-    }
+int test_api_kubo_rpc_id(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
 
-    char* peer_id = NULL;
-    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id)) {
-        return 0;
-    }
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id)) {
+		return 0;
+	}
 
-    struct IpfsNode* local_node = NULL;
-    if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
-        if (peer_id) free(peer_id);
-        return 0;
-    }
-    if (peer_id) free(peer_id);
+	struct IpfsNode* local_node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
+		if (peer_id)
+			free(peer_id);
+		return 0;
+	}
+	if (peer_id)
+		free(peer_id);
 
-    int port = 18011;
-    struct rpc_test_ctx ctx = { local_node, port };
-    pthread_t tid;
-    if (pthread_create(&tid, NULL, rpc_server_thread, &ctx) != 0) {
-        ipfs_node_free(local_node);
-        return 0;
-    }
+	int port = 18011;
+	struct rpc_test_ctx ctx = {local_node, port};
+	pthread_t tid;
+	if (pthread_create(&tid, NULL, rpc_server_thread, &ctx) != 0) {
+		ipfs_node_free(local_node);
+		return 0;
+	}
 
-    /* Give the server a moment to bind. */
-    usleep(500000);
+	/* Give the server a moment to bind. */
+	usleep(500000);
 
-    char buf[4096];
-    int ok = 0;
-    if (rpc_request(port, "GET /api/v0/id HTTP/1.1\r\nHost: localhost\r\n\r\n", buf, sizeof(buf))) {
-        if (strstr(buf, "HTTP/1.1 200 OK") && strstr(buf, "ID") && local_node->identity->peer->id) {
-            if (strstr(buf, local_node->identity->peer->id)) {
-                ok = 1;
-            }
-        }
-    }
+	char buf[4096];
+	int ok = 0;
+	if (rpc_request(port, "GET /api/v0/id HTTP/1.1\r\nHost: localhost\r\n\r\n", buf, sizeof(buf))) {
+		if (strstr(buf, "HTTP/1.1 200 OK") && strstr(buf, "ID") && local_node->identity->peer->id) {
+			if (strstr(buf, local_node->identity->peer->id)) {
+				ok = 1;
+			}
+		}
+	}
 
-    ipfs_stop_http_rpc_server();
-    pthread_join(tid, NULL);
-    ipfs_node_free(local_node);
-    return ok;
+	ipfs_stop_http_rpc_server();
+	pthread_join(tid, NULL);
+	ipfs_node_free(local_node);
+	return ok;
 }
 
-int test_api_kubo_rpc_version(void)
-{
-    const char* ipfs_path = "./tmp/test_api_kubo_rpc_version";
-    {
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
-        system(cmd);
-    }
+int test_api_kubo_rpc_version(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc_version";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
 
-    char* peer_id = NULL;
-    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id)) {
-        return 0;
-    }
-    if (peer_id) free(peer_id);
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id)) {
+		return 0;
+	}
+	if (peer_id)
+		free(peer_id);
 
-    struct IpfsNode* local_node = NULL;
-    if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
-        return 0;
-    }
+	struct IpfsNode* local_node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
+		return 0;
+	}
 
-    int port = 18012;
-    struct rpc_test_ctx ctx = { local_node, port };
-    pthread_t tid;
-    if (pthread_create(&tid, NULL, rpc_server_thread, &ctx) != 0) {
-        ipfs_node_free(local_node);
-        return 0;
-    }
+	int port = 18012;
+	struct rpc_test_ctx ctx = {local_node, port};
+	pthread_t tid;
+	if (pthread_create(&tid, NULL, rpc_server_thread, &ctx) != 0) {
+		ipfs_node_free(local_node);
+		return 0;
+	}
 
-    usleep(500000);
+	usleep(500000);
 
-    char buf[4096];
-    int ok = 0;
-    if (rpc_request(port, "GET /api/v0/version HTTP/1.1\r\nHost: localhost\r\n\r\n", buf, sizeof(buf))) {
-        ok = strstr(buf, "HTTP/1.1 200 OK") && strstr(buf, "Version");
-    }
+	char buf[4096];
+	int ok = 0;
+	if (rpc_request(port, "GET /api/v0/version HTTP/1.1\r\nHost: localhost\r\n\r\n", buf, sizeof(buf))) {
+		ok = strstr(buf, "HTTP/1.1 200 OK") && strstr(buf, "Version");
+	}
 
-    ipfs_stop_http_rpc_server();
-    pthread_join(tid, NULL);
-    ipfs_node_free(local_node);
-    return ok;
+	ipfs_stop_http_rpc_server();
+	pthread_join(tid, NULL);
+	ipfs_node_free(local_node);
+	return ok;
 }
 
-int test_api_kubo_rpc_config_show_proof(void)
-{
-    const char* ipfs_path = getenv("IPFS_RPC_PROOF_REPO");
-    const char* out_path = getenv("IPFS_RPC_PROOF_OUT");
-    if (!ipfs_path || !*ipfs_path || !out_path || !*out_path)
-        return 0;
+int test_api_kubo_rpc_config_show_proof(void) {
+	const char* ipfs_path = getenv("IPFS_RPC_PROOF_REPO");
+	const char* out_path = getenv("IPFS_RPC_PROOF_OUT");
+	if (!ipfs_path || !*ipfs_path || !out_path || !*out_path)
+		return 0;
 
-    char* peer_id = NULL;
-    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
-        return 0;
-    struct IpfsNode* local_node = NULL;
-    if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
-        free(peer_id);
-        return 0;
-    }
-    free(peer_id);
-    if (!ipfs_http_rpc_start(local_node, "/ip4/127.0.0.1/tcp/0", 1)) {
-        ipfs_node_free(local_node);
-        return 0;
-    }
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	struct IpfsNode* local_node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
+		free(peer_id);
+		return 0;
+	}
+	free(peer_id);
+	if (!ipfs_http_rpc_start(local_node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(local_node);
+		return 0;
+	}
 
-    int ok = 0;
-    char bound_addr[128];
-    unsigned int port = 0;
-    static char response[65536];
-    if (ipfs_http_rpc_bound_addr(local_node, bound_addr, sizeof(bound_addr)) &&
-        sscanf(bound_addr, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0 &&
-        rpc_request((int)port, "GET /api/v0/config/show HTTP/1.1\r\nHost: localhost\r\n\r\n",
-                    response, sizeof(response))) {
-        FILE* f = fopen(out_path, "w");
-        if (f) {
-            ok = fputs(response, f) >= 0;
-            fclose(f);
-        }
-    }
-    ipfs_http_rpc_stop(local_node);
-    ipfs_node_free(local_node);
-    return ok;
+	int ok = 0;
+	char bound_addr[128];
+	unsigned int port = 0;
+	static char response[65536];
+	if (ipfs_http_rpc_bound_addr(local_node, bound_addr, sizeof(bound_addr)) &&
+	    sscanf(bound_addr, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0 &&
+	    rpc_request((int)port, "GET /api/v0/config/show HTTP/1.1\r\nHost: localhost\r\n\r\n",
+	                response, sizeof(response))) {
+		FILE* f = fopen(out_path, "w");
+		if (f) {
+			ok = fputs(response, f) >= 0;
+			fclose(f);
+		}
+	}
+	ipfs_http_rpc_stop(local_node);
+	ipfs_node_free(local_node);
+	return ok;
 }
 
 /* Regression for SECURITY-REVIEW.md Finding 1 (shipped 0.4.4): config/show
  * must redact the identity PrivKey. Runs only with IPFS_RPC_PROOF_REPO set
  * (same opt-in as the audit's proof test); loopback only. */
-int test_api_kubo_rpc_config_show_redacted(void)
-{
-    const char* ipfs_path = getenv("IPFS_RPC_PROOF_REPO");
-    if (!ipfs_path || !*ipfs_path)
-        return 0;
+int test_api_kubo_rpc_config_show_redacted(void) {
+	const char* ipfs_path = getenv("IPFS_RPC_PROOF_REPO");
+	if (!ipfs_path || !*ipfs_path)
+		return 0;
 
-    char* peer_id = NULL;
-    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
-        return 0;
-    struct IpfsNode* local_node = NULL;
-    if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
-        free(peer_id);
-        return 0;
-    }
-    free(peer_id);
-    if (!ipfs_http_rpc_start(local_node, "/ip4/127.0.0.1/tcp/0", 1)) {
-        ipfs_node_free(local_node);
-        return 0;
-    }
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	struct IpfsNode* local_node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &local_node)) {
+		free(peer_id);
+		return 0;
+	}
+	free(peer_id);
+	if (!ipfs_http_rpc_start(local_node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(local_node);
+		return 0;
+	}
 
-    int ok = 0;
-    char bound_addr[128];
-    unsigned int port = 0;
-    static char response[65536];
-    if (ipfs_http_rpc_bound_addr(local_node, bound_addr, sizeof(bound_addr)) &&
-        sscanf(bound_addr, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0 &&
-        rpc_request((int)port, "GET /api/v0/config/show HTTP/1.1\r\nHost: localhost\r\n\r\n",
-                    response, sizeof(response))) {
-        const char* pk = strstr(response, "\"PrivKey\"");
-        const char* rd = pk != NULL ? strstr(pk, "<redacted>") : NULL;
-        /* the PrivKey field must be present (kubo shape) but its value
+	int ok = 0;
+	char bound_addr[128];
+	unsigned int port = 0;
+	static char response[65536];
+	if (ipfs_http_rpc_bound_addr(local_node, bound_addr, sizeof(bound_addr)) &&
+	    sscanf(bound_addr, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0 &&
+	    rpc_request((int)port, "GET /api/v0/config/show HTTP/1.1\r\nHost: localhost\r\n\r\n",
+	                response, sizeof(response))) {
+		const char* pk = strstr(response, "\"PrivKey\"");
+		const char* rd = pk != NULL ? strstr(pk, "<redacted>") : NULL;
+		/* the PrivKey field must be present (kubo shape) but its value
          * replaced; a bare PrivKey with no redaction marker = leak */
-        ok = (pk != NULL && rd != NULL);
-    }
-    ipfs_http_rpc_stop(local_node);
-    ipfs_node_free(local_node);
-    return ok;
+		ok = (pk != NULL && rd != NULL);
+	}
+	ipfs_http_rpc_stop(local_node);
+	ipfs_node_free(local_node);
+	return ok;
 }
 
 static int rpc_pubsub_post(unsigned int port, const char* topic, const char* content_type,
-                           const char* body, char* resp, size_t resp_cap)
-{
-    char head[1024];
-    int hl = snprintf(head, sizeof(head),
-                      "POST /api/v0/pubsub/pub?arg=%s HTTP/1.1\r\n"
-                      "Host: 127.0.0.1\r\n"
-                      "Content-Type: %s\r\n"
-                      "Content-Length: %zu\r\n"
-                      "Connection: close\r\n\r\n",
-                      topic, content_type, strlen(body));
-    if (hl <= 0 || (size_t)hl >= sizeof(head))
-        return 0;
-    char req[8192];
-    int n = snprintf(req, sizeof(req), "%s%s", head, body);
-    if (n <= 0 || (size_t)n >= sizeof(req))
-        return 0;
-    return rpc_request((int)port, req, resp, resp_cap);
+                           const char* body, char* resp, size_t resp_cap) {
+	char head[1024];
+	int hl = snprintf(head, sizeof(head),
+	                  "POST /api/v0/pubsub/pub?arg=%s HTTP/1.1\r\n"
+	                  "Host: 127.0.0.1\r\n"
+	                  "Content-Type: %s\r\n"
+	                  "Content-Length: %zu\r\n"
+	                  "Connection: close\r\n\r\n",
+	                  topic, content_type, strlen(body));
+	if (hl <= 0 || (size_t)hl >= sizeof(head))
+		return 0;
+	char req[8192];
+	int n = snprintf(req, sizeof(req), "%s%s", head, body);
+	if (n <= 0 || (size_t)n >= sizeof(req))
+		return 0;
+	return rpc_request((int)port, req, resp, resp_cap);
 }
 
-static int hub_expect_one(uint64_t sid, const char* expect, size_t expect_len)
-{
-    uint8_t* data = NULL;
-    size_t len = 0;
-    char* from = NULL;
-    int64_t r = ipfs_pubsub_local_next(sid, 1500, &data, &len, &from, NULL, NULL);
-    int ok = r == 1 && len == expect_len &&
-             (expect_len == 0 || (data != NULL && memcmp(data, expect, expect_len) == 0));
-    if (!ok)
-        fprintf(stderr, "hub_expect_one: got r=%lld len=%zu, expected len=%zu\n",
-                (long long)r, len, expect_len);
-    free(data);
-    free(from);
-    return ok;
+static int hub_expect_one(uint64_t sid, const char* expect, size_t expect_len) {
+	uint8_t* data = NULL;
+	size_t len = 0;
+	char* from = NULL;
+	int64_t r = ipfs_pubsub_local_next(sid, 1500, &data, &len, &from, NULL, NULL);
+	int ok = r == 1 && len == expect_len &&
+	         (expect_len == 0 || (data != NULL && memcmp(data, expect, expect_len) == 0));
+	if (!ok)
+		fprintf(stderr, "hub_expect_one: got r=%lld len=%zu, expected len=%zu\n",
+		        (long long)r, len, expect_len);
+	free(data);
+	free(from);
+	return ok;
 }
 
 /* Regression for the gnostr-pool/pleblottery soak finding: multi-part
  * reqwest bodies used to fall back to publishing the raw MIME envelope. */
-int test_api_kubo_rpc_pubsub_multipart(void)
-{
-    const char* ipfs_path = "./tmp/test_api_kubo_rpc_mp";
-    {
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
-        system(cmd);
-    }
-    char* peer_id = NULL;
-    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
-        return 0;
-    free(peer_id);
-    struct IpfsNode* node = NULL;
-    if (!ipfs_node_offline_new(ipfs_path, &node))
-        return 0;
-    if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
-        ipfs_node_free(node);
-        return 0;
-    }
-    uint64_t sid = ipfs_pubsub_local_subscribe(node, "mp-topic");
-    char bound[128];
-    unsigned int port = 0;
-    int ok = sid != 0 &&
-             ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
-             sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
-    char resp[4096];
+int test_api_kubo_rpc_pubsub_multipart(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc_mp";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	free(peer_id);
+	struct IpfsNode* node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &node))
+		return 0;
+	if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(node);
+		return 0;
+	}
+	uint64_t sid = ipfs_pubsub_local_subscribe(node, "mp-topic");
+	char bound[128];
+	unsigned int port = 0;
+	int ok = sid != 0 &&
+	         ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+	         sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+	char resp[4096];
 
-    /* 1. reqwest shape: text field BEFORE the file part, another field AFTER */
-    if (ok) {
-        const char* body =
-            "------reqwest-b\r\n"
-            "Content-Disposition: form-data; name=\"meta\"\r\n\r\n"
-            "ignore-meta\r\n"
-            "------reqwest-b\r\n"
-            "Content-Disposition: form-data; name=\"data\"; filename=\"msg.txt\"\r\n"
-            "Content-Type: application/octet-stream\r\n\r\n"
-            "hello-reqwest-file\r\n"
-            "------reqwest-b\r\n"
-            "Content-Disposition: form-data; name=\"tail\"\r\n\r\n"
-            "ignore-tail\r\n"
-            "------reqwest-b--\r\n";
-        ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=----reqwest-b", body, resp, sizeof(resp)) &&
-             strstr(resp, "200 OK") != NULL &&
-             hub_expect_one(sid, "hello-reqwest-file", strlen("hello-reqwest-file"));
-    }
+	/* 1. reqwest shape: text field BEFORE the file part, another field AFTER */
+	if (ok) {
+		const char* body =
+		        "------reqwest-b\r\n"
+		        "Content-Disposition: form-data; name=\"meta\"\r\n\r\n"
+		        "ignore-meta\r\n"
+		        "------reqwest-b\r\n"
+		        "Content-Disposition: form-data; name=\"data\"; filename=\"msg.txt\"\r\n"
+		        "Content-Type: application/octet-stream\r\n\r\n"
+		        "hello-reqwest-file\r\n"
+		        "------reqwest-b\r\n"
+		        "Content-Disposition: form-data; name=\"tail\"\r\n\r\n"
+		        "ignore-tail\r\n"
+		        "------reqwest-b--\r\n";
+		ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=----reqwest-b", body, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     hub_expect_one(sid, "hello-reqwest-file", strlen("hello-reqwest-file"));
+	}
 
-    /* 2. curl -F data=@file single-part shape */
-    if (ok) {
-        const char* body =
-            "--curl-b\r\n"
-            "Content-Disposition: form-data; name=\"data\"; filename=\"a.bin\"\r\n"
-            "Content-Type: application/octet-stream\r\n\r\n"
-            "single-file-ok\r\n"
-            "--curl-b--\r\n";
-        ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=curl-b", body, resp, sizeof(resp)) &&
-             strstr(resp, "200 OK") != NULL &&
-             hub_expect_one(sid, "single-file-ok", strlen("single-file-ok"));
-    }
+	/* 2. curl -F data=@file single-part shape */
+	if (ok) {
+		const char* body =
+		        "--curl-b\r\n"
+		        "Content-Disposition: form-data; name=\"data\"; filename=\"a.bin\"\r\n"
+		        "Content-Type: application/octet-stream\r\n\r\n"
+		        "single-file-ok\r\n"
+		        "--curl-b--\r\n";
+		ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=curl-b", body, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     hub_expect_one(sid, "single-file-ok", strlen("single-file-ok"));
+	}
 
-    /* 3. malformed multipart (no matching boundary) must 400 and NOT publish */
-    if (ok) {
-        const char* body = "this is not a valid multipart envelope";
-        ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=missing-b", body, resp, sizeof(resp)) &&
-             strstr(resp, "400 Bad Request") != NULL;
-        uint8_t* data = NULL;
-        size_t len = 0;
-        if (ok && ipfs_pubsub_local_next(sid, 150, &data, &len, NULL, NULL, NULL) != 0) {
-            fprintf(stderr, "malformed multipart leaked a message into the hub\n");
-            free(data);
-            ok = 0;
-        }
-        free(data);
-    }
+	/* 3. malformed multipart (no matching boundary) must 400 and NOT publish */
+	if (ok) {
+		const char* body = "this is not a valid multipart envelope";
+		ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=missing-b", body, resp, sizeof(resp)) &&
+		     strstr(resp, "400 Bad Request") != NULL;
+		uint8_t* data = NULL;
+		size_t len = 0;
+		if (ok && ipfs_pubsub_local_next(sid, 150, &data, &len, NULL, NULL, NULL) != 0) {
+			fprintf(stderr, "malformed multipart leaked a message into the hub\n");
+			free(data);
+			ok = 0;
+		}
+		free(data);
+	}
 
-    /* 4. raw body still works */
-    if (ok) {
-        const char* body = "raw-body-ok";
-        ok = rpc_pubsub_post(port, "mp-topic", "application/octet-stream", body, resp, sizeof(resp)) &&
-             strstr(resp, "200 OK") != NULL &&
-             hub_expect_one(sid, "raw-body-ok", strlen("raw-body-ok"));
-    }
+	/* 4. raw body still works */
+	if (ok) {
+		const char* body = "raw-body-ok";
+		ok = rpc_pubsub_post(port, "mp-topic", "application/octet-stream", body, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     hub_expect_one(sid, "raw-body-ok", strlen("raw-body-ok"));
+	}
 
-    if (sid)
-        ipfs_pubsub_local_unsubscribe(sid);
-    ipfs_http_rpc_stop(node);
-    ipfs_node_free(node);
-    return ok;
+	if (sid)
+		ipfs_pubsub_local_unsubscribe(sid);
+	ipfs_http_rpc_stop(node);
+	ipfs_node_free(node);
+	return ok;
 }
 
 /* Regression for the pleblottery soak finding: pubsub/sub emitted a bare
  * "\n" chunk on idle, breaking strict NDJSON deserializers. Kubo emits
  * nothing on idle; every emitted line must be a non-empty JSON envelope. */
-int test_api_kubo_rpc_pubsub_stream_ndjson(void)
-{
-    const char* ipfs_path = "./tmp/test_api_kubo_rpc_ndjson";
-    {
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
-        system(cmd);
-    }
-    char* peer_id = NULL;
-    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
-        return 0;
-    free(peer_id);
-    struct IpfsNode* node = NULL;
-    if (!ipfs_node_offline_new(ipfs_path, &node))
-        return 0;
-    if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
-        ipfs_node_free(node);
-        return 0;
-    }
-    char bound[128];
-    unsigned int port = 0;
-    int ok = ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
-             sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+int test_api_kubo_rpc_pubsub_stream_ndjson(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc_ndjson";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	free(peer_id);
+	struct IpfsNode* node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &node))
+		return 0;
+	if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(node);
+		return 0;
+	}
+	char bound[128];
+	unsigned int port = 0;
+	int ok = ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+	         sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
 
-    int fd = -1;
-    if (ok) {
-        fd = socket(AF_INET, SOCK_STREAM, 0);
-        struct timeval tv = { 0, 300 * 1000 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-        addr.sin_port = htons(port);
-        ok = connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
-    }
-    if (ok) {
-        const char* req = "GET /api/v0/pubsub/sub?arg=ndjson-topic HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-        ok = write(fd, req, strlen(req)) == (ssize_t)strlen(req);
-    }
+	int fd = -1;
+	if (ok) {
+		fd = socket(AF_INET, SOCK_STREAM, 0);
+		struct timeval tv = {0, 300 * 1000};
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		struct sockaddr_in addr;
+		memset(&addr, 0, sizeof(addr));
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+		addr.sin_port = htons(port);
+		ok = connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
+	}
+	if (ok) {
+		const char* req = "GET /api/v0/pubsub/sub?arg=ndjson-topic HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+		ok = write(fd, req, strlen(req)) == (ssize_t)strlen(req);
+	}
 
-    char stream[8192];
-    size_t slen = 0;
-    /* read headers */
-    while (ok && slen < sizeof(stream) - 1) {
-        ssize_t n = read(fd, stream + slen, sizeof(stream) - 1 - slen);
-        if (n <= 0) { ok = 0; break; }
-        slen += (size_t)n;
-        stream[slen] = '\0';
-        if (strstr(stream, "\r\n\r\n") != NULL)
-            break;
-    }
-    if (ok)
-        ok = strstr(stream, "200 OK") != NULL;
-    char* body_start = ok ? strstr(stream, "\r\n\r\n") + 4 : NULL;
+	char stream[8192];
+	size_t slen = 0;
+	/* read headers */
+	while (ok && slen < sizeof(stream) - 1) {
+		ssize_t n = read(fd, stream + slen, sizeof(stream) - 1 - slen);
+		if (n <= 0) {
+			ok = 0;
+			break;
+		}
+		slen += (size_t)n;
+		stream[slen] = '\0';
+		if (strstr(stream, "\r\n\r\n") != NULL)
+			break;
+	}
+	if (ok)
+		ok = strstr(stream, "200 OK") != NULL;
+	char* body_start = ok ? strstr(stream, "\r\n\r\n") + 4 : NULL;
 
-    /* 2.5s idle: zero body bytes may arrive (no bare-newline keepalives) */
-    if (ok) {
-        size_t before = slen;
-        char extra[256];
-        ssize_t n = read(fd, extra, sizeof(extra));
-        ok = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && slen == before;
-        if (!ok)
-            fprintf(stderr, "pubsub/sub emitted %zd idle byte(s) — NDJSON keepalive regression\n", n);
-    }
+	/* 2.5s idle: zero body bytes may arrive (no bare-newline keepalives) */
+	if (ok) {
+		size_t before = slen;
+		char extra[256];
+		ssize_t n = read(fd, extra, sizeof(extra));
+		ok = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && slen == before;
+		if (!ok)
+			fprintf(stderr, "pubsub/sub emitted %zd idle byte(s) — NDJSON keepalive regression\n", n);
+	}
 
-    /* publish one message and verify a single clean JSON line arrives */
-    if (ok) {
-        char resp[2048];
-        ok = rpc_pubsub_post(port, "ndjson-topic", "application/octet-stream", "ndjson-ping", resp, sizeof(resp)) &&
-             strstr(resp, "200 OK") != NULL;
-        if (!ok)
-            fprintf(stderr, "ndjson pub failed: %s\n", resp);
-    }
-    if (ok) {
-        struct timeval tv = { 2, 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        char* line = NULL;
-        while (ok && slen < sizeof(stream) - 1) {
-            line = strstr(body_start, "\r\n");
-            if (line != NULL && strchr(line + 2, '\n') != NULL)
-                break;
-            ssize_t n = read(fd, stream + slen, sizeof(stream) - 1 - slen);
-            if (n <= 0) { ok = 0; break; }
-            slen += (size_t)n;
-            stream[slen] = '\0';
-        }
-        ok = ok && line != NULL && strstr(line + 2, "{\"from\":\"") == line + 2 &&
-             strstr(line + 2, "\n") != NULL &&
-             strstr(line + 2, "\n\n") == NULL;
-        if (!ok)
-            fprintf(stderr, "ndjson stream mismatch: %s\n", body_start);
-    }
+	/* publish one message and verify a single clean JSON line arrives */
+	if (ok) {
+		char resp[2048];
+		ok = rpc_pubsub_post(port, "ndjson-topic", "application/octet-stream", "ndjson-ping", resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL;
+		if (!ok)
+			fprintf(stderr, "ndjson pub failed: %s\n", resp);
+	}
+	if (ok) {
+		struct timeval tv = {2, 0};
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		char* line = NULL;
+		while (ok && slen < sizeof(stream) - 1) {
+			line = strstr(body_start, "\r\n");
+			if (line != NULL && strchr(line + 2, '\n') != NULL)
+				break;
+			ssize_t n = read(fd, stream + slen, sizeof(stream) - 1 - slen);
+			if (n <= 0) {
+				ok = 0;
+				break;
+			}
+			slen += (size_t)n;
+			stream[slen] = '\0';
+		}
+		ok = ok && line != NULL && strstr(line + 2, "{\"from\":\"") == line + 2 &&
+		     strstr(line + 2, "\n") != NULL &&
+		     strstr(line + 2, "\n\n") == NULL;
+		if (!ok)
+			fprintf(stderr, "ndjson stream mismatch: %s\n", body_start);
+	}
 
-    if (fd >= 0)
-        close(fd);
-    ipfs_http_rpc_stop(node);
-    ipfs_node_free(node);
-    return ok;
+	if (fd >= 0)
+		close(fd);
+	ipfs_http_rpc_stop(node);
+	ipfs_node_free(node);
+	return ok;
 }

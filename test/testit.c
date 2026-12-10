@@ -87,7 +87,7 @@ int testit(const char* name, int (*func)(void)) {
 
 int add_test(const char* name, int (*func)(void), int part_of_suite) {
 	// create a new test
-	struct test* t = (struct test*) malloc(sizeof(struct test));
+	struct test* t = (struct test*)malloc(sizeof(struct test));
 	t->name = name;
 	t->func = func;
 	t->part_of_suite = part_of_suite;
@@ -116,7 +116,7 @@ int build_test_collection() {
 	add_test("test_bitswap_wantlist_wire_defaults", test_bitswap_wantlist_wire_defaults, 1);
 	add_test("test_bitswap_retrieve_file", test_bitswap_retrieve_file, 1);
 	add_test("test_bitswap_retrieve_file_known_remote", test_bitswap_retrieve_file_known_remote, 0);
-	add_test("test_bitswap_retrieve_file_remote", test_bitswap_retrieve_file_remote, 0); // timing-sensitive multi-node; often hangs
+	add_test("test_bitswap_retrieve_file_remote", test_bitswap_retrieve_file_remote, 0);           // timing-sensitive multi-node; often hangs
 	add_test("test_bitswap_retrieve_file_third_party", test_bitswap_retrieve_file_third_party, 0); // timing-sensitive multi-node; often hangs
 	add_test("test_cid_new_free", test_cid_new_free, 3);
 	add_test("test_cid_cast_multihash", test_cid_cast_multihash, 1);
@@ -165,14 +165,14 @@ int build_test_collection() {
 	add_test("test_security_secure_wipe", test_security_secure_wipe, 1);
 	add_test("test_core_api_startup_shutdown", test_core_api_startup_shutdown, 0); // CI-only glibc malloc assertion crash during daemon thread cleanup (exit 134)
 	add_test("test_core_api_stop_closes_listener", test_core_api_stop_closes_listener, 1);
-	add_test("test_core_api_object_cat", test_core_api_object_cat, 0); // timing-sensitive multi-node; often hangs
-	add_test("test_core_api_object_cat_binary", test_core_api_object_cat_binary, 0); // timing-sensitive multi-node; often hangs
+	add_test("test_core_api_object_cat", test_core_api_object_cat, 0);                           // timing-sensitive multi-node; often hangs
+	add_test("test_core_api_object_cat_binary", test_core_api_object_cat_binary, 0);             // timing-sensitive multi-node; often hangs
 	add_test("test_core_api_object_cat_large_binary", test_core_api_object_cat_large_binary, 0); // timing-sensitive multi-node; often hangs
-	add_test("test_core_api_name_resolve", test_core_api_name_resolve, 0); // timing-sensitive multi-node; often hangs
+	add_test("test_core_api_name_resolve", test_core_api_name_resolve, 0);                       // timing-sensitive multi-node; often hangs
 	add_test("test_core_api_name_resolve_1", test_core_api_name_resolve_1, 0);
 	add_test("test_core_api_name_resolve_2", test_core_api_name_resolve_2, 0);
 	add_test("test_core_api_name_resolve_3", test_core_api_name_resolve_3, 0);
-	add_test("test_api_gateway_cat", test_api_gateway_cat, 1); // in-process HTTP gateway /ipfs/<cid>
+	add_test("test_api_gateway_cat", test_api_gateway_cat, 1);   // in-process HTTP gateway /ipfs/<cid>
 	add_test("test_api_gateway_ipns", test_api_gateway_ipns, 1); // in-process HTTP gateway /ipns/<name>
 	add_test("test_api_gateway_directory_redirect", test_api_gateway_directory_redirect, 1);
 	add_test("test_api_gateway_directory_index", test_api_gateway_directory_index, 1);
@@ -185,22 +185,22 @@ int build_test_collection() {
 	add_test("test_api_kubo_rpc_pubsub_stream_ndjson", test_api_kubo_rpc_pubsub_stream_ndjson, 3);
 	add_test("test_api_kubo_rpc_config_show_proof", test_api_kubo_rpc_config_show_proof, 0);
 	add_test("test_api_kubo_rpc_config_show_redacted", test_api_kubo_rpc_config_show_redacted, 0);
-	add_test("test_core_api_id", test_core_api_id, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_version", test_core_api_version, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_block_get", test_core_api_block_get, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_block_put", test_core_api_block_put, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_cat", test_core_api_cat, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_dht_findprovs", test_core_api_dht_findprovs, 0); // DHT network query blocks indefinitely without live peers
-	add_test("test_core_api_pin_add", test_core_api_pin_add, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_pin_ls", test_core_api_pin_ls, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_repo_gc", test_core_api_repo_gc, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_add", test_core_api_add, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_dag_get", test_core_api_dag_get, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_dag_put", test_core_api_dag_put, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_get", test_core_api_get, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_ls", test_core_api_ls, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_id", test_core_api_id, 0);                         // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_version", test_core_api_version, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_block_get", test_core_api_block_get, 0);           // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_block_put", test_core_api_block_put, 0);           // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_cat", test_core_api_cat, 0);                       // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_dht_findprovs", test_core_api_dht_findprovs, 0);   // DHT network query blocks indefinitely without live peers
+	add_test("test_core_api_pin_add", test_core_api_pin_add, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_pin_ls", test_core_api_pin_ls, 0);                 // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_repo_gc", test_core_api_repo_gc, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_add", test_core_api_add, 0);                       // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_dag_get", test_core_api_dag_get, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_dag_put", test_core_api_dag_put, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_get", test_core_api_get, 0);                       // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_ls", test_core_api_ls, 0);                         // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
 	add_test("test_daemon_startup_shutdown", test_daemon_startup_shutdown, 0); // CI-only glibc malloc assertion crash during daemon thread cleanup (exit 134)
-	add_test("test_datastore_list_journal", test_datastore_list_journal, 0); // depends on repo at ./tmp/.ipfs which no suite test creates
+	add_test("test_datastore_list_journal", test_datastore_list_journal, 0);   // depends on repo at ./tmp/.ipfs which no suite test creates
 	add_test("test_journal_db", test_journal_db, 1);
 	add_test("test_journal_encode_decode", test_journal_encode_decode, 1);
 	add_test("test_journal_server_1", test_journal_server_1, 0);
@@ -278,16 +278,16 @@ int build_test_collection() {
 	add_test("test_namesys_resolver_v2_ed25519_roundtrip", test_namesys_resolver_v2_ed25519_roundtrip, 0);
 	add_test("test_namesys_resolver_expired_record_rejected", test_namesys_resolver_expired_record_rejected, 0);
 	add_test("test_namesys_resolver_bad_signature_rejected", test_namesys_resolver_bad_signature_rejected, 0);
-	add_test("test_resolver_get", test_resolver_get, 0); // not working (test directory does not exist)
-	add_test("test_resolver_remote_get", test_resolver_remote_get, 0); // not working (test directory does not exist)
-	add_test("test_routing_find_peer", test_routing_find_peer, 0); // uses offline node for FindPeer
-	add_test("test_routing_provide", test_routing_provide, 0); // CI segfault during daemon thread / swarm network read (exit 139)
-	add_test("test_routing_find_providers", test_routing_find_providers, 0); // uses offline node for network FindProviders; needs online node or mock
-	add_test("test_routing_put_value", test_routing_put_value, 0); // LMDB txn conflict when daemon + API write collide; needs datastore concurrency fix
-	add_test("test_routing_supernode_get_value", test_routing_supernode_get_value, 0); // stubbed out (returns 0)
+	add_test("test_resolver_get", test_resolver_get, 0);                                             // not working (test directory does not exist)
+	add_test("test_resolver_remote_get", test_resolver_remote_get, 0);                               // not working (test directory does not exist)
+	add_test("test_routing_find_peer", test_routing_find_peer, 0);                                   // uses offline node for FindPeer
+	add_test("test_routing_provide", test_routing_provide, 0);                                       // CI segfault during daemon thread / swarm network read (exit 139)
+	add_test("test_routing_find_providers", test_routing_find_providers, 0);                         // uses offline node for network FindProviders; needs online node or mock
+	add_test("test_routing_put_value", test_routing_put_value, 0);                                   // LMDB txn conflict when daemon + API write collide; needs datastore concurrency fix
+	add_test("test_routing_supernode_get_value", test_routing_supernode_get_value, 0);               // stubbed out (returns 0)
 	add_test("test_routing_supernode_get_remote_value", test_routing_supernode_get_remote_value, 0); // stubbed out (returns 0)
-	add_test("test_routing_retrieve_file_third_party", test_routing_retrieve_file_third_party, 0); // timing-sensitive multi-node; often hangs
-	add_test("test_routing_retrieve_large_file", test_routing_retrieve_large_file, 0); // timing-sensitive multi-node; often hangs
+	add_test("test_routing_retrieve_file_third_party", test_routing_retrieve_file_third_party, 0);   // timing-sensitive multi-node; often hangs
+	add_test("test_routing_retrieve_large_file", test_routing_retrieve_large_file, 0);               // timing-sensitive multi-node; often hangs
 	add_test("test_dht_utils_xor_distance", test_dht_utils_xor_distance, 1);
 	add_test("test_dht_backoff_delay", test_dht_backoff_delay, 0); // jitter-based; flakes in CI
 	add_test("test_unixfs_encode_decode", test_unixfs_encode_decode, 3);
@@ -298,9 +298,9 @@ int build_test_collection() {
 	add_test("test_repo_config_atomic_write", test_repo_config_atomic_write, 3);
 	add_test("test_pin_add_rm_load", test_pin_add_rm_load, 1);
 	add_test("test_gc_collect", test_gc_collect, 1);
-	add_test("test_ping", test_ping, 0); // socket connect failed
-	add_test("test_ping_remote", test_ping_remote, 0); // need to test more
-	add_test("test_null_add_provider", test_null_add_provider, 0); // need to test more
+	add_test("test_ping", test_ping, 0);                                 // socket connect failed
+	add_test("test_ping_remote", test_ping_remote, 0);                   // need to test more
+	add_test("test_null_add_provider", test_null_add_provider, 0);       // need to test more
 	add_test("test_compat_go_join_swarm", test_compat_go_join_swarm, 0); // remote must be running
 	add_test("test_cid_from_string_v0", test_cid_from_string_v0, 1);
 	add_test("test_cid_from_bytes_v0", test_cid_from_bytes_v0, 1);
@@ -432,7 +432,7 @@ int main(int argc, char** argv) {
 		quick = 1;
 		argc = 1; /* consumed */
 	}
-	if(argc > 1) {
+	if (argc > 1) {
 		certain_tests = 1;
 	}
 	build_test_collection();

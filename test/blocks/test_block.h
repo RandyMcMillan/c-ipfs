@@ -50,8 +50,7 @@ int test_block_validate() {
 	return 1;
 }
 
-static int expect_block_decode_reject(const unsigned char* buf, size_t len, const char* label)
-{
+static int expect_block_decode_reject(const unsigned char* buf, size_t len, const char* label) {
 	struct Block* decoded = (struct Block*)0x1;
 	int rc = ipfs_blocks_block_protobuf_decode(buf, len, &decoded);
 	if (rc != 0 || decoded != NULL) {
@@ -64,8 +63,7 @@ static int expect_block_decode_reject(const unsigned char* buf, size_t len, cons
 	return 1;
 }
 
-int test_block_protobuf_decode_bounds(void)
-{
+int test_block_protobuf_decode_bounds(void) {
 	/* 1. valid encode -> decode roundtrip */
 	struct Block* orig = ipfs_block_new_raw((const unsigned char*)"hello world", 11);
 	if (orig == NULL)
@@ -98,36 +96,36 @@ int test_block_protobuf_decode_bounds(void)
 
 	/* 2. malformed / hostile inputs must fail fast without over-read */
 	{
-		const unsigned char trunc_varint[] = { 0x80 };
+		const unsigned char trunc_varint[] = {0x80};
 		if (!expect_block_decode_reject(trunc_varint, sizeof(trunc_varint), "truncated tag varint"))
 			return 0;
 	}
 	{
-		const unsigned char zero_field[] = { 0x00 };
+		const unsigned char zero_field[] = {0x00};
 		if (!expect_block_decode_reject(zero_field, sizeof(zero_field), "field number 0"))
 			return 0;
 	}
 	{
 		/* field 1 declares ~268 MB with 1 byte of payload present */
-		const unsigned char huge_len[] = { 0x0a, 0xff, 0xff, 0xff, 0x7f, 'x' };
+		const unsigned char huge_len[] = {0x0a, 0xff, 0xff, 0xff, 0x7f, 'x'};
 		if (!expect_block_decode_reject(huge_len, sizeof(huge_len), "oversized data length"))
 			return 0;
 	}
 	{
 		/* valid field 1, then field 2 tag + truncated length varint */
-		const unsigned char trunc_second[] = { 0x0a, 0x02, 'h', 'i', 0x12, 0x80 };
+		const unsigned char trunc_second[] = {0x0a, 0x02, 'h', 'i', 0x12, 0x80};
 		if (!expect_block_decode_reject(trunc_second, sizeof(trunc_second), "truncated second field"))
 			return 0;
 	}
 	{
 		/* valid field 1, then field 2 declares 127 CID bytes with 0 left */
-		const unsigned char over_second[] = { 0x0a, 0x02, 'h', 'i', 0x12, 0x7f };
+		const unsigned char over_second[] = {0x0a, 0x02, 'h', 'i', 0x12, 0x7f};
 		if (!expect_block_decode_reject(over_second, sizeof(over_second), "second-field over-read"))
 			return 0;
 	}
 	{
 		/* deprecated group wire type on an unknown field */
-		const unsigned char group_field[] = { 0x0a, 0x02, 'h', 'i', 0x1b };
+		const unsigned char group_field[] = {0x0a, 0x02, 'h', 'i', 0x1b};
 		if (!expect_block_decode_reject(group_field, sizeof(group_field), "group wire type"))
 			return 0;
 	}
@@ -141,11 +139,11 @@ int test_block_protobuf_decode_bounds(void)
 	/* 3. unknown fields (varint / bytes / fixed32 / fixed64) are skipped per spec */
 	{
 		const unsigned char with_unknown[] = {
-			0x0a, 0x02, 'h', 'i',             /* field 1: data = "hi" */
-			0x18, 0x96, 0x01,                 /* field 3: varint 150 */
-			0x22, 0x03, 'a', 'b', 'c',        /* field 4: bytes "abc" */
-			0x2d, 1, 2, 3, 4,                 /* field 5: fixed32 */
-			0x31, 1, 2, 3, 4, 5, 6, 7, 8      /* field 6: fixed64 */
+		        0x0a, 0x02, 'h', 'i',        /* field 1: data = "hi" */
+		        0x18, 0x96, 0x01,            /* field 3: varint 150 */
+		        0x22, 0x03, 'a', 'b', 'c',   /* field 4: bytes "abc" */
+		        0x2d, 1, 2, 3, 4,            /* field 5: fixed32 */
+		        0x31, 1, 2, 3, 4, 5, 6, 7, 8 /* field 6: fixed64 */
 		};
 		struct Block* blk = NULL;
 		if (!ipfs_blocks_block_protobuf_decode(with_unknown, sizeof(with_unknown), &blk) ||

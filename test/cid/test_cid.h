@@ -12,7 +12,6 @@
 #include "libp2p/crypto/sha256.h"
 
 int test_cid_new_free() {
-
 	unsigned char* hash = (unsigned char*)"ABC123";
 
 	struct Cid* cid = ipfs_cid_new(0, hash, strlen((char*)hash), CID_DAG_PROTOBUF);
@@ -146,7 +145,7 @@ int test_cid_protobuf_encode_decode() {
 		return 0;
 	}
 
-	for(int i = 0; i < 6; i++) {
+	for (int i = 0; i < 6; i++) {
 		if (tester.hash[i] != results->hash[i]) {
 			printf("Hash character %c does not match %c at position %d", tester.hash[i], results->hash[i], i);
 			ipfs_cid_free(results);
@@ -269,7 +268,7 @@ int test_cid_v1_rejects_unsupported_codec() {
 }
 
 int test_cid_identity_multihash_roundtrip() {
-	const unsigned char digest[] = { 'h', 'e', 'l', 'l', 'o' };
+	const unsigned char digest[] = {'h', 'e', 'l', 'l', 'o'};
 	size_t id_mh_size = mh_new_length(MH_H_IDENTITY, sizeof(digest));
 	unsigned char id_mh[id_mh_size];
 	if (mh_new(id_mh, MH_H_IDENTITY, digest, sizeof(digest)) < 0)
@@ -375,8 +374,7 @@ int test_cid_cross_language_vectors() {
 	return retVal;
 }
 
-static int expect_cid_pb_reject(unsigned char* buf, size_t len, const char* label)
-{
+static int expect_cid_pb_reject(unsigned char* buf, size_t len, const char* label) {
 	struct Cid* out = (struct Cid*)0x1;
 	int rc = ipfs_cid_protobuf_decode(buf, len, &out);
 	if (rc != 0 || out != NULL) {
@@ -389,9 +387,8 @@ static int expect_cid_pb_reject(unsigned char* buf, size_t len, const char* labe
 	return 1;
 }
 
-int test_cid_protobuf_decode_bounds(void)
-{
-	unsigned char mh[34] = { 0x12, 0x20 };
+int test_cid_protobuf_decode_bounds(void) {
+	unsigned char mh[34] = {0x12, 0x20};
 	for (int i = 2; i < 34; i++)
 		mh[i] = (unsigned char)i;
 	struct Cid* orig = ipfs_cid_new(0, mh, sizeof(mh), CID_DAG_PROTOBUF);
@@ -416,37 +413,38 @@ int test_cid_protobuf_decode_bounds(void)
 
 	/* missing field 3 (hash) previously freed an uninitialized stack pointer */
 	{
-		unsigned char no_hash[] = { 0x08, 0x00, 0x10, 0x70 };
+		unsigned char no_hash[] = {0x08, 0x00, 0x10, 0x70};
 		if (!expect_cid_pb_reject(no_hash, sizeof(no_hash), "missing hash field"))
 			return 0;
 	}
 	{
-		unsigned char trunc_tag[] = { 0x80 };
+		unsigned char trunc_tag[] = {0x80};
 		if (!expect_cid_pb_reject(trunc_tag, sizeof(trunc_tag), "truncated tag varint"))
 			return 0;
 	}
 	{
-		unsigned char huge_hash[] = { 0x08, 0x00, 0x10, 0x70, 0x1a, 0xff, 0xff, 0xff, 0x7f, 0x00 };
+		unsigned char huge_hash[] = {0x08, 0x00, 0x10, 0x70, 0x1a, 0xff, 0xff, 0xff, 0x7f, 0x00};
 		if (!expect_cid_pb_reject(huge_hash, sizeof(huge_hash), "oversized hash length"))
 			return 0;
 	}
 	{
 		/* valid version + codec, then truncated hash length on 2nd+ field */
-		unsigned char trunc_later[] = { 0x08, 0x00, 0x10, 0x70, 0x1a, 0x80 };
+		unsigned char trunc_later[] = {0x08, 0x00, 0x10, 0x70, 0x1a, 0x80};
 		if (!expect_cid_pb_reject(trunc_later, sizeof(trunc_later), "truncated hash varint"))
 			return 0;
 	}
 	return 1;
 }
 
-int test_cid_set_operations(void)
-{
+int test_cid_set_operations(void) {
 	struct Cid* a = ipfs_cid_new(1, (const unsigned char*)"aaa", 3, CID_RAW);
 	struct Cid* b = ipfs_cid_new(1, (const unsigned char*)"bbb", 3, CID_RAW);
 	struct Cid* c = ipfs_cid_new(1, (const unsigned char*)"ccc", 3, CID_RAW);
 	struct CidSet* set = ipfs_cid_set_new();
 	if (!a || !b || !c || !set) {
-		ipfs_cid_free(a); ipfs_cid_free(b); ipfs_cid_free(c);
+		ipfs_cid_free(a);
+		ipfs_cid_free(b);
+		ipfs_cid_free(c);
 		ipfs_cid_set_destroy(&set);
 		return 0;
 	}

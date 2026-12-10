@@ -66,7 +66,7 @@ int test_car_roundtrip() {
 		goto exit;
 	}
 	if (nroots != 1 || roots == NULL || roots[0]->hash_length != write_node->hash_size ||
-			memcmp(roots[0]->hash, write_node->hash, write_node->hash_size) != 0) {
+	    memcmp(roots[0]->hash, write_node->hash, write_node->hash_size) != 0) {
 		fprintf(stderr, "test_car_roundtrip: root mismatch after import\n");
 		goto exit;
 	}
@@ -132,7 +132,7 @@ int test_car_import_rejects_bad_input() {
 	f = tmpfile();
 	if (f == NULL)
 		goto exit;
-	unsigned char v2[64] = { 0x82, 0x04 };
+	unsigned char v2[64] = {0x82, 0x04};
 	memset(&v2[2], 0, sizeof(v2) - 2);
 	fwrite(v2, 1, sizeof(v2), f);
 	rewind(f);
@@ -165,8 +165,7 @@ exit:
 
 /* Duplicate "roots" keys in a CAR v1 CBOR header must be rejected without
  * leaking the first roots array. */
-int test_car_duplicate_roots_rejected(void)
-{
+int test_car_duplicate_roots_rejected(void) {
 	const char* repo = "./tmp/car_repo_dup_roots";
 	struct IpfsNode* node = NULL;
 	FILE* f = NULL;
@@ -182,11 +181,10 @@ int test_car_duplicate_roots_rejected(void)
 
 	/* map(3) { "roots": [], "roots": [], "version": 1 } */
 	unsigned char hdr[] = {
-		0xa3,
-		0x65, 'r', 'o', 'o', 't', 's', 0x80,
-		0x65, 'r', 'o', 'o', 't', 's', 0x80,
-		0x67, 'v', 'e', 'r', 's', 'i', 'o', 'n', 0x01
-	};
+	        0xa3,
+	        0x65, 'r', 'o', 'o', 't', 's', 0x80,
+	        0x65, 'r', 'o', 'o', 't', 's', 0x80,
+	        0x67, 'v', 'e', 'r', 's', 'i', 'o', 'n', 0x01};
 	unsigned char len_byte = (unsigned char)sizeof(hdr);
 	if (fwrite(&len_byte, 1, 1, f) != 1 ||
 	    fwrite(hdr, 1, sizeof(hdr), f) != sizeof(hdr))
