@@ -17,6 +17,7 @@
 #include "journal/test_journal.h"
 #include "merkledag/test_merkledag.h"
 #include "multibase/test_multibase.h"
+#include "util/test_time.h"
 #include "node/test_node.h"
 #include "node/test_importer.h"
 #include "car/test_car.h"
@@ -135,6 +136,7 @@ int build_test_collection() {
 	add_test("test_dag_cbor_value_roundtrip", test_dag_cbor_value_roundtrip, 1);
 	add_test("test_dag_cbor_decode_strict_and_bounds", test_dag_cbor_decode_strict_and_bounds, 1);
 	add_test("test_multibase_roundtrip_and_bounds", test_multibase_roundtrip_and_bounds, 1);
+	add_test("test_util_time_rfc3339_strict", test_util_time_rfc3339_strict, 1);
 	add_test("test_gossipsub_signature_verify", test_gossipsub_signature_verify, 3);
 	add_test("test_ipns_pubsub_entry_parse_basic", test_ipns_pubsub_entry_parse_basic, 1);
 	add_test("test_ipns_pubsub_topic_valid", test_ipns_pubsub_topic_valid, 1);
