@@ -165,20 +165,33 @@ trie + Core text/binary codec; vendored python reference under
 `contrib/asmap`). Its `nostr` feature writes `.nostr.json` sidecars, and
 `scripts/extract-relay-asmap.py` already bridges toward relay sets.
 
-Integration shape (low-coupling, no Rust-in-C):
-1. **Background refresher** (THIS repo, not c-ipfs): a systemd timer /
-   cron on syd1 runs `scripts/release-round.sh` on RIS cadence (full RIBs
-   ~every 8h; daily is plenty) -> fresh asmap artifact + relay sidecar
-   JSON, published via its nostr sidecar and content-addressed through
-   our own IPNS export. The QUORUM is the dynamic view: multiple
-   collectors at different vantage points see different BGP; epoch diffs
-   (`scripts/diff_addrs.sh`) double as a routing-shift / hijack /
-   censorship early-warning feed.
-2. **c-ipfs crawler** ingests the sidecar JSON (relay-url/IP -> ASN) into
-   the catalog's {asn, asn_source, artifact_epoch} fields; `--healthy-set`
-   maximizes ASN spread and decays scores when the artifact's epoch is
-   stale or a relay's ASN changed between epochs (a moved relay is a
-   signal worth surfacing, not silently re-bucketing).
+**Directive (designer, 2026-12-10): clean-room C reimplementation — NO
+`bitcoin-asmap-quorum` dependency.** We mine the design and implement it in
+C (GNU99) inside c-ipfs using only our existing vendored submodules.
+`bitcoin-asmap-quorum` (`crates/asmap-codec`) and Bitcoin Core's
+`contrib/asmap/asmap.py` are **read-only design references and differential
+test oracles only** — never linked, vendored, or invoked at runtime.
+
+**Status (0.4.15, shipped):** `crawl_lookup_asn` (`nostr/crawl.c`) resolves
+crawled relay IPv4s via Team Cymru DNS TXT (`origin.asn.cymru.com`) and
+`nostr crawl --export` writes a grouped `asmap.json` into the store CAR
+(syd1 cron: hourly `:23`, export `00:41`). That is a point-in-time
+IP→origin-ASN lookup for the crawled set — NOT a background daemon and NOT
+a full-Internet longest-prefix-match routing table.
+
+**Remaining (clean-room C build order):**
+1. **RIB → prefix→ASN table in C:** fetch a public RIB/VRP snapshot
+   (RouteViews / RIPE RIS MRT or RPKI VRP JSON/CSV) on a daily cron /
+   `ipfs nostr crawl --refresh-asmap`; parse the minimal MRT RIB / VRP
+   records in C, build a compact binary prefix trie (IPv4 + IPv6) in C,
+   and answer longest-prefix-match lookups offline (no per-IP DNS calls).
+2. **Bitcoin Core `asmap.raw` codec in C:** implement the Core bit-packed
+   trie encoding (`util/asmap.cpp` format) in C, differential-tested
+   byte-for-byte against `asmap-codec` / `asmap.py` as test-only oracles so
+   other nodes can verify our map with stock Bitcoin tooling.
+3. **Catalog fields + `--healthy-set`:** store `{asn, prefix, asn_source,
+   artifact_epoch}` per relay; `--healthy-set` maximizes ASN spread and
+   flags stale-epoch or ASN-moved relays (routing-shift / hijack signal).
 
 ## Companion idea: daemon debug logs over nostr DM (2026-12-08)
 
