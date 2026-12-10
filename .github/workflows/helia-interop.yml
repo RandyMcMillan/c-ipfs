@@ -67,7 +67,8 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
-      - uses: ./.github/actions/build-c-ipfs
+      # dispatch-driven interop: test the SHIPPED product, not a build
+      - uses: ./.github/actions/install-cipfs-release
         with:
           has-shared-cache: 'false'
           build-tests: true
@@ -133,7 +134,8 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
-      - uses: ./.github/actions/build-c-ipfs
+      # dispatch-driven interop: test the SHIPPED product, not a build
+      - uses: ./.github/actions/install-cipfs-release
         with:
           has-shared-cache: 'false'
           build-tests: false
@@ -210,7 +212,8 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
-      - uses: ./.github/actions/build-c-ipfs
+      # dispatch-driven interop: test the SHIPPED product, not a build
+      - uses: ./.github/actions/install-cipfs-release
         with:
           has-shared-cache: 'false'
           build-tests: false
@@ -258,7 +261,8 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
-      - uses: ./.github/actions/build-c-ipfs
+      # dispatch-driven interop: test the SHIPPED product, not a build
+      - uses: ./.github/actions/install-cipfs-release
         with:
           has-shared-cache: 'false'
           build-tests: false

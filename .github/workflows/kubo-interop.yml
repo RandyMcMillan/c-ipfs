@@ -135,10 +135,8 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
-      - uses: ./.github/actions/build-c-ipfs
-        with:
-          has-shared-cache: ${{ steps.shared-cache.outputs.cache-hit }}
-          build-tests: false
+      # weekly/dispatch drift check: test the SHIPPED product, not a build
+      - uses: ./.github/actions/install-cipfs-release
 
       - name: Set up Kubo
         id: kubo
@@ -192,10 +190,8 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
-      - uses: ./.github/actions/build-c-ipfs
-        with:
-          has-shared-cache: ${{ steps.shared-cache.outputs.cache-hit }}
-          build-tests: false
+      # weekly/dispatch drift check: test the SHIPPED product, not a build
+      - uses: ./.github/actions/install-cipfs-release
 
       - name: Set up Kubo
         id: kubo

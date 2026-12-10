@@ -30,23 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
 
-      - name: Install latest c-ipfs release binary
-        shell: bash
-        run: |
-          set -e
-          # herestring, not a pipe: grep -m1 closes the read early and the
-          # WRITER (printf/curl) dies on SIGPIPE under pipefail
-          REL_JSON=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest")
-          TAG=$(awk -F'"' '/"tag_name"/ {print $4; exit}' <<< "$REL_JSON")
-          [ -n "$TAG" ] || { echo "::error::could not resolve latest release"; exit 1; }
-          VER=${TAG#v}
-          curl -fsSL --max-time 300 -o /tmp/c-ipfs.tar.gz \
-            "https://github.com/RandyMcMillan/c-ipfs/releases/download/$TAG/c-ipfs_${VER}_linux_amd64.tar.gz"
-          tar -xzf /tmp/c-ipfs.tar.gz -C /tmp
-          BIN="/tmp/c-ipfs_${VER}_linux_amd64/bin/c-ipfs"
-          chmod +x "$BIN"
-          echo "CIPFS=$BIN" >> "$GITHUB_ENV"
-          echo "installed $("$BIN" version | head -1)"
+      - uses: ./.github/actions/install-cipfs-release
 
       - name: Reserve on the public node + kubo dial + DCUtR
         env:

@@ -1,0 +1,27 @@
+name: Install latest c-ipfs release binary
+description: >
+  Downloads the latest GitHub RELEASE linux binary and places it at
+  ./main/ipfs (and the ipfswatch hardlink) so test scripts that expect a
+  built tree work unchanged. For scheduled/dispatch behavioral workflows
+  that test the SHIPPED product (interop drift, NAT) rather than a code
+  change — push/PR workflows must keep building from source.
+runs:
+  using: composite
+  steps:
+    - name: Download + place latest release binary
+      shell: bash
+      run: |
+        set -e
+        # herestring, not a pipe: an early-closing reader kills the writer
+        # (curl/printf) on SIGPIPE under pipefail
+        REL_JSON=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest")
+        TAG=$(awk -F'"' '/"tag_name"/ {print $4; exit}' <<< "$REL_JSON")
+        [ -n "$TAG" ] || { echo "::error::could not resolve latest release"; exit 1; }
+        VER=${TAG#v}
+        curl -fsSL --max-time 300 -o /tmp/c-ipfs-rel.tar.gz \
+          "https://github.com/RandyMcMillan/c-ipfs/releases/download/$TAG/c-ipfs_${VER}_linux_amd64.tar.gz"
+        tar -xzf /tmp/c-ipfs-rel.tar.gz -C /tmp
+        mkdir -p main
+        install -m 755 "/tmp/c-ipfs_${VER}_linux_amd64/bin/c-ipfs" main/ipfs
+        ln -f main/ipfs main/ipfswatch
+        echo "installed $($PWD/main/ipfs version | head -1) at ./main/ipfs"
