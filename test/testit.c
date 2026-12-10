@@ -316,6 +316,7 @@ int build_test_collection() {
 	add_test("test_compat_go_join_swarm", test_compat_go_join_swarm, 0); // remote must be running
 	add_test("test_cid_from_string_v0", test_cid_from_string_v0, 1);
 	add_test("test_cid_from_bytes_v0", test_cid_from_bytes_v0, 1);
+	add_test("test_cid_compare_v1_multihash_vs_bare_digest", test_cid_compare_v1_multihash_vs_bare_digest, 1);
 	add_test("test_cid_v1_decode_rejects_malformed", test_cid_v1_decode_rejects_malformed, 3);
 	add_test("test_cid_protobuf_decode_bounds", test_cid_protobuf_decode_bounds, 3);
 	add_test("test_cid_set_operations", test_cid_set_operations, 3);

@@ -61,4 +61,39 @@ int test_cid_v1_decode_rejects_malformed(void) {
 	return 1;
 }
 
+int test_cid_compare_v1_multihash_vs_bare_digest(void) {
+	/* DAG-CBOR CIDv1 produced by kubo dag put in kubo-relay Test 4 */
+	const unsigned char* b58 = (const unsigned char*)"bafyreihlygrpzugfdllxqjqmih2lcf7eqrgmzbedsmy56i5dpngfq7ll5e";
+	struct Cid* decoded = NULL;
+	if (!ipfs_cid_decode_hash_from_base58(b58, strlen((const char*)b58), &decoded) || decoded == NULL)
+		return 0;
+
+	const unsigned char* digest = NULL;
+	size_t digest_len = 0;
+	if (!ipfs_cid_digest(decoded, &digest, &digest_len) || digest_len != 32) {
+		ipfs_cid_free(decoded);
+		return 0;
+	}
+
+	/* block_to_ipfs_block normalizes arrived blocks to the bare 32-byte digest */
+	struct Cid* bare = ipfs_cid_new(1, digest, digest_len, decoded->codec);
+	struct Cid* other = ipfs_cid_new(1, digest, digest_len, decoded->codec);
+	if (bare == NULL || other == NULL) {
+		ipfs_cid_free(decoded);
+		ipfs_cid_free(bare);
+		ipfs_cid_free(other);
+		return 0;
+	}
+	other->hash[0] ^= 0xff;
+
+	int ok = ipfs_cid_compare(decoded, bare) == 0 &&
+	         ipfs_cid_compare(bare, decoded) == 0 &&
+	         ipfs_cid_compare(decoded, other) != 0;
+
+	ipfs_cid_free(decoded);
+	ipfs_cid_free(bare);
+	ipfs_cid_free(other);
+	return ok;
+}
+
 #endif

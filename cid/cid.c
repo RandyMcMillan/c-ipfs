@@ -654,6 +654,27 @@ int ipfs_cid_cast(const unsigned char* incoming, size_t incoming_size, struct Ci
  * @param b side B
  * @returns < 0 if side A is greater, > 0 if side B is greater, or 0 if equal
  */
+/* Content digest view for comparison: decoded v1 CIDs carry the full
+ * multihash (12 20 <digest>, 34 bytes), while v0 CIDs and normalized v1 CIDs
+ * (blockstore keys, bitswap block_to_ipfs_block) carry the bare 32-byte
+ * digest. Comparing raw cid->hash missed every CIDv1 want when its block
+ * arrived (kubo-relay Test 4 cat slept 60s despite holding the block). */
+static int cid_compare_digest(const struct Cid* cid, const unsigned char** digest, size_t* digest_len) {
+	if (cid == NULL || cid->hash == NULL)
+		return 0;
+	if (cid->hash_length == 34 && cid->hash[0] == 0x12 && cid->hash[1] == 0x20) {
+		*digest = cid->hash + 2;
+		*digest_len = 32;
+		return 1;
+	}
+	if (cid->version == 0 || cid->hash_length == 32) {
+		*digest = cid->hash;
+		*digest_len = cid->hash_length;
+		return 1;
+	}
+	return ipfs_cid_digest(cid, digest, digest_len);
+}
+
 int ipfs_cid_compare(const struct Cid* a, const struct Cid* b) {
 	if (a == NULL && b == NULL)
 		return 0;
@@ -663,10 +684,11 @@ int ipfs_cid_compare(const struct Cid* a, const struct Cid* b) {
 		return 1;
 
 	// Compare multihash first: same hash means same content regardless of version/codec
-	if (a->hash_length == b->hash_length) {
-		int hash_cmp = memcmp(a->hash, b->hash, a->hash_length);
-		if (hash_cmp == 0)
-			return 0;
+	const unsigned char *ad = NULL, *bd = NULL;
+	size_t adl = 0, bdl = 0;
+	if (cid_compare_digest(a, &ad, &adl) && cid_compare_digest(b, &bd, &bdl) &&
+	    adl == bdl && memcmp(ad, bd, adl) == 0) {
+		return 0;
 	}
 	// For ordering, fall back to version, then codec, then hash
 	if (a->version != b->version) {
