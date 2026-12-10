@@ -78,6 +78,39 @@ rebuild: clean all
 # incremental; `build` guarantees nothing stale survives.
 build: rebuild
 
+# ---------------------------------------------------------------------------
+# Formatting & static analysis (.clang-format / .clang-tidy)
+# ---------------------------------------------------------------------------
+# Defaults to uncommitted .c/.h files so existing modules are never
+# mass-reformatted; pass FILES='blocks/block.c ...' to target specific files.
+CLANG_FORMAT ?= $(shell command -v clang-format 2>/dev/null || echo /opt/homebrew/opt/llvm/bin/clang-format)
+CLANG_TIDY ?= $(shell command -v clang-tidy 2>/dev/null || echo /opt/homebrew/opt/llvm/bin/clang-tidy)
+FILES ?= $(shell git status --porcelain -- '*.c' '*.h' | awk '{print $$NF}' | grep -v '^thirdparty/' || true)
+LINT_INCLUDES := -Iinclude -Ic-libp2p/include -Ic-libp2p/v2/include \
+	-Ic-libp2p/c-multiaddr/include -Ic-libp2p/c-multihash/include -Ic-libp2p/c-protobuf \
+	-Isecp256k1/include -Ilmdb/libraries/liblmdb -Ic-libnostr/include -Ic-libnostr/build/include
+
+format:
+	@if [ -z "$(strip $(FILES))" ]; then \
+		echo "usage: make format FILES='path/to/file.c ...' (or edit uncommitted .c/.h files)"; \
+	else \
+		$(CLANG_FORMAT) --style=file -i $(FILES); \
+	fi
+
+format-check:
+	@if [ -z "$(strip $(FILES))" ]; then \
+		echo "usage: make format-check FILES='path/to/file.c ...' (or edit uncommitted .c/.h files)"; \
+	else \
+		$(CLANG_FORMAT) --style=file --dry-run --Werror $(FILES); \
+	fi
+
+lint:
+	@if [ -z "$(strip $(FILES))" ]; then \
+		echo "usage: make lint FILES='path/to/file.c ...' (or edit uncommitted .c/.h files)"; \
+	else \
+		$(CLANG_TIDY) --config-file=.clang-tidy $(FILES) -- -std=gnu99 -DHAS_LIBWEBSOCKETS=1 $(LINT_INCLUDES); \
+	fi
+
 # Depends on install (not just all): the epilogue tells users to run the
 # installed c-ipfs, so it must match the build that produced the archive.
 selfhost: install
@@ -517,6 +550,9 @@ help:
 	@echo "  make test-all           Run every maintained suite (NETWORK=1 adds network suites)"
 	@echo "  make install            Install to PREFIX (default /usr/local) as BIN_NAME (default c-ipfs)"
 	@echo "  make uninstall          Remove the installed binary and libs"
+	@echo "  make format             clang-format -i changed C files (or FILES='...'; .clang-format)"
+	@echo "  make format-check       clang-format --dry-run --Werror (or FILES='...')"
+	@echo "  make lint               clang-tidy on changed C files (or FILES='...'; .clang-tidy)"
 	@echo "  make act-build              Run the CI build job locally (see ACT.mk / make act-help)"
 	@echo "  make act-kubo-interop       Run the Kubo interop job locally"
 	@echo "  make act-helia              Run the whole Helia Interoperability workflow locally"
@@ -570,7 +606,7 @@ help:
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module rust rust-test
-.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap
+.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap format format-check lint
 .PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))
