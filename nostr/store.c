@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <sys/stat.h>
 
@@ -512,6 +513,25 @@ static int prefix_match(const char* full, const char* prefix) {
 	return strncmp(full, prefix, strlen(prefix)) == 0;
 }
 
+/* NIP-50 free-text match: ASCII case-insensitive substring. Portable
+ * strcasestr replacement — macOS/BSD lack it. */
+static int ci_contains(const char* hay, const char* needle) {
+	if (hay == NULL || needle == NULL)
+		return 0;
+	size_t nl = strlen(needle);
+	if (nl == 0)
+		return 1;
+	for (const char* p = hay; *p; p++) {
+		size_t i = 0;
+		while (i < nl && p[i] != '\0' &&
+		       tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+			i++;
+		if (i == nl)
+			return 1;
+	}
+	return 0;
+}
+
 struct query_hit {
 	const struct store_entry* e;
 };
@@ -555,6 +575,19 @@ int ipfs_nostr_store_query(struct NostrStore* s, const struct NostrFilter* filte
 				for (int d = 0; d < filter->num_ids; d++)
 					if (prefix_match(e->id, filter->ids[d])) { im = 1; break; }
 				if (!im) continue;
+			}
+			if (filter->search != NULL && filter->search[0] != '\0') {
+				/* NIP-50: the index holds no event text, so scan the
+				 * raw log line; search is therefore a full scan. */
+				char line[NOSTR_STORE_MAX_EVENT + 2];
+				if (fseek(s->append, e->offset, SEEK_SET) != 0)
+					continue;
+				size_t want = (size_t)e->len;
+				if (want >= sizeof(line) || fread(line, 1, want, s->append) != want)
+					continue;
+				line[want] = '\0';
+				if (!ci_contains(line, filter->search))
+					continue;
 			}
 		}
 		if (nhits == hcap) {

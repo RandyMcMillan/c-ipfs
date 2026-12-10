@@ -5,8 +5,8 @@
  *
  * Verified events persisted to <repo>/nostr/events.jsonl with an in-memory
  * index (id, pubkey, kind, created_at) rebuilt at open. Filters follow the
- * NIP-01 subset: ids / authors / kinds / since / until / limit, newest
- * first. Thread-safe.
+ * NIP-01 subset: ids / authors / kinds / since / until / limit, plus
+ * NIP-50 free-text search, newest first. Thread-safe.
  */
 
 #include <stddef.h>
@@ -23,6 +23,7 @@ struct NostrFilter {
 	long long since;       /* 0 = unbounded */
 	long long until;       /* 0 = unbounded */
 	int limit;             /* 0 = unbounded */
+	const char* search;    /* NIP-50 free-text; NULL = unset */
 };
 
 struct NostrStore* ipfs_nostr_store_open(const char* repo_path);

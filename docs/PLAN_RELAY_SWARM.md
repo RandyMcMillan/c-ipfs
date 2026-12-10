@@ -4,6 +4,12 @@ Status: research + design (2026-12-09). Designer todo batch: crawler+asmap
 revisit, negentropy research, relay swarm with shared state, NIP-50
 search, blossom, decentralized CDN, MM/MR fleet testing.
 
+Progress: §5 do-fleet.sh landed (v0.4.10). §2 NIP-50 v1 landed (v0.4.11):
+`search` filter field parsed in nostr/nip01.c, raw-line
+case-insensitive scan in the store query (nostr/store.c — the index
+holds no event text, so search is a full scan), NIP-11 advertises 50,
+CLI `nostr req --search <t>`.
+
 ## The core idea
 
 A nostr relay is a replicated event store with a gossip problem. c-ipfs

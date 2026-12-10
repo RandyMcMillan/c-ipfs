@@ -28,6 +28,7 @@ struct nip01_filter {
 	long long since;
 	long long until;
 	int limit;
+	char search[128]; /* NIP-50 free-text; empty = unset */
 };
 
 /* tokens consumed by the subtree rooted at idx */
@@ -191,6 +192,8 @@ static void parse_filter(const char* json, const jsmntok_t* t, int ntok, int obj
 			long long lv;
 			if (json_int(json, &t[v], &lv))
 				f->limit = (int)lv;
+		} else if (klen == 6 && memcmp(k, "search", 6) == 0 && t[v].type == JSMN_STRING) {
+			json_string(json, &t[v], f->search, sizeof(f->search));
 		}
 		/* skip key + value subtree */
 		j = v + token_subtree(t, ntok, v);
@@ -230,6 +233,7 @@ static void handle_req(struct nip01_out* out, struct NostrStore* store,
 		nf.since = rf.since;
 		nf.until = rf.until;
 		nf.limit = rf.limit;
+		nf.search = rf.search[0] ? rf.search : NULL;
 
 		struct query_reply_ctx q = { out, sub, (int)strlen(sub) };
 		ipfs_nostr_store_query(store, &nf, query_reply_cb, &q);

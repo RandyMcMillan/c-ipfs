@@ -111,7 +111,7 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "          --body <text> [--euc <commit>] [--participant <pubkey>]\n");
     fprintf(out, "  issue --repo <pubkey:id> --subject <s>    Publish an issue (kind 1621)\n");
     fprintf(out, "          --body <text> [--participant <pubkey>]\n");
-    fprintf(out, "  req [--author <hex>] [--kind <n>]... [--since <ts>] [--limit <n>]\n");
+    fprintf(out, "  req [--author <hex>] [--kind <n>]... [--since <ts>] [--search <t>] [--limit <n>]\n");
     fprintf(out, "          [--relay <url>]...       Stream events (NIP-01 REQ) until EOSE;\n");
     fprintf(out, "                                   one event JSON per line on stdout\n");
     fprintf(out, "  dm send --to <hex pubkey> (--text <msg>|--file <path>)\n");
@@ -772,6 +772,12 @@ int ipfs_nostr(int argc, char** argv) {
         if (since != NULL) {
             flen += snprintf(filter + flen, sizeof(filter) - flen,
                              "%s\"since\":%s", have ? "," : "", since);
+            have = 1;
+        }
+        const char *search = get_arg(argc, argv, "--search");
+        if (search != NULL) {
+            flen += snprintf(filter + flen, sizeof(filter) - flen,
+                             "%s\"search\":\"%s\"", have ? "," : "", search);
             have = 1;
         }
         const char *limit = get_arg(argc, argv, "--limit");

@@ -155,7 +155,7 @@ static int nip11_info_document(char* buf, int cap, void* ctx) {
 	    "\"description\":\"NIP-01 relay embedded in the c-ipfs daemon\","
 	    "\"software\":\"https://github.com/RandyMcMillan/c-ipfs\","
 	    "\"version\":\"" C_IPFS_VERSION "\","
-	    "\"supported_nips\":[1,11,15,20],"
+	    "\"supported_nips\":[1,11,15,20,50],"
 	    "\"limitation\":{\"max_message_length\":%d}"
 	    "}",
 	    NOSTR_NIP01_MAX_MSG);
@@ -186,7 +186,7 @@ static int relay_landing_page(char* buf, int cap, void* ctx) {
 	    "<dl>"
 	    "<dt>software</dt><dd>https://github.com/RandyMcMillan/c-ipfs</dd>"
 	    "<dt>version</dt><dd>" C_IPFS_VERSION "</dd>"
-	    "<dt>supported NIPs</dt><dd>1 (events), 11 (relay info), 15 (EOSE), 20 (processed)</dd>"
+	    "<dt>supported NIPs</dt><dd>1 (events), 11 (relay info), 15 (EOSE), 20 (processed), 50 (search)</dd>"
 	    "<dt>max message</dt><dd>%d bytes</dd>"
 	    "</dl>"
 	    "<p>To use this relay, point a nostr client at its WebSocket URL"
