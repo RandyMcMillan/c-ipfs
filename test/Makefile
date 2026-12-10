@@ -79,7 +79,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../unixfs/unixfs.o ../unixfs/hamt.o \
 	../util/thread_pool.o ../util/time.o ../util/errs.o ../util/errs_impl.o ../util/weeble.o \
 	../bitcoin/btc_cadence.o ../bitcoin/btc_relay.o \
-	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o \
+	../nostr/event.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/tag.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o ../nostr/negentropy.o \
 	../rbsr/rbsr.o \
 	../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o ../nostr/nip04.o ../nostr/giftwrap.o \
 	../c-libp2p/c-protobuf/protobuf.o ../c-libp2p/c-protobuf/varint.o

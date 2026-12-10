@@ -56,6 +56,9 @@ static void* relay_conn_thread(void* arg) {
 	struct relay_conn* rc = (struct relay_conn*)arg;
 	libp2p_net_ws_listener_stream_set_text(rc->stream, 1);
 
+	struct nip01_session sess;
+	ipfs_nostr_nip01_session_init(&sess, rc->store);
+
 	char* acc = (char*)malloc(NOSTR_NIP01_MAX_MSG);
 	size_t acc_len = 0;
 	unsigned char chunk[NOSTR_WS_READ_CHUNK];
@@ -96,9 +99,9 @@ static void* relay_conn_thread(void* arg) {
 		int i = 0;
 		while (i < got) {
 			if (t[i].type == JSMN_ARRAY || t[i].type == JSMN_OBJECT) {
-				ipfs_nostr_nip01_handle(rc->store, acc + t[i].start,
-				                        (size_t)(t[i].end - t[i].start),
-				                        ws_send_adapter, rc);
+				ipfs_nostr_nip01_session_handle(&sess, acc + t[i].start,
+				                                (size_t)(t[i].end - t[i].start),
+				                                ws_send_adapter, rc);
 				consumed = t[i].end;
 			}
 			i += token_subtree(t, got, i);
@@ -114,6 +117,7 @@ static void* relay_conn_thread(void* arg) {
 	}
 	free(acc);
 out:
+	ipfs_nostr_nip01_session_free(&sess);
 	rc->stream->close(rc->stream);
 	free(rc);
 	return NULL;

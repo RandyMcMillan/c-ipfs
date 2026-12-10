@@ -16,6 +16,8 @@
 #include "ipfs/nostr/kind.h"
 #include "ipfs/nostr/pip.h"
 #include "ipfs/nostr/nostr_client.h"
+#include "ipfs/nostr/negentropy.h"
+#include "ipfs/nostr/store.h"
 #include "ipfs/nostr/nip04.h"
 #include "ipfs/nostr/nip44.h"
 #include "ipfs/rbsr.h"
@@ -114,6 +116,9 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "  req [--author <hex>] [--kind <n>]... [--since <ts>] [--search <t>] [--limit <n>]\n");
     fprintf(out, "          [--relay <url>]...       Stream events (NIP-01 REQ) until EOSE;\n");
     fprintf(out, "                                   one event JSON per line on stdout\n");
+    fprintf(out, "  negsync --relay <url> [--kind <n>]... [--author <hex>] [--since <ts>]\n");
+    fprintf(out, "                                   Negentropy sync with the relay:\n");
+    fprintf(out, "                                   fetch missing events, push surplus\n");
     fprintf(out, "  dm send --to <hex pubkey> (--text <msg>|--file <path>)\n");
     fprintf(out, "          [--kind 4|44] [--relay <url>]...\n");
     fprintf(out, "                                   Encrypted DM (NIP-04 default; 44 =\n");
@@ -342,6 +347,93 @@ static void dm_recv_cb(const char *event_json, void *vctx)
         ipfs_crypto_secure_wipe(plain, strlen(plain));
         free(plain);
     }
+}
+
+/* ---- negsync: negentropy set reconciliation against a relay ---- */
+
+struct negsync_ctx {
+	struct neg_state *st;
+	unsigned char *have;
+	size_t have_n, have_cap;
+	unsigned char *need;
+	size_t need_n, need_cap;
+};
+
+static void negsync_add(unsigned char **arr, size_t *n, size_t *cap,
+                        const unsigned char id[32]) {
+	if (*n == *cap) {
+		size_t ncap = *cap == 0 ? 64 : *cap * 2;
+		unsigned char *na = (unsigned char *)realloc(*arr, ncap * 32);
+		if (na == NULL)
+			return;
+		*arr = na;
+		*cap = ncap;
+	}
+	memcpy(*arr + *n * 32, id, 32);
+	(*n)++;
+}
+
+static void negsync_have_cb(const unsigned char id[32], void *vctx) {
+	struct negsync_ctx *ctx = (struct negsync_ctx *)vctx;
+	negsync_add(&ctx->have, &ctx->have_n, &ctx->have_cap, id);
+}
+
+static void negsync_need_cb(const unsigned char id[32], void *vctx) {
+	struct negsync_ctx *ctx = (struct negsync_ctx *)vctx;
+	negsync_add(&ctx->need, &ctx->need_n, &ctx->need_cap, id);
+}
+
+static char *negsync_step(const char *their_hex, void *vctx) {
+	struct negsync_ctx *ctx = (struct negsync_ctx *)vctx;
+	size_t hlen = strlen(their_hex);
+	size_t msglen = hlen / 2;
+	unsigned char *msg = (unsigned char *)malloc(msglen == 0 ? 1 : msglen);
+	if (msg == NULL)
+		return NULL;
+	if (hlen % 2 != 0 || (msglen > 0 && !hex_decode(their_hex, hlen, msg, msglen))) {
+		free(msg);
+		return NULL;
+	}
+	unsigned char *out = (unsigned char *)malloc(1 << 20);
+	if (out == NULL) {
+		free(msg);
+		return NULL;
+	}
+	size_t olen = neg_reconcile(ctx->st, msg, msglen, out, 1 << 20,
+	                            negsync_have_cb, negsync_need_cb, ctx);
+	free(msg);
+	if (olen == 0) {
+		free(out);
+		return NULL; /* complete (or engine overflow abort) */
+	}
+	char *hex = (char *)malloc(olen * 2 + 1);
+	if (hex != NULL)
+		hex_encode(out, olen, hex, olen * 2 + 1);
+	free(out);
+	return hex;
+}
+
+struct negsync_fetch_ctx {
+	struct NostrStore *store;
+	int *count;
+};
+
+static void negsync_fetch_cb(const char *event_json, void *vctx) {
+	struct negsync_fetch_ctx *fc = (struct negsync_fetch_ctx *)vctx;
+	if (ipfs_nostr_store_put(fc->store, event_json) == 1)
+		(*fc->count)++;
+}
+
+struct negsync_push_ctx {
+	const char *relay;
+	int *count;
+};
+
+static int negsync_push_cb(const char *event_json, void *vctx) {
+	struct negsync_push_ctx *pc = (struct negsync_push_ctx *)vctx;
+	if (ipfs_nostr_relay_publish(pc->relay, event_json) == 0)
+		(*pc->count)++;
+	return 0;
 }
 
 int ipfs_nostr(int argc, char** argv) {
@@ -804,6 +896,148 @@ int ipfs_nostr(int argc, char** argv) {
             queried++;
         }
         ret = queried > 0 ? 1 : 0;
+    }
+    else if (strcmp(subcmd, "negsync") == 0) {
+        /* Negentropy sync against a relay (strfry protocol): fetch events
+         * the relay has that we lack, push the reverse. */
+        const char *relays[4];
+        int nrelays = 0;
+        for (int i = 2; i < argc - 1 && nrelays < 4; i++) {
+            if (strcmp(argv[i], "--relay") == 0)
+                relays[nrelays++] = argv[i + 1];
+        }
+        if (nrelays == 0) {
+            fprintf(stderr, "Error: negsync requires --relay <url>\n");
+            ret = 0;
+        } else {
+            const char *author = get_arg(argc, argv, "--author");
+            const char *since = get_arg(argc, argv, "--since");
+            char filter[2048];
+            size_t flen = 0;
+            int have_f = 0;
+            flen += snprintf(filter + flen, sizeof(filter) - flen, "{");
+            if (author != NULL) {
+                flen += snprintf(filter + flen, sizeof(filter) - flen,
+                                 "%s\"authors\":[\"%s\"]", have_f ? "," : "", author);
+                have_f = 1;
+            }
+            char kinds[128];
+            size_t klen = 0;
+            int nkinds = 0;
+            int lkinds[16];
+            for (int i = 2; i < argc - 1 && nkinds < 16; i++) {
+                if (strcmp(argv[i], "--kind") == 0) {
+                    klen += snprintf(kinds + klen, sizeof(kinds) - klen,
+                                     "%s%s", nkinds ? "," : "", argv[i + 1]);
+                    lkinds[nkinds++] = atoi(argv[i + 1]);
+                }
+            }
+            if (nkinds > 0) {
+                flen += snprintf(filter + flen, sizeof(filter) - flen,
+                                 "%s\"kinds\":[%s]", have_f ? "," : "", kinds);
+                have_f = 1;
+            }
+            if (since != NULL) {
+                flen += snprintf(filter + flen, sizeof(filter) - flen,
+                                 "%s\"since\":%s", have_f ? "," : "", since);
+                have_f = 1;
+            }
+            snprintf(filter + flen, sizeof(filter) - flen, "}");
+
+            char *home = ipfs_repo_get_home_directory(argc, argv);
+            struct NostrStore *store = ipfs_nostr_store_open(home);
+            if (store == NULL) {
+                fprintf(stderr, "Error: cannot open nostr store in %s\n", home);
+                ret = 0;
+            } else {
+                struct NostrFilter nf;
+                memset(&nf, 0, sizeof(nf));
+                nf.authors = author ? &author : NULL;
+                nf.num_authors = author ? 1 : 0;
+                nf.kinds = lkinds;
+                nf.num_kinds = nkinds;
+                nf.since = since ? atoll(since) : 0;
+                struct nostr_rec *recs = NULL;
+                size_t nrecs = 0;
+                if (!ipfs_nostr_store_collect(store, &nf, &recs, &nrecs)) {
+                    fprintf(stderr, "Error: local collect failed\n");
+                    ipfs_nostr_store_free(store);
+                    ret = 0;
+                } else {
+                    struct neg_state st;
+                    neg_state_init(&st, recs, nrecs); /* takes ownership */
+                    unsigned char *initial = (unsigned char *)malloc(1 << 20);
+                    size_t ilen = initial ? neg_build_initial(&st, initial, 1 << 20) : 0;
+                    char *ihex = NULL;
+                    if (ilen > 0) {
+                        ihex = (char *)malloc(ilen * 2 + 1);
+                        if (ihex != NULL)
+                            hex_encode(initial, ilen, ihex, ilen * 2 + 1);
+                    }
+                    free(initial);
+                    if (ihex == NULL) {
+                        fprintf(stderr, "Error: neg_build_initial failed\n");
+                        neg_state_free(&st);
+                        ret = 0;
+                    } else {
+                        struct negsync_ctx ctx;
+                        memset(&ctx, 0, sizeof(ctx));
+                        ctx.st = &st;
+                        int rc = ipfs_nostr_relay_neg_sync(relays[0], filter, ihex,
+                                                           negsync_step, &ctx);
+                        free(ihex);
+                        if (rc != 0) {
+                            fprintf(stderr, "negsync: exchange failed (rc=%d)\n", rc);
+                            ret = 0;
+                        } else {
+                            int fetched = 0, pushed = 0;
+                            for (size_t i = 0; i < ctx.need_n; i += 200) {
+                                size_t chunk = ctx.need_n - i > 200 ? 200 : ctx.need_n - i;
+                                char fbuf[64 + chunk * 68];
+                                size_t fo = 0;
+                                fo += snprintf(fbuf + fo, sizeof(fbuf) - fo, "{\"ids\":[");
+                                for (size_t j = 0; j < chunk; j++) {
+                                    char idhex[65];
+                                    hex_encode(ctx.need + (i + j) * 32, 32,
+                                               idhex, sizeof(idhex));
+                                    fo += snprintf(fbuf + fo, sizeof(fbuf) - fo,
+                                                   "%s\"%s\"", j ? "," : "", idhex);
+                                }
+                                snprintf(fbuf + fo, sizeof(fbuf) - fo, "]}");
+                                struct negsync_fetch_ctx fc = { store, &fetched };
+                                ipfs_nostr_relay_query(relays[0], fbuf,
+                                                       negsync_fetch_cb, &fc);
+                            }
+                            for (size_t i = 0; i < ctx.have_n; i += 200) {
+                                size_t chunk = ctx.have_n - i > 200 ? 200 : ctx.have_n - i;
+                                char idhexes[200][65];
+                                const char *idptrs[200];
+                                for (size_t j = 0; j < chunk; j++) {
+                                    hex_encode(ctx.have + (i + j) * 32, 32,
+                                               idhexes[j], sizeof(idhexes[j]));
+                                    idptrs[j] = idhexes[j];
+                                }
+                                struct NostrFilter nf2;
+                                memset(&nf2, 0, sizeof(nf2));
+                                nf2.ids = idptrs;
+                                nf2.num_ids = (int)chunk;
+                                struct negsync_push_ctx pc = { relays[0], &pushed };
+                                ipfs_nostr_store_query(store, &nf2,
+                                                       negsync_push_cb, &pc);
+                            }
+                            fprintf(stderr,
+                                "negsync: have=%zu need=%zu fetched=%d pushed=%d\n",
+                                ctx.have_n, ctx.need_n, fetched, pushed);
+                            ret = 1;
+                        }
+                        free(ctx.have);
+                        free(ctx.need);
+                    }
+                    neg_state_free(&st);
+                    ipfs_nostr_store_free(store);
+                }
+            }
+        }
     }
     else if (strcmp(subcmd, "crawl") == 0) {
         /* Relay-set + NIP-11 harvest (docs/PLAN_NOSTR_CRAWLER.md phases 1-2).

@@ -17,3 +17,20 @@ struct NostrStore;
  */
 void ipfs_nostr_nip01_handle(struct NostrStore* store, const char* json, size_t len,
                              int (*send)(const char* msg, size_t len, void* ctx), void* ctx);
+
+/* Stateful per-connection session: carries the negentropy sub table so
+ * NEG-OPEN/NEG-MSG/NEG-CLOSE sequences can span messages. The websocket
+ * relay creates one per connection; the stateless handle above answers
+ * NEG-OPEN with NEG-ERR (no place to keep state). */
+struct nip01_session {
+	struct NostrStore* store;
+	void* subs;   /* opaque: neg_sub table owned by nip01.c */
+	int num_subs;
+};
+
+void ipfs_nostr_nip01_session_init(struct nip01_session* sess, struct NostrStore* store);
+void ipfs_nostr_nip01_session_free(struct nip01_session* sess);
+void ipfs_nostr_nip01_session_handle(struct nip01_session* sess, const char* json,
+                                     size_t len,
+                                     int (*send)(const char* msg, size_t len, void* ctx),
+                                     void* ctx);

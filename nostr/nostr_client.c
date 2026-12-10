@@ -284,3 +284,105 @@ int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
     s->close(s);
     return count;
 }
+
+/* Extract the third element of ["NEG-MSG","sub","hex"] — the payload hex.
+ * An empty payload ("") is a valid, complete extraction. */
+static int neg_extract_payload(const char *buf, char *hex_out, size_t hex_cap) {
+	const char *p = strchr(buf, ',');
+	if (p == NULL)
+		return 0;
+	p = strchr(p + 1, ',');
+	if (p == NULL)
+		return 0;
+	p++;
+	while (*p == ' ')
+		p++;
+	if (*p != '"')
+		return 0;
+	p++;
+	size_t n = 0;
+	while (p[n] != '"' && p[n] != ']' && p[n] != '\0' && n + 1 < hex_cap) {
+		hex_out[n] = p[n];
+		n++;
+	}
+	hex_out[n] = '\0';
+	return 1;
+}
+
+int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
+                              const char *initial_hex,
+                              ipfs_nostr_neg_step step, void *ctx) {
+	struct relay_url ru;
+	if (relay_url == NULL || filter_json == NULL || initial_hex == NULL || step == NULL ||
+	    !parse_relay_url(relay_url, &ru))
+		return -1;
+	struct Libp2pV2Stream *s = libp2p_net_ws_dial_ex(ru.host, ru.port, ru.tls);
+	if (s == NULL)
+		return -1;
+	libp2p_net_ws_stream_set_text(s, 1);
+
+	size_t cap = strlen(filter_json) + strlen(initial_hex) + 40;
+	char *msg = (char *)malloc(cap);
+	if (msg == NULL) {
+		s->close(s);
+		return -1;
+	}
+	snprintf(msg, cap, "[\"NEG-OPEN\",\"cipfs\",%s,\"%s\"]", filter_json, initial_hex);
+	ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
+	free(msg);
+	if (w <= 0) {
+		s->close(s);
+		return -1;
+	}
+
+	int rc = 0;
+	char buf[65536];
+	char their[524288];
+	time_t deadline = time(NULL) + 60;
+	for (;;) {
+		int n = relay_read(s, buf, sizeof(buf), 1000);
+		if (n < 0)
+			break;
+		if (n == 0) {
+			if (time(NULL) > deadline) {
+				rc = -1;
+				break;
+			}
+			continue;
+		}
+		if (strstr(buf, "\"NEG-ERR\"") != NULL) {
+			fprintf(stderr, "relay NEG-ERR: %s\n", buf);
+			rc = -2;
+			break;
+		}
+		if (strstr(buf, "\"NEG-MSG\"") == NULL)
+			continue;
+		if (!neg_extract_payload(buf, their, sizeof(their))) {
+			rc = -1;
+			break;
+		}
+		char *ours = step(their, ctx);
+		if (ours == NULL)
+			break; /* sync complete (empty response) */
+		size_t olen = strlen(ours);
+		size_t ncap = olen + 32;
+		char *nmsg = (char *)malloc(ncap);
+		if (nmsg == NULL) {
+			free(ours);
+			rc = -1;
+			break;
+		}
+		snprintf(nmsg, ncap, "[\"NEG-MSG\",\"cipfs\",\"%s\"]", ours);
+		free(ours);
+		w = s->write(s, (unsigned char *)nmsg, strlen(nmsg));
+		free(nmsg);
+		if (w <= 0) {
+			rc = -1;
+			break;
+		}
+	}
+	const char *close_msg = "[\"NEG-CLOSE\",\"cipfs\"]";
+	s->write(s, (unsigned char *)close_msg, strlen(close_msg));
+	s->close(s);
+	return rc;
+}

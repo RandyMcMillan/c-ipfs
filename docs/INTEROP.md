@@ -161,6 +161,42 @@ delete the entry.
 - **Removal criteria:** keep; identical constraint in the reference
   implementation.
 
+### 9. Negentropy relay sync (strfry/hoytech framing compatibility)
+
+- **Where:** `nostr/negentropy.c` (protocol v1 engine), `nostr/nip01.c`
+  (NEG-OPEN/NEG-MSG/NEG-CLOSE relay side), `nostr/nostr_client.c`
+  (`ipfs_nostr_relay_neg_sync`), `cmd/ipfs/nostr.c` (`negsync` verb).
+- **What:** c-ipfs relays and clients speak the strfry nostr framing
+  (`["NEG-OPEN", sub, filter, hex]`, `NEG-MSG`, `NEG-ERR`, `NEG-CLOSE`)
+  over protocol version `0x61` — byte-format per
+  hoytech/negentropy `docs/negentropy-protocol-v1.md`: varint bounds with
+  delta-encoded timestamps, infinity as a **lone zero byte** (no prefix
+  length follows), mode 0 Skip / 1 Fingerprint (SHA-256 of the LE-u256 id
+  sum ‖ varint(count), first 16 bytes) / 2 IdList, and Skip answers are
+  **materialized** so response ranges cover the peer's ranges exactly
+  (an all-skip response is the empty message = terminate).
+- **Deliberate deviations from the C++ reference (all permitted by the
+  spec, which defines splitting as implementation-defined):** mismatch
+  split is even-count buckets of ≤512 records (never one fingerprint
+  answered by one fingerprint — the spec's non-termination warning),
+  always ≥2 buckets; the server echoes its IdList for a client's IdList
+  (reference answers with its own ranges; echoing is the base case and
+  converges in the same round count for realistic sets); no frame-size
+  limit (messages are bounded by the 1 MiB reconciliation cap; overflow
+  aborts the sync rather than fragmenting).
+- **Why:** relay-to-relay sync must interop with the existing strfry
+  fleet, not just c-ipfs-to-c-ipfs — that is the point of the shim.
+- **Status:** engine conformance is covered in-process by
+  `test/nostr/test_negentropy.h` (1v1, 1200v1200 bucketed with exact
+  symmetric difference, same-timestamp prefix-bound sliver, version
+  downgrade); c-ipfs↔c-ipfs live two-direction sync verified
+  (fetch+push, idempotent re-sync). A wire cross-check against a real
+  strfry instance is still owed (no strfry in the CI matrix yet) —
+  until then treat strfry interop as spec-derived, not measured.
+- **Removal criteria:** n/a — this IS the compatibility surface; only the
+  "not yet measured against live strfry" caveat can be removed (by
+  running the differential against a strfry docker container).
+
 ## Known cross-implementation limitations
 
 ### Relay behavior matrix (measured 2026-12-09, pool + comms gate)

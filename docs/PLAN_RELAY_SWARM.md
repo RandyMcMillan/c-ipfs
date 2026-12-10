@@ -10,6 +10,17 @@ case-insensitive scan in the store query (nostr/store.c — the index
 holds no event text, so search is a full scan), NIP-11 advertises 50,
 CLI `nostr req --search <t>`.
 
+§1 negentropy sync landed (v0.4.12): protocol-v1 engine in
+nostr/negentropy.c (spec-exact varint/bounds/fingerprint; infinity is a
+lone zero byte; Skip answers are materialized so responses cover the
+peer's ranges exactly; splits are ≥2 buckets — never one fingerprint
+for one fingerprint), relay-side NEG-OPEN/NEG-MSG/NEG-CLOSE in
+nostr/nip01.c over a per-connection session, client exchange in
+nostr/nostr_client.c, CLI `nostr negsync --relay <url>` (fetch missing,
+push surplus). Engine regression in test/nostr/test_negentropy.h;
+live two-direction sync verified. Shim registered as INTEROP.md #9;
+strfry wire differential still owed.
+
 ## The core idea
 
 A nostr relay is a replicated event store with a gossip problem. c-ipfs

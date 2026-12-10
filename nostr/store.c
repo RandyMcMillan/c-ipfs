@@ -532,6 +532,46 @@ static int ci_contains(const char* hay, const char* needle) {
 	return 0;
 }
 
+/* NIP-01/NIP-50 filter match over one index entry. The search term reads
+ * the raw log line (the index holds no event text). */
+static int entry_matches(struct NostrStore* s, const struct store_entry* e,
+                         const struct NostrFilter* filter) {
+	if (filter == NULL)
+		return 1;
+	if (filter->since != 0 && e->created_at < filter->since) return 0;
+	if (filter->until != 0 && e->created_at > filter->until) return 0;
+	if (filter->num_kinds > 0) {
+		int km = 0;
+		for (int k = 0; k < filter->num_kinds; k++)
+			if (filter->kinds[k] == e->kind) { km = 1; break; }
+		if (!km) return 0;
+	}
+	if (filter->num_authors > 0) {
+		int am = 0;
+		for (int a = 0; a < filter->num_authors; a++)
+			if (prefix_match(e->pubkey, filter->authors[a])) { am = 1; break; }
+		if (!am) return 0;
+	}
+	if (filter->num_ids > 0) {
+		int im = 0;
+		for (int d = 0; d < filter->num_ids; d++)
+			if (prefix_match(e->id, filter->ids[d])) { im = 1; break; }
+		if (!im) return 0;
+	}
+	if (filter->search != NULL && filter->search[0] != '\0') {
+		char line[NOSTR_STORE_MAX_EVENT + 2];
+		if (fseek(s->append, e->offset, SEEK_SET) != 0)
+			return 0;
+		size_t want = (size_t)e->len;
+		if (want >= sizeof(line) || fread(line, 1, want, s->append) != want)
+			return 0;
+		line[want] = '\0';
+		if (!ci_contains(line, filter->search))
+			return 0;
+	}
+	return 1;
+}
+
 struct query_hit {
 	const struct store_entry* e;
 };
@@ -555,41 +595,8 @@ int ipfs_nostr_store_query(struct NostrStore* s, const struct NostrFilter* filte
 	size_t nhits = 0, hcap = 0;
 	for (size_t i = 0; i < s->count; i++) {
 		const struct store_entry* e = &s->entries[i];
-		if (filter != NULL) {
-			if (filter->since != 0 && e->created_at < filter->since) continue;
-			if (filter->until != 0 && e->created_at > filter->until) continue;
-			if (filter->num_kinds > 0) {
-				int km = 0;
-				for (int k = 0; k < filter->num_kinds; k++)
-					if (filter->kinds[k] == e->kind) { km = 1; break; }
-				if (!km) continue;
-			}
-			if (filter->num_authors > 0) {
-				int am = 0;
-				for (int a = 0; a < filter->num_authors; a++)
-					if (prefix_match(e->pubkey, filter->authors[a])) { am = 1; break; }
-				if (!am) continue;
-			}
-			if (filter->num_ids > 0) {
-				int im = 0;
-				for (int d = 0; d < filter->num_ids; d++)
-					if (prefix_match(e->id, filter->ids[d])) { im = 1; break; }
-				if (!im) continue;
-			}
-			if (filter->search != NULL && filter->search[0] != '\0') {
-				/* NIP-50: the index holds no event text, so scan the
-				 * raw log line; search is therefore a full scan. */
-				char line[NOSTR_STORE_MAX_EVENT + 2];
-				if (fseek(s->append, e->offset, SEEK_SET) != 0)
-					continue;
-				size_t want = (size_t)e->len;
-				if (want >= sizeof(line) || fread(line, 1, want, s->append) != want)
-					continue;
-				line[want] = '\0';
-				if (!ci_contains(line, filter->search))
-					continue;
-			}
-		}
+		if (!entry_matches(s, e, filter))
+			continue;
 		if (nhits == hcap) {
 			size_t ncap = hcap == 0 ? 64 : hcap * 2;
 			struct query_hit* nh = (struct query_hit*)realloc(hits, ncap * sizeof(*nh));
@@ -622,4 +629,54 @@ int ipfs_nostr_store_query(struct NostrStore* s, const struct NostrFilter* filte
 	free(hits);
 	pthread_mutex_unlock(&s->lock);
 	return delivered;
+}
+
+static int nostr_rec_cmp(const void* a, const void* b) {
+	const struct nostr_rec* x = (const struct nostr_rec*)a;
+	const struct nostr_rec* y = (const struct nostr_rec*)b;
+	if (x->ts != y->ts)
+		return x->ts < y->ts ? -1 : 1;
+	return memcmp(x->id, y->id, 32);
+}
+
+int ipfs_nostr_store_collect(struct NostrStore* s, const struct NostrFilter* filter,
+                             struct nostr_rec** out, size_t* n_out) {
+	if (out == NULL || n_out == NULL)
+		return 0;
+	*out = NULL;
+	*n_out = 0;
+	if (s == NULL)
+		return 0;
+	pthread_mutex_lock(&s->lock);
+	struct nostr_rec* arr = NULL;
+	size_t n = 0, cap = 0;
+	for (size_t i = 0; i < s->count; i++) {
+		const struct store_entry* e = &s->entries[i];
+		if (!entry_matches(s, e, filter))
+			continue;
+		if (n == cap) {
+			size_t ncap = cap == 0 ? 256 : cap * 2;
+			struct nostr_rec* na = (struct nostr_rec*)realloc(arr, ncap * sizeof(*na));
+			if (na == NULL) {
+				free(arr);
+				pthread_mutex_unlock(&s->lock);
+				return 0;
+			}
+			arr = na;
+			cap = ncap;
+		}
+		arr[n].ts = e->created_at;
+		if (!hex_decode(e->id, 64, arr[n].id, 32)) {
+			free(arr);
+			pthread_mutex_unlock(&s->lock);
+			return 0;
+		}
+		n++;
+	}
+	pthread_mutex_unlock(&s->lock);
+	if (n > 1)
+		qsort(arr, n, sizeof(*arr), nostr_rec_cmp);
+	*out = arr;
+	*n_out = n;
+	return 1;
 }

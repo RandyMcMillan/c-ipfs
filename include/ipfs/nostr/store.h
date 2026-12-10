@@ -26,6 +26,20 @@ struct NostrFilter {
 	const char* search;    /* NIP-50 free-text; NULL = unset */
 };
 
+struct nostr_rec {
+	long long ts;
+	unsigned char id[32];
+};
+
+/**
+ * Collect filter-matching events as (created_at, id) records sorted by
+ * (ts asc, id asc) — the ordering negentropy requires. *out is malloc'd
+ * (NULL when the match set is empty); the caller frees it.
+ * @returns 1 ok, 0 failure
+ */
+int ipfs_nostr_store_collect(struct NostrStore* s, const struct NostrFilter* filter,
+                             struct nostr_rec** out, size_t* n_out);
+
 struct NostrStore* ipfs_nostr_store_open(const char* repo_path);
 void ipfs_nostr_store_free(struct NostrStore* store);
 

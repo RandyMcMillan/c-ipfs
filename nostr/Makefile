@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -O0 -I../include -I../c-libp2p/v2/include -I../c-libp2p/include -I../c-libnostr/include -I../c-libnostr/build/include -I../secp256k1/include -I../lmdb/libraries/liblmdb -g3 -Wall -std=gnu99 -MMD -MP
 
-OBJS = tag.o event.o git.o kind.o pip.o nostr_client.o store.o nip01.o nip44.o nip04.o giftwrap.o crawl.o
+OBJS = tag.o event.o git.o kind.o pip.o nostr_client.o store.o nip01.o nip44.o nip04.o giftwrap.o crawl.o negentropy.o
 
 %.o: %.c
 	$(CC) -c -o $@ $< $(CFLAGS)
