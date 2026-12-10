@@ -12,11 +12,29 @@ runs:
       shell: bash
       run: |
         set -e
-        # herestring, not a pipe: an early-closing reader kills the writer
-        # (curl/printf) on SIGPIPE under pipefail
-        REL_JSON=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases/latest")
-        TAG=$(awk -F'"' '/"tag_name"/ {print $4; exit}' <<< "$REL_JSON")
-        [ -n "$TAG" ] || { echo "::error::could not resolve latest release"; exit 1; }
+        # Pick the highest semantic-version release that actually carries the
+        # linux_amd64 tarball. /releases/latest sorts by publish time, so
+        # re-publishing an older tag (e.g. v0.4.21) or an in-flight release
+        # with no assets yet must not shadow the newest complete release.
+        TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases?per_page=30" | python3 -c '
+        import json, re, sys
+        best, best_key = "", None
+        for r in json.load(sys.stdin):
+            if r.get("draft"):
+                continue
+            tag = r.get("tag_name", "")
+            m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+            if not m:
+                continue
+            ver = ".".join(m.groups())
+            asset = f"c-ipfs_{ver}_linux_amd64.tar.gz"
+            if any(a.get("name") == asset for a in r.get("assets", [])):
+                key = tuple(int(x) for x in m.groups())
+                if best_key is None or key > best_key:
+                    best, best_key = tag, key
+        print(best)
+        ')
+        [ -n "$TAG" ] || { echo "::error::could not resolve latest release with linux_amd64 assets"; exit 1; }
         VER=${TAG#v}
         curl -fsSL --max-time 300 -o /tmp/c-ipfs-rel.tar.gz \
           "https://github.com/RandyMcMillan/c-ipfs/releases/download/$TAG/c-ipfs_${VER}_linux_amd64.tar.gz"
