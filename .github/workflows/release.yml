@@ -567,8 +567,12 @@ jobs:
             *) echo "no cosign build for $(uname -s)-$(uname -m)"; exit 1 ;;
           esac
           base="https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}"
-          curl -sSLo "$RUNNER_TEMP/$asset" "$base/$asset"
-          curl -sSL "$base/cosign_checksums.txt" | grep " $asset\$" > "$RUNNER_TEMP/cosign.sha256"
+          # -f + retries: a transient GitHub 5xx otherwise exits 0 in curl,
+          # writes an HTML error page, and fails grep/shasum silently at the
+          # very end of an otherwise-green release build.
+          curl -fsSLo "$RUNNER_TEMP/$asset" --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 120 "$base/$asset"
+          curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 15 --max-time 60 "$base/cosign_checksums.txt" | grep " $asset\$" > "$RUNNER_TEMP/cosign.sha256"
+          test -s "$RUNNER_TEMP/cosign.sha256"
           (cd "$RUNNER_TEMP" && shasum -a 256 -c cosign.sha256)
           install -m 755 "$RUNNER_TEMP/$asset" "$RUNNER_TEMP/cosign"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
