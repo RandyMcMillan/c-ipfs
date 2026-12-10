@@ -30,7 +30,7 @@ int ipfs_journal_message_encode_size(struct JournalMessage* message);
  * @param bytes_used the amount of the buffer used
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_message_encode(struct JournalMessage* entry, uint8_t *buffer, size_t max_buffer_size, size_t *bytes_used);
+int ipfs_journal_message_encode(struct JournalMessage* entry, uint8_t* buffer, size_t max_buffer_size, size_t* bytes_used);
 
 /***
  * Turn a protobuf'd JournalMessage and turn it into a real JournalMessage
@@ -39,4 +39,4 @@ int ipfs_journal_message_encode(struct JournalMessage* entry, uint8_t *buffer, s
  * @param results where to put the new JournalMessage
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_message_decode(const uint8_t *incoming, size_t incoming_size, struct JournalMessage **results);
+int ipfs_journal_message_decode(const uint8_t* incoming, size_t incoming_size, struct JournalMessage** results);

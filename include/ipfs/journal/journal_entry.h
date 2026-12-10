@@ -10,7 +10,7 @@
 struct JournalEntry {
 	unsigned long long timestamp;
 	uint8_t pin;
-	uint8_t *hash;
+	uint8_t* hash;
 	size_t hash_size;
 };
 
@@ -31,7 +31,7 @@ int ipfs_journal_entry_encode_size(struct JournalEntry* entry);
  * @param bytes_used the amount of the buffer used
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_entry_encode(struct JournalEntry* entry, uint8_t *buffer, size_t max_buffer_size, size_t *bytes_used);
+int ipfs_journal_entry_encode(struct JournalEntry* entry, uint8_t* buffer, size_t max_buffer_size, size_t* bytes_used);
 
 /***
  * Turn a protobuf'd JournalEntry and turn it into a real JournalEntry
@@ -40,4 +40,4 @@ int ipfs_journal_entry_encode(struct JournalEntry* entry, uint8_t *buffer, size_
  * @param results where to put the new JournalEntry
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_journal_entry_decode(uint8_t *incoming, size_t incoming_size, struct JournalEntry **results);
+int ipfs_journal_entry_decode(uint8_t* incoming, size_t incoming_size, struct JournalEntry** results);
