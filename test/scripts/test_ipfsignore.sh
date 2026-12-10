@@ -23,6 +23,9 @@ KUBO="${2:-/Users/Shared/github/kubo/cmd/ipfs/ipfs}"
 
 [ -x "$CIPFS" ] || { echo "SKIP: c-ipfs binary $CIPFS not found"; exit 0; }
 [ -x "$KUBO" ] || { echo "SKIP: kubo binary $KUBO not found"; exit 0; }
+# Absolutize: Case 10 cds into relative watch roots before invoking $CIPFS.
+CIPFS="$(cd "$(dirname "$CIPFS")" && pwd)/$(basename "$CIPFS")"
+KUBO="$(cd "$(dirname "$KUBO")" && pwd)/$(basename "$KUBO")"
 
 WORK=$(mktemp -d /tmp/ignw.XXXXXX)
 RC=$(mktemp -d /tmp/ignc.XXXXXX)
@@ -156,5 +159,35 @@ echo "$LIST2" | grep -q 'other\.log' && fail "case 9: sub/other.log must stay ex
 echo "$LIST2" | grep -q 'plain\.txt' || fail "case 9: sub/plain.txt missing"
 echo "$LIST2" | grep -q 'ipfsignore' && fail "case 9: nested .ipfsignore must never be added"
 echo "PASS: nested rules override with depth; rules files never added"
+
+echo "== Case 10: relative, trailing-slash, dot-dot, and symlink roots match canonical CID =="
+# Case 3 reused $CC; recompute tree's content-addressed root from Case 1.
+TREE_CID=$(c_root "$WORK/tree")
+ln -s "$WORK/tree" "$WORK/tree-link"
+# c-ipfs prints leaf lines after the root line; match the root line by its
+# printed name ("" for a trailing-slash root, "." / "tree" / ".." / link;
+# split_filename strips a leading "./").
+qadd_root() { IPFS_PATH="$RC" "$CIPFS" add -r "$1" 2>/dev/null | awk -v n="$2" '$1=="added" {p=$3; sub(/^\.\//,"",p); if (p==n) {print $2; exit}}'; }
+C_DOT=$(cd "$WORK/tree" && qadd_root . .)
+C_REL=$(cd "$WORK" && qadd_root ./tree tree)
+C_SLASH=$(cd "$WORK" && qadd_root ./tree/ "")
+C_DOTSLASH=$(cd "$WORK" && qadd_root ./tree/. .)
+C_DOTDOT=$(cd "$WORK" && qadd_root tree/keep/.. ..)
+C_LINK=$(qadd_root "$WORK/tree-link" tree-link)
+for pair in "dot:$C_DOT" "rel:$C_REL" "slash:$C_SLASH" "dotslash:$C_DOTSLASH" "dotdot:$C_DOTDOT" "symlink:$C_LINK"; do
+    got=${pair#*:}
+    [ -n "$got" ] && [ "$got" = "$TREE_CID" ] || fail "case 10 (${pair%%:*}): got $got want $TREE_CID"
+done
+echo "PASS: all relative/canonical/symlink forms produce $TREE_CID"
+
+echo "== Case 11: --no-ignore toggle disables rules but still skips .ipfsignore =="
+C_NOIGN=$(IPFS_PATH="$RC" "$CIPFS" add -r --no-ignore "$WORK/tree" 2>/dev/null | awk -v d=tree '$1=="added" && $3==d {print $2; exit}')
+[ -n "$C_NOIGN" ] || fail "case 11: no root CID"
+[ "$C_NOIGN" != "$TREE_CID" ] || fail "case 11: --no-ignore CID must differ (ignored files included)"
+LIST=$(IPFS_PATH="$RC" "$CIPFS" object get "$C_NOIGN" 2>/dev/null || true)
+echo "$LIST" | grep -q 'root\.tmp' || fail "case 11: root.tmp must be included under --no-ignore"
+echo "$LIST" | grep -q '"skipme"' || fail "case 11: skipme/ must be included under --no-ignore"
+echo "$LIST" | grep -q 'ipfsignore' && fail "case 11: .ipfsignore itself must still be excluded"
+echo "PASS: --no-ignore includes ignored files and still excludes .ipfsignore"
 
 echo "ALL IGNORE-RULES TESTS PASS"

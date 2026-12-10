@@ -85,12 +85,19 @@ static struct {
 } import_ignore_ctx;
 
 /* load global + flag-file + root .ipfsignore rules for this walk */
-static void ipfs_import_ignore_begin(const char* walk_root, const char* rules_path) {
+static void ipfs_import_ignore_begin(const char* walk_root, const char* rules_path, int no_ignore) {
 	memset(&import_ignore_ctx, 0, sizeof(import_ignore_ctx));
+	if (no_ignore)
+		return; /* rules == NULL + root[0] == 0: no filtering, end() is a no-op */
 	import_ignore_ctx.rules = ipfs_ignore_rules_new();
 	if (import_ignore_ctx.rules == NULL)
 		return;
 	snprintf(import_ignore_ctx.root, sizeof(import_ignore_ctx.root), "%s", walk_root != NULL ? walk_root : "");
+	/* normalize trailing slashes ("./tree/" -> "./tree") so child prefix
+	 * checks (dir_full[rl] == '/') still hold; keep filesystem root "/" */
+	size_t rlen = strlen(import_ignore_ctx.root);
+	while (rlen > 1 && import_ignore_ctx.root[rlen - 1] == '/')
+		import_ignore_ctx.root[--rlen] = '\0';
 	/* global rules first (lowest precedence: first in last-match-wins);
 	 * $HOME wins over getpwuid here so users (and tests) can relocate the
 	 * config the way every other dotfile-consuming tool allows */
@@ -134,6 +141,8 @@ static void ipfs_import_ignore_push(const char* dir_full) {
 		rel = dir_full + rl + 1;
 	if (rel == dir_full)
 		return; /* outside the walk root */
+	while (*rel == '/')
+		rel++; /* "root//child" when fileName kept a trailing slash */
 	char path[600];
 	snprintf(path, sizeof(path), "%s/.ipfsignore", dir_full);
 	struct IpfsIgnoreRules* rules = ipfs_ignore_rules_new();
@@ -170,6 +179,8 @@ static int ipfs_import_ignored(const char* full_path, int is_dir) {
 		rel = full_path + rl + 1;
 	if (rel == full_path)
 		return 0; /* outside the walk root */
+	while (*rel == '/')
+		rel++; /* "root//child" when fileName kept a trailing slash */
 	/* deepest rules file with a decision wins (gitignore nested
 	 * precedence); the base ruleset (global + flag + root) decides last */
 	for (const struct import_ignore_frame* f = import_ignore_ctx.top; f != NULL; f = f->parent) {
@@ -987,11 +998,14 @@ int ipfs_import_files(struct CliArguments* args) {
 	int recursive = ipfs_import_is_recursive(args->argc, args->argv);
 
 	const char* ignore_rules_path = NULL;
+	int no_ignore = 0;
 	for (int i = args->verb_index + 1; i < args->argc; i++) {
 		if (strcmp(args->argv[i], "--ignore-rules-path") == 0 && i + 1 < args->argc)
 			ignore_rules_path = args->argv[i + 1];
 		else if (strncmp(args->argv[i], "--ignore-rules-path=", 20) == 0)
 			ignore_rules_path = args->argv[i] + 20;
+		else if (strcmp(args->argv[i], "--no-ignore") == 0)
+			no_ignore = 1;
 	}
 
 	// parse the command line
@@ -1032,7 +1046,7 @@ int ipfs_import_files(struct CliArguments* args) {
 		// No daemon is running. Do this without using the API
 		// import the file(s)
 		current = first;
-		ipfs_import_ignore_begin(current != NULL ? current->file_name : NULL, ignore_rules_path);
+		ipfs_import_ignore_begin(current != NULL ? current->file_name : NULL, ignore_rules_path, no_ignore);
 		while (current != NULL) {
 			if (current->file_name[0] != '-') { // not a switch
 				os_utils_split_filename(current->file_name, &path, &filename);

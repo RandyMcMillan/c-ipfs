@@ -41,7 +41,7 @@ struct watch_state {
 static void watch_usage(FILE* out) {
     fprintf(out,
         "USAGE\n"
-        "  ipfswatch [--api <host:port>] [--interval <ms>] [--once] <path>...\n"
+        "  ipfswatch [--api <host:port>] [--interval <ms>] [--once] [--no-ignore] <path>...\n"
         "\n"
         "  Watches paths and adds changed files to the node via the daemon's\n"
         "  HTTP API, printing one {\"Name\",\"Hash\",\"Size\"} line per add.\n"
@@ -52,7 +52,8 @@ static void watch_usage(FILE* out) {
         "OPTIONS\n"
         "  --api <host:port>   daemon API (default 127.0.0.1:5011)\n"
         "  --interval <ms>     poll interval (default 1000)\n"
-        "  --once              add every file under the paths once, then exit\n");
+        "  --once              add every file under the paths once, then exit\n"
+        "  --no-ignore         disable .ipfsignore rules (.ipfsignore is still skipped)\n");
 }
 
 /* per-root .ipfsignore state — our #35 convention (kubo has experimental
@@ -65,6 +66,7 @@ struct watch_ignore {
     time_t mtime;
     off_t size;
     size_t root_len;
+    int no_ignore;
 };
 
 /* nested per-directory .ipfsignore (gitignore alignment): a frame per
@@ -80,6 +82,8 @@ static void watch_scan_dir(struct watch_state* st, const char* dir, struct watch
 
 static void watch_ignore_refresh(struct watch_ignore* ig, const char* root) {
     ig->root_len = strlen(root);
+    if (ig->no_ignore)
+        return;
     char p[WATCH_MAX_PATH];
     int n = snprintf(p, sizeof(p), "%s/.ipfsignore", root);
     if (n <= 0 || (size_t)n >= sizeof(p))
@@ -192,6 +196,8 @@ static void watch_note(struct watch_state* st, const char* path, const struct st
  * the base ruleset and is skipped here). Rules are scoped to the directory
  * by loading them with base_rel = the dir's root-relative path. */
 static struct watch_frame* watch_frame_push(struct watch_ignore* ig, const char* dir, struct watch_frame* top) {
+    if (ig->no_ignore)
+        return top;
     const char* rel = dir + ig->root_len;
     while (*rel == '/')
         rel++;
@@ -245,7 +251,7 @@ static void watch_scan_path(struct watch_state* st, const char* path, struct wat
         bn = bn != NULL ? bn + 1 : rel;
         if (strcmp(bn, ".ipfsignore") == 0)
             return;
-        if (*rel != '\0') {
+        if (!ig->no_ignore && *rel != '\0') {
             /* deepest rules file with a decision wins (gitignore nested
              * precedence); the root rules decide last */
             int decided = -1;
@@ -460,6 +466,7 @@ int ipfs_ipfswatch(int argc, char** argv) {
     const char* topic = NULL;
     int interval_ms = 1000;
     int once = 0;
+    int no_ignore = 0;
     const char* roots[WATCH_MAX_FILES];
     int root_count = 0;
 
@@ -474,6 +481,8 @@ int ipfs_ipfswatch(int argc, char** argv) {
                 interval_ms = 50;
         } else if (strcmp(argv[i], "--once") == 0) {
             once = 1;
+        } else if (strcmp(argv[i], "--no-ignore") == 0) {
+            no_ignore = 1;
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             watch_usage(stdout);
             return 1;
@@ -512,6 +521,8 @@ int ipfs_ipfswatch(int argc, char** argv) {
         free(igs);
         return 0;
     }
+    for (int r = 0; r < root_count; r++)
+        igs[r].no_ignore = no_ignore;
 
     if (once) {
         for (int r = 0; r < root_count; r++) {

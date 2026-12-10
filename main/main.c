@@ -193,9 +193,10 @@ static int print_verb_help(const char* verb) {
 "  (Addresses.Gateway), mDNS, autorelay, and the nostr relay when\n"
 "  Nostr.Relay.Enabled. Stop with 'c-ipfs shutdown'.\n" },
 		{ "add",
-"USAGE\n  c-ipfs add [-r] [--ignore-rules-path <file>] <path>\n\n"
+"USAGE\n  c-ipfs add [-r] [--ignore-rules-path <file>] [--no-ignore] <path>\n\n"
 "  Add a file or directory; prints kubo-identical CIDs. Honors\n"
-"  .ipfsignore at the walk root plus the global ~/.config/c-ipfs/ignore.\n" },
+"  .ipfsignore at the walk root plus the global ~/.config/c-ipfs/ignore.\n"
+"  --no-ignore disables ignore rules (.ipfsignore itself is still skipped).\n" },
 		{ "cat",
 "USAGE\n  c-ipfs cat <cid>\n\n"
 "  Print an object's data (raw blocks and dag-pb files; 'cid/path'\n"
