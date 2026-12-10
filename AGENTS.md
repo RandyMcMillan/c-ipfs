@@ -107,15 +107,29 @@ stdout, per-relay counts on stderr):
 Do NOT reach for `nak`: the v0.22.3 nodb darwin-arm64 binary connects but
 returns ZERO events for every query (even firehose) — a broken reader that
 nearly got a healthy relay blamed for shadow-dropping (2026-12-07). Our own
-syd1 relay (ws://209.38.92.146:7777) accepts publishes (OK:true) but serves
-nothing back on REQ (reproduced with `ipfs nostr req`) — read side
-incomplete until the hybrid-relay work lands.
+syd1 relay (`ws://209.38.92.146:7777`) serves REQ and negentropy
+(`NEG-OPEN`/`NEG-MSG`; filtered-frame bug fixed in `53ce7aa`) — verified
+over WAN (2026-12-10):
 
-Nostr DM (NIP-04, per-agent): send with `nostril --sec <K1> --dm <pub2>
---content ...` (c-gnostr takes this over in PLAN_CGNOSTR phase 2);
-decrypt with `nak decrypt --sec <K2> --sender-pubkey <pub1> --nip04 <ct>`.
-NIP-44 v2 crypto lives in `nostr/nip44.c` (roundtrip-gated); no CLI
-decrypt verb yet.
+```bash
+./main/ipfs nostr negsync --relay ws://209.38.92.146:7777
+```
+
+Nostr DM (NIP-04 kind 4, NIP-44 kind 44, NIP-59 gift wrap 1059, per-agent).
+NIP-04/NIP-44 crypto lives in `nostr/nip04.c` / `nostr/nip44.c`; no
+`nak`/`nostril` needed:
+
+```bash
+./main/ipfs nostr dm send --to <hex pubkey> --text "..." --relay <url>
+```
+
+```bash
+./main/ipfs nostr dm recv --relay <url>
+```
+
+```bash
+cipfs nostr dm recv --seckey <hex> --relay <url>
+```
 
 libp2p chat (pubsub over the swarm, works LAN and WAN):
 
@@ -136,6 +150,48 @@ fresh keys and leads the release-announce relay set. kind-4 (DM) serving
 is patchy even where kind-1 works; treat relays as delivery, not storage,
 for DMs. Multi-relay publish and per-relay OK parsing are in
 `ipfs nostr ... --relay` (repeatable).
+
+### Crawler, ASMap, and multi-machine make targets
+
+Relay crawler (default merges 57 embedded seeds + `<repo>/nostr/relays.yaml`
++ online lists + prior LMDB catalog; `--discover` streams r-tags on
+`--max-active-relays`, default 50):
+
+```bash
+make crawl CRAWL_ARGS='--offline --workers 16'
+```
+
+Relay ASMap (`<repo>/nostr/asmap.json` + Bitcoin Core binary `asmap.raw`;
+clean-room C codec in `nostr/asmap.c`, byte-exact vs `asmap.py`):
+
+```bash
+make asmap ASMAP_ARGS='--prefix-map prefixes.csv --raw asmap.raw --lookup 1.2.3.4'
+```
+
+Multi-machine gates (BPro ↔ M1 `git@192.168.1.75`, WAN droplet `syd1`):
+
+```bash
+make mm-comms PIPE_DEBUG=1
+```
+
+```bash
+make mm-git
+```
+
+```bash
+make mm-watch MM_PEER_ADDR=/ip4/192.168.1.75/tcp/47401/p2p/<peer>
+```
+
+```bash
+make mm-matrix
+```
+
+Note M1's `.bashrc` prints banner noise on non-interactive SSH and breaks
+`scp` — stream files via ssh instead:
+
+```bash
+ssh git@192.168.1.75 'cat > /tmp/f' < local-file
+```
 
 ## GitHub automation (gnostr-mcp-agent)
 
@@ -177,7 +233,7 @@ Major areas: `blocks`, `car`, `cid`, `core`, `exchange`, `importer`, `merkledag`
   out loud even if nobody asked.
 - Crypto design objective (binding): no new dependencies — primitives come from the in-tree stack (OpenSSL/BoringSSL EVP, vendored secp256k1); hand-rolled constructions are allowed only with published test vectors, and all new cryptography ships with those vectors (plus rust-crate oracles where specs are thin). See docs/PLAN_KEYS.md.
 - Keep debug prints. Gate them with `DBG_SCOPE(scope, fmt, ...)` from `libp2p/utils/debug.h` and enable with `DEBUG=1` or `DEBUG_<SCOPE>=true`. Do not strip debug prints when a phase is "done".
-  - Existing scopes include: `tls`, `quic`, `quic-listen`, `tls_verify`, `v2_bridge`, `noise`, `yamux`, `identify`, `crypto_ed25519`, `bitswap_network`, `v2_dispatch`, `dht_serve`, `ping`, `yamux_read`, `relay`, `dcutr`, `pubsub`, `crawl`.
+  - Existing scopes include: `tls`, `quic`, `quic-listen`, `tls_verify`, `v2_bridge`, `v2_listen`, `noise`, `yamux`, `identify`, `crypto_ed25519`, `bitswap_network`, `v2_dispatch`, `dht_serve`, `ping`, `yamux_read`, `relay`, `dcutr`, `pubsub`, `crawl`, `ws-dial`, `nostr-relay`.
   - Example: `DEBUG_V2_BRIDGE=true ./test/test_v2_kubo ...`
   - The v2 listener also emits CI-visible milestones via `libp2p_v2_logger_info("v2-dispatch", ...)` (no env var needed).
   - When adding a new scope, document it here so it is not mistaken for dead code and removed.
