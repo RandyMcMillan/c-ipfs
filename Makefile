@@ -485,9 +485,10 @@ mm-comms: main
 mm-git: main
 	CIPFS="$(CURDIR)/main/ipfs" IPFS_PATH="$${IPFS_PATH:-/tmp/ipfs-gitrt-mm}" ./test/scripts/test_git_remote_ipfs_mm.sh
 
+LOCAL_API ?= 127.0.0.1:5512
 mm-watch: main
 	@test -n "$(MM_PEER_ADDR)" || { echo "error: MM_PEER_ADDR=/ip4/<ip>/tcp/<port>/p2p/<peer> required"; exit 2; }
-	IPFS_BIN="$(CURDIR)/main/ipfs" MM_PEER_ADDR="$(MM_PEER_ADDR)" MM_SSH="$(MM_SSH)" MM_API_REMOTE="$(MM_API_REMOTE)" ./test/scripts/test_ipfswatch_topic_mm.sh
+	IPFS_BIN="$(CURDIR)/main/ipfs" MM_PEER_ADDR="$(MM_PEER_ADDR)" MM_SSH="$(MM_SSH)" MM_API_REMOTE="$(MM_API_REMOTE)" LOCAL_API="$(LOCAL_API)" bash ./test/scripts/test_ipfswatch_topic_mm.sh
 
 mm-matrix: mm-comms mm-git
 	@if [ -n "$(MM_PEER_ADDR)" ]; then $(MAKE) mm-watch MM_PEER_ADDR="$(MM_PEER_ADDR)"; fi

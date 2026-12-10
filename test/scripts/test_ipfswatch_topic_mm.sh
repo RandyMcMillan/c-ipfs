@@ -132,19 +132,19 @@ say "remote: wait for the announcement (gossipsub mesh settle)"
 FOUND=""
 touch_n=0
 for i in $(seq 1 90); do
-    if [ $((i % 15)) -eq 0 ]; then
+    if [ $((i % 10)) -eq 0 ]; then
         touch_n=$((touch_n + 1))
-        printf 'mm-watch-payload-%s\n' "$RUN" > "$WORK/watch/stir${touch_n}.txt"
+        printf 'mm-watch-payload-%s-stir%d\n' "$RUN" "$touch_n" > "$WORK/watch/stir${touch_n}.txt"
     fi
     if ssh -o BatchMode=yes "$MM_SSH" "grep -q 'eyJjaWQiOiI' $REMOTE_SUB 2>/dev/null"; then
         FOUND=1; break
     fi
-    sleep 1
+    sleep 2
 done
 [ -n "$FOUND" ] || {
     echo "--- local watch.log:"; tail -5 "$WORK/watch.log" || true
     echo "--- remote sub file:"; ssh -o BatchMode=yes "$MM_SSH" "cat $REMOTE_SUB 2>/dev/null" || true
-    fail "no announcement reached the remote subscriber in 90s"
+    fail "no announcement reached the remote subscriber in 180s"
 }
 say "announcement received on remote"
 
