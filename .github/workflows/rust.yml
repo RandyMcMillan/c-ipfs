@@ -16,11 +16,11 @@ permissions:
   contents: read
 
 env:
-  CIPFS_PINNED: '0.4.23'
+  CIPFS_PINNED: '0.5.1'
   # binstall resolves versions from crates.io — this must be the highest
   # PUBLISHED crate (bump after each cargo-publish step of the release
   # ritual), independent of CIPFS_PINNED above.
-  CIPFS_BINSTALL_PINNED: '0.4.16'
+  CIPFS_BINSTALL_PINNED: '0.5.1'
 
 jobs:
   test:
