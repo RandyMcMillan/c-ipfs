@@ -23,10 +23,10 @@ binaries online against the ticket registered by the notary submission.
 Binaries fetched with `curl` never get a quarantine attribute anyway;
 notarization matters for browser downloads and other quarantined paths.
 
-## What is NOT signed: libipfs.a
+## What is NOT Apple-signed/notarized: libipfs.a and WASM bundles
 
-The `libipfs_<version>_<os>_<arch>.tar.gz` embed package is deliberately
-unsigned. A static archive is an `ar` container of object files, not a
+The `libipfs_<version>_<os>_<arch>.tar.gz` embed package is not Apple-signed.
+A static archive is an `ar` container of object files, not a
 linked Mach-O image — `codesign` rejects it and notarytool has nothing to
 attach a ticket to. Signing happens at the CONSUMER's link step: embedders
 link `libipfs.a` into their own binary and sign/notarize that result with
@@ -35,10 +35,14 @@ story for the archive is the cosign signature below, the published
 `.sha256`, and the release gate that extracts the tarball, links a minimal
 consumer against it, and runs it.
 
+The `cipfs-codec_<version>_wasm.tar.gz` bundle (`.wasm`, `.mjs`, `.d.ts`) is
+likewise not an Apple binary; its integrity gate is the Helia differential
+suite (`helia/wasm-codec-test.mjs`), the published `.sha256`, and cosign.
+
 ## Archive signatures (cosign keyless)
 
 Every archive the release publishes — binary tarballs, libipfs embed
-tarballs, the .pkg, the .dmg — carries a detached cosign signature (`X.sig`)
+tarballs, the WASM codec bundle, the .pkg, the .dmg — carries a detached cosign signature (`X.sig`)
 and certificate (`X.pem`) next to it on the release page. Keyless means
 there is no repository secret and no long-lived key: the workflow mints a
 GitHub OIDC token, Fulcio exchanges it for a short-lived certificate whose
