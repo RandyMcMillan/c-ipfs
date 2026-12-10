@@ -150,6 +150,11 @@ static void print_nostr_help(FILE *out) {
     fprintf(out, "                                   index.html), imports it, writes\n");
     fprintf(out, "                                   nostr/relay-directory.car; --publish\n");
     fprintf(out, "                                   also points /ipns/self at the root\n");
+    fprintf(out, "  asmap [--prefix-map <csv>] [--output <asmap.json>] [--raw <asmap.raw>]\n");
+    fprintf(out, "        [--lookup <ip>]            Build the relay AS-diversity map from the\n");
+    fprintf(out, "                                   crawl catalog + optional CIDR,ASN table\n");
+    fprintf(out, "                                   (Bitcoin Core binary asmap.raw codec);\n");
+    fprintf(out, "                                   --lookup prints an IP's ASN and exits\n");
     fprintf(out, "\nOPTIONS:\n");
     fprintf(out, "  --seckey <hex>    Use existing 32-byte secret key (instead of generating)\n");
 }
@@ -1108,6 +1113,14 @@ int ipfs_nostr(int argc, char** argv) {
         else
             ret = ipfs_nostr_crawl_run(home, relays_file, shitlist_file,
                                        workers, timeout_ms, NULL, NULL);
+    }
+    else if (strcmp(subcmd, "asmap") == 0) {
+        char *home = ipfs_repo_get_home_directory(argc, argv);
+        ret = ipfs_cli_nostr_asmap(home,
+                                   get_arg(argc, argv, "--prefix-map"),
+                                   get_arg(argc, argv, "--output"),
+                                   get_arg(argc, argv, "--raw"),
+                                   get_arg(argc, argv, "--lookup"));
     }
     else if (strcmp(subcmd, "verify") == 0) {
         const char *event_json = get_arg(argc, argv, "--event");

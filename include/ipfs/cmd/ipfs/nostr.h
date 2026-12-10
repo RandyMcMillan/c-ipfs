@@ -23,6 +23,18 @@ int ipfs_nostr(int argc, char** argv);
 int ipfs_cli_crawl_export(const char* repo_path, int publish, char* out_cid, size_t out_cid_cap);
 
 /**
+ * Relay/network ASMap builder: combines an optional CIDR->ASN prefix table
+ * (--prefix-map) with the local relay crawl catalog to emit a JSON swarm
+ * AS-diversity map (default <repo>/nostr/asmap.json) and/or a Bitcoin Core
+ * binary asmap.raw (--raw), or answer a single --lookup <ip> query.
+ * Implemented in cmd/ipfs/asmap.c.
+ * @returns 1 on success, 0 otherwise
+ */
+int ipfs_cli_nostr_asmap(const char* repo_path, const char* prefix_csv,
+                         const char* output_json, const char* raw_path,
+                         const char* lookup_ip);
+
+/**
  * Nostr event-store snapshot export (docs/PLAN_RELAY_SWARM.md phase 4):
  * import <repo>/nostr/events.jsonl through an offline node, write a CAR
  * (default <repo>/nostr/events.car), print the root CID, optionally

@@ -494,17 +494,13 @@ mm-matrix: mm-comms mm-git
 
 # Nostr relay crawler + ASMap (docs/PLAN_NOSTR_CRAWLER.md):
 #   make crawl CRAWL_ARGS='--report'   run the relay crawler (uses IPFS_PATH)
-#   make asmap                         show RIS/quorum asmap artifacts/status
-ASMAP_QUORUM_DIR ?= $(CURDIR)/../bitcoin-asmap-quorum
+#   make asmap [ASMAP_ARGS='...']      build the relay ASMap (Bitcoin raw codec)
+#     e.g. make asmap ASMAP_ARGS='--prefix-map prefixes.csv --raw asmap.raw --lookup 1.2.3.4'
 crawl: main
 	./main/ipfs nostr crawl $(CRAWL_ARGS)
 
-asmap:
-	@test -d "$(ASMAP_QUORUM_DIR)" || { echo "bitcoin-asmap-quorum checkout not found at $(ASMAP_QUORUM_DIR)"; exit 1; }
-	@echo "== local c-ipfs crawler asmap note =="
-	@echo "syd1 cron: hourly 'nostr crawl' (:23) + daily '--export --publish' (00:41) -> Team Cymru DNS asmap.json"
-	@echo "== bitcoin-asmap-quorum (RIS -> quorum binary asmap) =="
-	@ls -lh "$(ASMAP_QUORUM_DIR)"/data/*asmap* 2>/dev/null || echo "no local consensus asmap artifacts (see $(ASMAP_QUORUM_DIR)/BITCOIN.md for release-round.sh)"
+asmap: main
+	./main/ipfs nostr asmap $(ASMAP_ARGS)
 
 # ---------------------------------------------------------------------------
 # Help  (act targets live in ACT.mk: make act-help)
@@ -563,7 +559,7 @@ help:
 	@echo ""
 	@echo "Nostr crawler / ASMap (docs/PLAN_NOSTR_CRAWLER.md):"
 	@echo "  make crawl CRAWL_ARGS='--report'   run the relay crawler (uses IPFS_PATH)"
-	@echo "  make asmap                         show RIS/quorum asmap artifacts/status"
+	@echo "  make asmap [ASMAP_ARGS='...']      build relay ASMap JSON / Bitcoin raw asmap (--lookup <ip>)"
 	@echo ""
 	@echo "Examples:"
 	@echo "  make act-nat-triangle"

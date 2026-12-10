@@ -56,6 +56,7 @@
 #include "nostr/test_nostr_ipfs_kinds.h"
 #include "nostr/test_nostr_store.h"
 #include "nostr/test_negentropy.h"
+#include "nostr/test_asmap.h"
 #include "blocks/test_blockstore_shard.h"
 #include "dnslink/test_dns_cache.h"
 #include "ffi/test_ffi.h"
@@ -304,6 +305,7 @@ int build_test_collection() {
 	add_test("test_nostr_ipfs_pin_request_kind", test_nostr_ipfs_pin_request_kind, 1);
 	add_test("test_nostr_ipfs_pin_confirm_kind", test_nostr_ipfs_pin_confirm_kind, 1);
 	add_test("test_negentropy_sync", test_negentropy_sync, 1);
+	add_test("test_asmap_prefix_and_raw_codec", test_asmap_prefix_and_raw_codec, 1);
 	add_test("test_nostr_store", test_nostr_store, 1);
 	add_test("test_transport_stream_struct_size", test_transport_stream_struct_size, 1);
 	add_test("test_transport_struct_size", test_transport_struct_size, 1);

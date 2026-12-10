@@ -179,17 +179,28 @@ crawled relay IPv4s via Team Cymru DNS TXT (`origin.asn.cymru.com`) and
 IP→origin-ASN lookup for the crawled set — NOT a background daemon and NOT
 a full-Internet longest-prefix-match routing table.
 
+**Shipped (clean-room C, `nostr/asmap.c` + `cmd/ipfs/asmap.c`):**
+- **128-bit LPM prefix trie + Bitcoin Core binary `asmap.raw` codec** in C
+  (GNU99, zero new deps): IPv4 mapped into `::ffff:0:0/96`, order-independent
+  longest-prefix-wins insertion, dynamic minimal-size DP instruction encoder
+  (`RETURN`/`JUMP`/`MATCH`/`DEFAULT`, LSB-first), validating decoder,
+  `ipfs_asmap_remove_cidr` override removal. Verified byte-for-byte against
+  `asmap.py` (`to_binary(fill=False)`) on 3 golden vectors + 600/600 random
+  IPv4/IPv6 maps under ASan (`test/nostr/test_asmap.h`).
+- **CLI:** `ipfs nostr asmap [--prefix-map <cidr,asn.csv>] [--output <json>]
+  [--raw <asmap.raw>] [--lookup <ip>]` (`make asmap ASMAP_ARGS='...'`).
+  Resolves crawled relay hosts via the local prefix trie first (falling back
+  to the catalog's Team Cymru ASN), writes the swarm AS-diversity JSON
+  (`<repo>/nostr/asmap.json`), and optionally emits a Bitcoin-compatible
+  binary map.
+
 **Remaining (clean-room C build order):**
-1. **RIB → prefix→ASN table in C:** fetch a public RIB/VRP snapshot
+1. **RIB → prefix→ASN snapshot fetcher in C:** fetch a public RIB/VRP snapshot
    (RouteViews / RIPE RIS MRT or RPKI VRP JSON/CSV) on a daily cron /
-   `ipfs nostr crawl --refresh-asmap`; parse the minimal MRT RIB / VRP
-   records in C, build a compact binary prefix trie (IPv4 + IPv6) in C,
-   and answer longest-prefix-match lookups offline (no per-IP DNS calls).
-2. **Bitcoin Core `asmap.raw` codec in C:** implement the Core bit-packed
-   trie encoding (`util/asmap.cpp` format) in C, differential-tested
-   byte-for-byte against `asmap-codec` / `asmap.py` as test-only oracles so
-   other nodes can verify our map with stock Bitcoin tooling.
-3. **Catalog fields + `--healthy-set`:** store `{asn, prefix, asn_source,
+   `ipfs nostr crawl --refresh-asmap`; parse minimal MRT RIB / VRP records
+   in C into `ipfs_asmap_insert_cidr` so full-Internet maps need no external
+   converter.
+2. **Catalog fields + `--healthy-set`:** store `{asn, prefix, asn_source,
    artifact_epoch}` per relay; `--healthy-set` maximizes ASN spread and
    flags stale-epoch or ASN-moved relays (routing-shift / hijack signal).
 

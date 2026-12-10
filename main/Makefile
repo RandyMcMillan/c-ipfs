@@ -56,7 +56,7 @@ OBJS = main.o \
 	../cmd/ipfs/dag.o \
 	../cmd/ipfs/tui.o ../cmd/ipfs/verbs.o ../cmd/ipfs/sync.o ../cmd/ipfs/commit.o \
 	../cmd/ipfs/watch.o \
-	../cmd/ipfs/nostr.o ../cmd/ipfs/crawl_export.o ../cmd/ipfs/store_export.o \
+	../cmd/ipfs/nostr.o ../cmd/ipfs/crawl_export.o ../cmd/ipfs/store_export.o ../cmd/ipfs/asmap.o \
 	../cmd/*.o \
 	../commands/argument.o ../commands/command_option.o ../commands/command.o ../commands/cli/parse.o \
 	../core/*.o \
@@ -91,7 +91,7 @@ OBJS = main.o \
 	../util/weeble.o \
 	../bitcoin/btc_cadence.o ../bitcoin/btc_relay.o \
 	../nostr/event.o ../nostr/tag.o ../nostr/git.o ../nostr/kind.o ../nostr/pip.o ../nostr/nostr_client.o ../nostr/store.o ../nostr/nip01.o ../nostr/crawl.o \
-	../nostr/nip04.o ../nostr/negentropy.o \
+	../nostr/nip04.o ../nostr/negentropy.o ../nostr/asmap.o \
 	../rbsr/rbsr.o \
 	../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o
 
@@ -108,7 +108,7 @@ $(V2_OBJS):
 
 ipfs: $(OBJS) $(SECP256K1_AR) $(V2_OBJS) $(NOSTR_LIB)
 	$(CC) -o $@ $(OBJS) $(SECP256K1_AR) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
-	ln -f ipfs ipfswatch
+	rm -f ipfswatch && ln ipfs ipfswatch
 
 all: ipfs
 
