@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <sys/socket.h>
 #include <curl/curl.h>
 #include "libp2p/utils/debug.h"
 #include "libp2p/crypto/encoding/base64.h"
@@ -1559,11 +1560,10 @@ static int ipfs_core_http_process_pubsub_peers(struct IpfsNode* local_node, stru
  * Takes over the client socket; returns 1 when the request was pubsub/sub
  * (stream finished, caller closes the socket), 0 for any other request.
  * api_send_resp_chunks() is NOT usable here: it appends the terminating
- * zero-chunk on every call. Keepalive: a bare "\n" chunk after 30s idle so
- * dead clients are detected (kubo sends nothing; NDJSON readers skip the
- * empty line — documented deviation). Requires SIGPIPE ignored (daemon.c
- * does; Rust embedders ignore it by default). */
-#define PUBSUB_SUB_KEEPALIVE_TICKS 30
+ * zero-chunk on every call. Kubo alignment: NO body keepalives on idle —
+ * bare "\n" chunks break strict NDJSON deserializers; dead peers are
+ * detected via TCP SO_KEEPALIVE instead. Requires SIGPIPE ignored
+ * (daemon.c does; Rust embedders ignore it by default). */
 
 static int pubsub_stream_chunk(int fd, const void* buf, size_t len) {
 	char head[16];
@@ -1599,6 +1599,10 @@ int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpReq
 		(void)!write(fd, err, strlen(err));
 		return 1;
 	}
+	{
+		int one = 1;
+		(void)setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+	}
 	const char* hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nServer: c-ipfs/" C_IPFS_VERSION "\r\nX-Chunked-Output: 1\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n";
 	if (write(fd, hdr, strlen(hdr)) != (ssize_t)strlen(hdr)) {
 		ipfs_pubsub_local_unsubscribe(sid);
@@ -1607,7 +1611,6 @@ int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpReq
 		return 1;
 	}
 	libp2p_v2_logger_info("pubsub", "http sub: streaming topic %s (handle %llu)", topic, (unsigned long long)sid);
-	int idle_ticks = 0;
 	for (;;) {
 		uint8_t* data = NULL;
 		size_t data_len = 0;
@@ -1617,15 +1620,8 @@ int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpReq
 		int64_t r = ipfs_pubsub_local_next(sid, 1000, &data, &data_len, &from, seqno, &has_seqno);
 		if (r < 0)
 			break; /* unsubscribed under us */
-		if (r == 0) {
-			if (++idle_ticks >= PUBSUB_SUB_KEEPALIVE_TICKS) {
-				if (!pubsub_stream_chunk(fd, "\n", 1))
-					break;
-				idle_ticks = 0;
-			}
-			continue;
-		}
-		idle_ticks = 0;
+		if (r == 0)
+			continue; /* idle: emit nothing (kubo NDJSON contract) */
 		/* the envelope carries the publisher's ORIGINAL seqno; only
 		 * seqno-less messages (never produced by kubo signers) get a
 		 * synthesized one */

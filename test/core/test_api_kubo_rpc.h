@@ -1,4 +1,5 @@
 #include "../test_helper.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,17 +227,17 @@ int test_api_kubo_rpc_config_show_redacted(void)
     return ok;
 }
 
-static int rpc_pubsub_post(unsigned int port, const char* content_type,
+static int rpc_pubsub_post(unsigned int port, const char* topic, const char* content_type,
                            const char* body, char* resp, size_t resp_cap)
 {
     char head[1024];
     int hl = snprintf(head, sizeof(head),
-                      "POST /api/v0/pubsub/pub?arg=mp-topic HTTP/1.1\r\n"
+                      "POST /api/v0/pubsub/pub?arg=%s HTTP/1.1\r\n"
                       "Host: 127.0.0.1\r\n"
                       "Content-Type: %s\r\n"
                       "Content-Length: %zu\r\n"
                       "Connection: close\r\n\r\n",
-                      content_type, strlen(body));
+                      topic, content_type, strlen(body));
     if (hl <= 0 || (size_t)hl >= sizeof(head))
         return 0;
     char req[8192];
@@ -305,7 +306,7 @@ int test_api_kubo_rpc_pubsub_multipart(void)
             "Content-Disposition: form-data; name=\"tail\"\r\n\r\n"
             "ignore-tail\r\n"
             "------reqwest-b--\r\n";
-        ok = rpc_pubsub_post(port, "multipart/form-data; boundary=----reqwest-b", body, resp, sizeof(resp)) &&
+        ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=----reqwest-b", body, resp, sizeof(resp)) &&
              strstr(resp, "200 OK") != NULL &&
              hub_expect_one(sid, "hello-reqwest-file", strlen("hello-reqwest-file"));
     }
@@ -318,7 +319,7 @@ int test_api_kubo_rpc_pubsub_multipart(void)
             "Content-Type: application/octet-stream\r\n\r\n"
             "single-file-ok\r\n"
             "--curl-b--\r\n";
-        ok = rpc_pubsub_post(port, "multipart/form-data; boundary=curl-b", body, resp, sizeof(resp)) &&
+        ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=curl-b", body, resp, sizeof(resp)) &&
              strstr(resp, "200 OK") != NULL &&
              hub_expect_one(sid, "single-file-ok", strlen("single-file-ok"));
     }
@@ -326,7 +327,7 @@ int test_api_kubo_rpc_pubsub_multipart(void)
     /* 3. malformed multipart (no matching boundary) must 400 and NOT publish */
     if (ok) {
         const char* body = "this is not a valid multipart envelope";
-        ok = rpc_pubsub_post(port, "multipart/form-data; boundary=missing-b", body, resp, sizeof(resp)) &&
+        ok = rpc_pubsub_post(port, "mp-topic", "multipart/form-data; boundary=missing-b", body, resp, sizeof(resp)) &&
              strstr(resp, "400 Bad Request") != NULL;
         uint8_t* data = NULL;
         size_t len = 0;
@@ -341,13 +342,117 @@ int test_api_kubo_rpc_pubsub_multipart(void)
     /* 4. raw body still works */
     if (ok) {
         const char* body = "raw-body-ok";
-        ok = rpc_pubsub_post(port, "application/octet-stream", body, resp, sizeof(resp)) &&
+        ok = rpc_pubsub_post(port, "mp-topic", "application/octet-stream", body, resp, sizeof(resp)) &&
              strstr(resp, "200 OK") != NULL &&
              hub_expect_one(sid, "raw-body-ok", strlen("raw-body-ok"));
     }
 
     if (sid)
         ipfs_pubsub_local_unsubscribe(sid);
+    ipfs_http_rpc_stop(node);
+    ipfs_node_free(node);
+    return ok;
+}
+
+/* Regression for the pleblottery soak finding: pubsub/sub emitted a bare
+ * "\n" chunk on idle, breaking strict NDJSON deserializers. Kubo emits
+ * nothing on idle; every emitted line must be a non-empty JSON envelope. */
+int test_api_kubo_rpc_pubsub_stream_ndjson(void)
+{
+    const char* ipfs_path = "./tmp/test_api_kubo_rpc_ndjson";
+    {
+        char cmd[512];
+        snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+        system(cmd);
+    }
+    char* peer_id = NULL;
+    if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+        return 0;
+    free(peer_id);
+    struct IpfsNode* node = NULL;
+    if (!ipfs_node_offline_new(ipfs_path, &node))
+        return 0;
+    if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+        ipfs_node_free(node);
+        return 0;
+    }
+    char bound[128];
+    unsigned int port = 0;
+    int ok = ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+             sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+
+    int fd = -1;
+    if (ok) {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        struct timeval tv = { 0, 300 * 1000 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+        addr.sin_port = htons(port);
+        ok = connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
+    }
+    if (ok) {
+        const char* req = "GET /api/v0/pubsub/sub?arg=ndjson-topic HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        ok = write(fd, req, strlen(req)) == (ssize_t)strlen(req);
+    }
+
+    char stream[8192];
+    size_t slen = 0;
+    /* read headers */
+    while (ok && slen < sizeof(stream) - 1) {
+        ssize_t n = read(fd, stream + slen, sizeof(stream) - 1 - slen);
+        if (n <= 0) { ok = 0; break; }
+        slen += (size_t)n;
+        stream[slen] = '\0';
+        if (strstr(stream, "\r\n\r\n") != NULL)
+            break;
+    }
+    if (ok)
+        ok = strstr(stream, "200 OK") != NULL;
+    char* body_start = ok ? strstr(stream, "\r\n\r\n") + 4 : NULL;
+
+    /* 2.5s idle: zero body bytes may arrive (no bare-newline keepalives) */
+    if (ok) {
+        size_t before = slen;
+        char extra[256];
+        ssize_t n = read(fd, extra, sizeof(extra));
+        ok = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && slen == before;
+        if (!ok)
+            fprintf(stderr, "pubsub/sub emitted %zd idle byte(s) — NDJSON keepalive regression\n", n);
+    }
+
+    /* publish one message and verify a single clean JSON line arrives */
+    if (ok) {
+        char resp[2048];
+        ok = rpc_pubsub_post(port, "ndjson-topic", "application/octet-stream", "ndjson-ping", resp, sizeof(resp)) &&
+             strstr(resp, "200 OK") != NULL;
+        if (!ok)
+            fprintf(stderr, "ndjson pub failed: %s\n", resp);
+    }
+    if (ok) {
+        struct timeval tv = { 2, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        char* line = NULL;
+        while (ok && slen < sizeof(stream) - 1) {
+            line = strstr(body_start, "\r\n");
+            if (line != NULL && strchr(line + 2, '\n') != NULL)
+                break;
+            ssize_t n = read(fd, stream + slen, sizeof(stream) - 1 - slen);
+            if (n <= 0) { ok = 0; break; }
+            slen += (size_t)n;
+            stream[slen] = '\0';
+        }
+        ok = ok && line != NULL && strstr(line + 2, "{\"from\":\"") == line + 2 &&
+             strstr(line + 2, "\n") != NULL &&
+             strstr(line + 2, "\n\n") == NULL;
+        if (!ok)
+            fprintf(stderr, "ndjson stream mismatch: %s\n", body_start);
+    }
+
+    if (fd >= 0)
+        close(fd);
     ipfs_http_rpc_stop(node);
     ipfs_node_free(node);
     return ok;
