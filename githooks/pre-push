@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# c-ipfs pre-push ratchet: every C file touched on this branch (or in the
+# working tree) must satisfy .clang-format. Untouched legacy modules are
+# left alone until their style-only burn-down commit (docs/PLAN_CLANG_FORMAT.md).
+#
+# Enable in a clone:  make hooks
+# Disable:            make hooks-uninstall
+# One-off bypass:     SKIP_FORMAT_HOOK=1 git push ...
+set -euo pipefail
+
+if [ "${SKIP_FORMAT_HOOK:-0}" = "1" ]; then
+    exit 0
+fi
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+
+CLANG_FORMAT="${CLANG_FORMAT:-$(command -v clang-format 2>/dev/null || true)}"
+if [ -z "$CLANG_FORMAT" ] && [ -x /opt/homebrew/opt/llvm/bin/clang-format ]; then
+    CLANG_FORMAT=/opt/homebrew/opt/llvm/bin/clang-format
+fi
+if [ -z "$CLANG_FORMAT" ] || [ ! -x "$CLANG_FORMAT" ]; then
+    echo "pre-push: clang-format not found (brew install llvm on macOS; apt install clang-format on Ubuntu)." >&2
+    echo "pre-push: set CLANG_FORMAT=/path/to/clang-format, or SKIP_FORMAT_HOOK=1 to bypass." >&2
+    exit 1
+fi
+
+UPSTREAM=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)
+if [ -n "$UPSTREAM" ] && git rev-parse --verify "$UPSTREAM" >/dev/null 2>&1; then
+    BASE=$(git merge-base HEAD "$UPSTREAM")
+else
+    BASE=$(git hash-object -t tree /dev/null)
+fi
+
+files=()
+while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$f" ] && files+=("$f")
+done < <(
+    {
+        git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- '*.c' '*.h'
+        git diff --name-only --diff-filter=ACMR HEAD -- '*.c' '*.h'
+        git ls-files --others --exclude-standard -- '*.c' '*.h'
+    } | sort -u | grep -v '^thirdparty/' || true
+)
+
+if [ "${#files[@]}" -eq 0 ]; then
+    exit 0
+fi
+
+echo "pre-push: clang-format check on ${#files[@]} changed C file(s)"
+if ! "$CLANG_FORMAT" --style=file --dry-run --Werror "${files[@]}"; then
+    echo "pre-push: clang-format violations — run 'make format FILES=\"${files[*]}\"' and commit the style fix." >&2
+    echo "pre-push: bypass once with SKIP_FORMAT_HOOK=1 git push ..." >&2
+    exit 1
+fi

@@ -111,6 +111,15 @@ lint:
 		$(CLANG_TIDY) --config-file=.clang-tidy $(FILES) -- -std=gnu99 -DHAS_LIBWEBSOCKETS=1 $(LINT_INCLUDES); \
 	fi
 
+# Worktree-safe hook install (.git may be a gitfile, so use core.hooksPath).
+hooks:
+	git config core.hooksPath githooks
+	@echo "git hooks enabled: githooks/pre-push (clang-format ratchet; SKIP_FORMAT_HOOK=1 to bypass)"
+
+hooks-uninstall:
+	@git config --unset core.hooksPath || true
+	@echo "git hooks path reset to .git/hooks"
+
 # Depends on install (not just all): the epilogue tells users to run the
 # installed c-ipfs, so it must match the build that produced the archive.
 selfhost: install
@@ -553,6 +562,8 @@ help:
 	@echo "  make format             clang-format -i changed C files (or FILES='...'; .clang-format)"
 	@echo "  make format-check       clang-format --dry-run --Werror (or FILES='...')"
 	@echo "  make lint               clang-tidy on changed C files (or FILES='...'; .clang-tidy)"
+	@echo "  make hooks              Enable githooks/pre-push clang-format ratchet (core.hooksPath)"
+	@echo "  make hooks-uninstall    Reset core.hooksPath back to default"
 	@echo "  make act-build              Run the CI build job locally (see ACT.mk / make act-help)"
 	@echo "  make act-kubo-interop       Run the Kubo interop job locally"
 	@echo "  make act-helia              Run the whole Helia Interoperability workflow locally"
@@ -606,7 +617,7 @@ help:
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module rust rust-test
-.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap format format-check lint
+.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap format format-check lint hooks hooks-uninstall
 .PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))
