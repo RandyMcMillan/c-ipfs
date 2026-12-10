@@ -15,6 +15,7 @@
 #include "ipfs/ffi/ffi.h"
 #include "libp2p/os/utils.h"
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/api.h"
 #include "ipfs/core/null.h"
 #include "ipfs/core/daemon.h"
 #include "ipfs/core/http_request.h"
@@ -2172,6 +2173,12 @@ char* ipfs_ffi_node_api_addrs(uint64_t handle) {
     char bound[128];
     const char* api = NULL;
     if (ipfs_http_rpc_bound_addr(node, bound, sizeof(bound))) {
+        api = bound;
+    } else if (node->api_context != NULL && node->api_context->api_thread != 0) {
+        /* v1 api_start listener (started by ipfs_node_online_new): report the
+         * actual getsockname() port, which differs from config when port=0. */
+        snprintf(bound, sizeof(bound), "/ip4/127.0.0.1/tcp/%u",
+                 (unsigned)node->api_context->port);
         api = bound;
     } else if (node->repo != NULL && node->repo->config != NULL &&
                node->repo->config->addresses != NULL &&

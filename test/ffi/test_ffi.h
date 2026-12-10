@@ -710,4 +710,32 @@ out:
     return ok;
 }
 
+/* BLOCKER A regression: init_repo_with_config with Swarm+API on tcp/0 must
+ * neither segfault in api_start nor leave port 0 reported as the bound addr. */
+int test_ffi_init_repo_with_config_port_zero(void) {
+    const char* tmp = "./tmp/test-ffi-cfg-p0";
+    rmrf(tmp);
+    const char* cfg = "{\"Bootstrap\":[],\"Addresses\":{\"Swarm\":[\"/ip4/127.0.0.1/tcp/0\"],\"API\":\"/ip4/127.0.0.1/tcp/0\"}}";
+    if (ipfs_ffi_init_repo_with_config(tmp, cfg) != 0) {
+        fprintf(stderr, "init_repo_with_config tcp/0 failed: %s\n", ipfs_ffi_last_error());
+        return 0;
+    }
+    uint64_t h = ipfs_ffi_node_start(tmp, 1);
+    if (h == 0) {
+        fprintf(stderr, "node_start tcp/0 failed: %s\n", ipfs_ffi_last_error());
+        return 0;
+    }
+    char* api = ipfs_ffi_node_api_addrs(h);
+    char ip[64];
+    uint16_t port = 0;
+    const char* ma = api != NULL ? strstr(api, "\"/ip4/") : NULL;
+    int ok = ma != NULL && ffi_parse_port(ma + 1, &port, ip, sizeof(ip)) && port > 0;
+    if (!ok)
+        fprintf(stderr, "expected bound API port > 0, got %s\n", api ? api : "(null)");
+    if (api) ipfs_ffi_free_string(api);
+    ipfs_ffi_node_stop(h);
+    rmrf(tmp);
+    return ok;
+}
+
 #endif /* TEST_FFI_H */

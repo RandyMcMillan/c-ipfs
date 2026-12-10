@@ -1337,10 +1337,24 @@ int api_start (struct IpfsNode* local_node, int max_conns, int timeout)
 	size_t alloc_size = sizeof(void*) * max_conns;
 
 	struct MultiAddress* my_address = multiaddress_new_from_string(local_node->repo->config->addresses->api);
+	if (my_address == NULL) {
+		libp2p_logger_error("api", "Invalid API multiaddr: %s\n", local_node->repo->config->addresses->api);
+		return 0;
+	}
 
 	char* ip = NULL;
-	multiaddress_get_ip_address(my_address, &ip);
+	if (!multiaddress_get_ip_address(my_address, &ip)) {
+		libp2p_logger_error("api", "Unable to extract IP from API multiaddr: %s\n", local_node->repo->config->addresses->api);
+		multiaddress_free(my_address);
+		return 0;
+	}
 	int port = multiaddress_get_ip_port(my_address);
+	if (port < 0 || port > 65535) {
+		libp2p_logger_error("api", "Invalid API port in multiaddr: %s\n", local_node->repo->config->addresses->api);
+		free(ip);
+		multiaddress_free(my_address);
+		return 0;
+	}
 
 	local_node->api_context = api_context_new();
 	if (local_node->api_context == NULL) {
