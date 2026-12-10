@@ -162,3 +162,45 @@ exit:
 		ipfs_node_free(node);
 	return retVal;
 }
+
+/* Duplicate "roots" keys in a CAR v1 CBOR header must be rejected without
+ * leaking the first roots array. */
+int test_car_duplicate_roots_rejected(void)
+{
+	const char* repo = "./tmp/car_repo_dup_roots";
+	struct IpfsNode* node = NULL;
+	FILE* f = NULL;
+	int ok = 0;
+
+	if (!drop_and_build_repository(repo, 4104, NULL, NULL))
+		goto exit;
+	if (!ipfs_node_offline_new(repo, &node))
+		goto exit;
+	f = tmpfile();
+	if (f == NULL)
+		goto exit;
+
+	/* map(3) { "roots": [], "roots": [], "version": 1 } */
+	unsigned char hdr[] = {
+		0xa3,
+		0x65, 'r', 'o', 'o', 't', 's', 0x80,
+		0x65, 'r', 'o', 'o', 't', 's', 0x80,
+		0x67, 'v', 'e', 'r', 's', 'i', 'o', 'n', 0x01
+	};
+	unsigned char len_byte = (unsigned char)sizeof(hdr);
+	if (fwrite(&len_byte, 1, 1, f) != 1 ||
+	    fwrite(hdr, 1, sizeof(hdr), f) != sizeof(hdr))
+		goto exit;
+	rewind(f);
+	if (ipfs_car_import(node->repo, f, NULL, NULL, NULL)) {
+		fprintf(stderr, "duplicate roots CAR header was accepted\n");
+		goto exit;
+	}
+	ok = 1;
+exit:
+	if (f != NULL)
+		fclose(f);
+	if (node != NULL)
+		ipfs_node_free(node);
+	return ok;
+}

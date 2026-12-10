@@ -140,9 +140,9 @@ static int car_parse_header(const unsigned char* buf, size_t len, struct Cid*** 
 			if (!cbor_byte(&c, &ab) || (ab >> 5) != 4)
 				goto fail;
 			unsigned long long n = 0;
-			if (!cbor_arg(&c, ab, &n) || n > 1024)
+			if (!cbor_arg(&c, ab, &n) || n > 1024 || roots != NULL)
 				goto fail;
-			roots = (struct Cid**)calloc(n > 0 ? n : 1, sizeof(struct Cid*));
+			roots = (struct Cid**)calloc(n > 0 ? (size_t)n : 1, sizeof(struct Cid*));
 			if (roots == NULL)
 				goto fail;
 			for (unsigned long long j = 0; j < n; j++) {
@@ -246,7 +246,7 @@ int ipfs_car_import(const struct FSRepo* fs_repo, FILE* input, struct Cid*** roo
 		libp2p_logger_error("car", "import: no CAR header (empty or unreadable stream)\n");
 		return 0;
 	}
-	if (header_len == 0 || header_len > 1 * 1024 * 1024) {
+	if (header_len == 0 || header_len > 1ULL * 1024 * 1024) {
 		libp2p_logger_error("car", "import: implausible header length %llu\n", header_len);
 		return 0;
 	}

@@ -241,6 +241,7 @@ int build_test_collection() {
 	add_test("test_btc_ua_sanitizes_core_safe_chars", test_btc_ua_sanitizes_core_safe_chars, 1);
 	add_test("test_btc_ua_override_and_comment", test_btc_ua_override_and_comment, 1);
 	add_test("test_car_roundtrip", test_car_roundtrip, 3);
+	add_test("test_car_duplicate_roots_rejected", test_car_duplicate_roots_rejected, 3);
 	add_test("test_car_import_rejects_bad_input", test_car_import_rejects_bad_input, 1);
 	add_test("test_import_trickle_file", test_import_trickle_file, 1);
 	add_test("test_repo_fsrepo_open_config", test_repo_fsrepo_open_config, 1);

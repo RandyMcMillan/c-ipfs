@@ -7,6 +7,7 @@
  * prefix and loses the child codec — unsuitable here). raw and dag-cbor
  * blocks are leaves.
  */
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +18,20 @@
 #include "libp2p/utils/logger.h"
 #include "protobuf.h"
 #include "varint.h"
+
+/* Bounded protobuf tag read: protobuf_decode_field_and_type always returns
+ * 1 even on a truncated varint (bytes_read == 0), which would spin forever
+ * in the dag-pb link walker on a corrupt block. */
+static int car_pb_tag(const unsigned char* buf, size_t remaining,
+                      int* field_no, enum WireType* field_type, size_t* used)
+{
+	if (remaining == 0 || remaining > INT_MAX)
+		return 0;
+	if (!protobuf_decode_field_and_type(buf, (int)remaining, field_no, field_type, used) ||
+	    *used == 0 || *used > remaining)
+		return 0;
+	return 1;
+}
 
 /* --- digest set (open addressing, 32-byte sha2-256 keys) --------------- */
 
@@ -136,7 +151,7 @@ static int car_dagpb_push_links(const unsigned char* data, size_t data_len, stru
 		size_t bytes_read = 0;
 		int field_no = 0;
 		enum WireType field_type;
-		if (!protobuf_decode_field_and_type(&data[pos], data_len - pos, &field_no, &field_type, &bytes_read))
+		if (!car_pb_tag(&data[pos], data_len - pos, &field_no, &field_type, &bytes_read))
 			return 0;
 		pos += bytes_read;
 		if (field_type == WIRETYPE_VARINT) {
@@ -161,7 +176,7 @@ static int car_dagpb_push_links(const unsigned char* data, size_t data_len, stru
 			size_t lb = 0;
 			int lfield = 0;
 			enum WireType ltype;
-			if (!protobuf_decode_field_and_type(&field[lpos], field_len - lpos, &lfield, &ltype, &lb))
+			if (!car_pb_tag(&field[lpos], field_len - lpos, &lfield, &ltype, &lb))
 				return 0;
 			lpos += lb;
 			if (ltype == WIRETYPE_VARINT) {
@@ -196,12 +211,14 @@ static int car_dagpb_push_links(const unsigned char* data, size_t data_len, stru
 
 /* { roots: [ <cid> ], version: 1 } in canonical dag-cbor form */
 static size_t car_header_build(const unsigned char* cid_bytes, size_t cid_len, unsigned char* out, size_t max) {
+	if (out == NULL || (cid_bytes == NULL && cid_len > 0) || cid_len >= 0xffff)
+		return 0;
 	size_t pos = 0;
 #define CAR_PUT(b) do { if (pos >= max) return 0; out[pos++] = (b); } while (0)
+#define CAR_PUT_BYTES(p, n) do { size_t _n = (n); if (_n > max - pos) return 0; if (_n > 0) memcpy(&out[pos], (p), _n); pos += _n; } while (0)
 	CAR_PUT(0xa2);                       /* map(2) */
 	CAR_PUT(0x65);                       /* text(5) "roots" */
-	memcpy(&out[pos], "roots", 5);
-	pos += 5;
+	CAR_PUT_BYTES("roots", 5);
 	CAR_PUT(0x81);                       /* array(1) */
 	CAR_PUT(0xd8);                       /* tag(42) */
 	CAR_PUT(0x2a);
@@ -217,14 +234,11 @@ static size_t car_header_build(const unsigned char* cid_bytes, size_t cid_len, u
 		CAR_PUT((unsigned char)((cid_len + 1) & 0xff));
 	}
 	CAR_PUT(0x00);                       /* identity multibase prefix */
-	if (pos + cid_len > max)
-		return 0;
-	memcpy(&out[pos], cid_bytes, cid_len);
-	pos += cid_len;
+	CAR_PUT_BYTES(cid_bytes, cid_len);
 	CAR_PUT(0x67);                       /* text(7) "version" */
-	memcpy(&out[pos], "version", 7);
-	pos += 7;
+	CAR_PUT_BYTES("version", 7);
 	CAR_PUT(0x01);                       /* uint 1 */
+#undef CAR_PUT_BYTES
 #undef CAR_PUT
 	return pos;
 }
@@ -254,7 +268,11 @@ int ipfs_car_export(const struct FSRepo* fs_repo, const struct Cid* root, FILE* 
 	}
 	unsigned char varint_buf[10];
 	size_t varint_len = 0;
-	varint_encode(header_len, varint_buf, sizeof(varint_buf), &varint_len);
+	if (varint_encode(header_len, varint_buf, (int)sizeof(varint_buf), &varint_len) == NULL ||
+	    varint_len == 0) {
+		libp2p_logger_error("car", "export: header varint encode failed\n");
+		return 0;
+	}
 	if (fwrite(varint_buf, 1, varint_len, output) != varint_len ||
 		fwrite(header, 1, header_len, output) != header_len) {
 		libp2p_logger_error("car", "export: header write failed\n");
