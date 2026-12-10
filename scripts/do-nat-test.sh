@@ -184,6 +184,18 @@ dialtest)
     trap cleanup EXIT
     DT_IP=$(droplet_ip "$DT_ID") || die "dialer never became active"
     echo "dialer: $DT_IP"
+    # DO reports "active" when the VM is allocated, ~15-30s before sshd
+    # accepts connections — poll until SSH answers instead of failing on
+    # "Connection refused" (observed in Real-NAT DCUtR run 48658822004).
+    ssh_ready=0
+    for _ in $(seq 1 36); do
+        if $SSH root@"$DT_IP" true 2>/dev/null; then
+            ssh_ready=1
+            break
+        fi
+        sleep 5
+    done
+    [ "$ssh_ready" = "1" ] || die "dialer $DT_IP never accepted SSH"
     $SSH root@"$DT_IP" 'bash -s' <<EOF
 set -e
 export DEBIAN_FRONTEND=noninteractive
