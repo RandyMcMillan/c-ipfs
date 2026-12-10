@@ -1292,11 +1292,26 @@ static int ipfs_core_http_process_dht_findprovs(struct IpfsNode* local_node, str
 	return 1;
 }
 
+/* kubo parity: pin/add and pin/rm accept bare CIDs (v0 base58 or v1
+ * multibase) as well as /ipfs/<cid> and /ipns/<cid> path forms. */
+static int pin_decode_cid_arg(const char* hash, struct Cid** cid) {
+	if (hash == NULL)
+		return 0;
+	const char* start = hash;
+	if (strncmp(start, "/ipfs/", 6) == 0)
+		start += 6;
+	else if (strncmp(start, "/ipns/", 6) == 0)
+		start += 6;
+	const char* slash = strchr(start, '/');
+	size_t len = slash ? (size_t)(slash - start) : strlen(start);
+	return ipfs_cid_decode_hash_from_base58((const unsigned char*)start, len, cid);
+}
+
 static int ipfs_core_http_process_pin_rm(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	if (!request->arguments || request->arguments->total < 1) return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
-	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
+	if (!pin_decode_cid_arg(hash, &cid)) {
 		return 0;
 	}
 	int retVal = ipfs_pin_rm(local_node->repo, cid->hash, cid->hash_length);
@@ -1322,7 +1337,7 @@ static int ipfs_core_http_process_pin_add(struct IpfsNode* local_node, struct Ht
 	if (!request->arguments || request->arguments->total < 1) return 0;
 	char* hash = (char*)libp2p_utils_vector_get(request->arguments, 0);
 	struct Cid* cid = NULL;
-	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
+	if (!pin_decode_cid_arg(hash, &cid)) {
 		return 0;
 	}
 	PinMode mode = Recursive;
