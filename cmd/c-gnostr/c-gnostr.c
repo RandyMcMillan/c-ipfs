@@ -243,13 +243,19 @@ int main(int argc, char **argv)
 			}
 			have_tags = 1;
 		} else if (!strcmp(arg, "--tags") && i + 1 < argc) {
-			struct NostrEvent scratch;
-			ipfs_nostr_event_init(&scratch);
-			if (!parse_raw_tags(&scratch, argv[++i])) {
-				fprintf(stderr, "error: could not parse --tags JSON\n");
+			struct NostrEvent *scratch = (struct NostrEvent*)calloc(1, sizeof(*scratch));
+			if (scratch == NULL) {
+				fprintf(stderr, "error: out of memory\n");
 				return 1;
 			}
-			memcpy(&user_tags, &scratch.tags, sizeof(user_tags));
+			ipfs_nostr_event_init(scratch);
+			if (!parse_raw_tags(scratch, argv[++i])) {
+				fprintf(stderr, "error: could not parse --tags JSON\n");
+				free(scratch);
+				return 1;
+			}
+			memcpy(&user_tags, &scratch->tags, sizeof(user_tags));
+			free(scratch);
 			have_tags = 1;
 		} else if (!strcmp(arg, "-e") && i + 1 < argc) {
 			ipfs_nostr_tags_add(&user_tags, "e", argv[++i]); have_tags = 1;

@@ -98,17 +98,21 @@ static int announce_snapshot(const char* repo_path, const char* const* relays,
 		ipfs_crypto_secure_wipe(hex_tmp, sizeof(hex_tmp));
 	}
 
-	struct NostrEvent ev;
-	ipfs_nostr_event_init(&ev);
+	struct NostrEvent *ev = (struct NostrEvent*)calloc(1, sizeof(*ev));
+	if (ev == NULL) {
+		ipfs_nostr_context_free(ctx);
+		return 0;
+	}
+	ipfs_nostr_event_init(ev);
 	int ok = ipfs_nostr_event_make_ipfs_content(ctx, &key, cid_b58,
-	                                            "c-ipfs nostr store snapshot", &ev);
+	                                            "c-ipfs nostr store snapshot", ev);
 	char* json = NULL;
 	if (ok) {
 		json = (char*)malloc(65536);
 		if (json == NULL)
 			ok = 0;
 	}
-	if (ok && !ipfs_nostr_event_to_json(&ev, json, 65536))
+	if (ok && !ipfs_nostr_event_to_json(ev, json, 65536))
 		ok = 0;
 	if (ok) {
 		int published = 0;
@@ -119,6 +123,7 @@ static int announce_snapshot(const char* repo_path, const char* const* relays,
 		ok = published > 0;
 	}
 	free(json);
+	free(ev);
 	ipfs_nostr_context_free(ctx);
 	return ok;
 }
