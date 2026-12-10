@@ -63,9 +63,12 @@ cleanly:
 4. **Large / high-traffic:** `core/`, `ffi/`, `cmd/`, `main/`, `test/`.
 
 **Per-commit gate:** `make format-check FILES='<module files>'` →
-`make all -j8` → `cd test && ./test_ipfs` (background; quick gate
-`./test_ipfs --quick` for leaf modules, full battery before the phase
-completes). Commit immediately on green.
+`python3 scripts/clang_format_token_check.py` (proves 100% token, string/char
+literal, and `#define` equivalence across all 418 first-party C/H files —
+guards JSON format strings and wire protocol tags) → `make all -j8` →
+`cd test && ./test_ipfs` (background; quick gate `./test_ipfs --quick` for
+leaf modules, full battery before the phase completes). Commit immediately
+on green.
 
 ## Phase 3 — `clang-tidy` burn-down (real bugs, separate from style)
 
