@@ -105,7 +105,7 @@ int ipfs_unixfs_free(struct UnixFS* obj) {
 		}
 		if (obj->block_size_head != NULL) {
 			struct UnixFSBlockSizeNode* current = ipfs_unixfs_get_last_block_size(obj);
-			while(current != NULL) {
+			while (current != NULL) {
 				ipfs_unixfs_remove_blocksize(obj, current);
 				current = ipfs_unixfs_get_last_block_size(obj);
 			}
@@ -127,13 +127,12 @@ int ipfs_unixfs_free(struct UnixFS* obj) {
  * @returns true(1) on success
  */
 int ipfs_unixfs_add_data(unsigned char* data, size_t data_length, struct UnixFS* unix_fs) {
-
 	unix_fs->bytes_size = data_length;
 	unix_fs->bytes = malloc(sizeof(unsigned char) * data_length);
-	if ( unix_fs->bytes == NULL) {
+	if (unix_fs->bytes == NULL) {
 		return 0;
 	}
-	memcpy( unix_fs->bytes, data, data_length);
+	memcpy(unix_fs->bytes, data, data_length);
 
 	// now compute the hash
 	unix_fs->hash_length = 32;
@@ -151,7 +150,7 @@ int ipfs_unixfs_add_data(unsigned char* data, size_t data_length, struct UnixFS*
 	// debug: display hash
 	if (libp2p_logger_watching_class("unixfs")) {
 		size_t b58size = 100;
-		uint8_t *b58key = (uint8_t *) malloc(b58size);
+		uint8_t* b58key = (uint8_t*)malloc(b58size);
 		if (b58key != NULL) {
 			libp2p_crypto_encoding_base58_encode(unix_fs->hash, unix_fs->hash_length, &b58key, &b58size);
 			libp2p_logger_debug("unixfs", "Saving hash of %s to unixfs object.\n", b58key);
@@ -160,7 +159,6 @@ int ipfs_unixfs_add_data(unsigned char* data, size_t data_length, struct UnixFS*
 	}
 
 	return 1;
-
 }
 
 int ipfs_unixfs_add_blocksize(const struct UnixFSBlockSizeNode* blocksize, struct UnixFS* unix_fs) {
@@ -269,7 +267,7 @@ size_t ipfs_unixfs_protobuf_encode_size(const struct UnixFS* obj) {
 	sz += 11;
 	// block sizes (field 4)
 	struct UnixFSBlockSizeNode* currNode = obj->block_size_head;
-	while(currNode != NULL) {
+	while (currNode != NULL) {
 		sz += 11;
 		currNode = currNode->next;
 	}
@@ -391,140 +389,197 @@ static int _decode_fixed32(const unsigned char* buffer, size_t buffer_length, un
 	return 1;
 }
 
+static int ufs_decode_varint(const unsigned char* buf, size_t len, unsigned long long* out, size_t* used) {
+	if (buf == NULL || len == 0)
+		return 0;
+	size_t n = 0;
+	unsigned long long v = varint_decode(buf, (int)(len > 10 ? 10 : len), &n);
+	if (n == 0 || n > len)
+		return 0;
+	*out = v;
+	*used = n;
+	return 1;
+}
+
+static int ufs_skip_field(const unsigned char* buf, size_t len, enum WireType wt, size_t* used) {
+	unsigned long long n = 0;
+	size_t nb = 0;
+	switch (wt) {
+	case WIRETYPE_VARINT:
+		if (!ufs_decode_varint(buf, len, &n, &nb))
+			return 0;
+		*used = nb;
+		return 1;
+	case WIRETYPE_LENGTH_DELIMITED:
+		if (!ufs_decode_varint(buf, len, &n, &nb) || n > len - nb)
+			return 0;
+		*used = nb + (size_t)n;
+		return 1;
+	case WIRETYPE_32BIT:
+		if (len < 4)
+			return 0;
+		*used = 4;
+		return 1;
+	case WIRETYPE_64BIT:
+		if (len < 8)
+			return 0;
+		*used = 8;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 /***
- * Decodes a protobuf array of bytes into a UnixFS object
+ * Decodes a protobuf array of bytes into a UnixFS object.
+ * UnixFS.Data requires field 1 (Type, varint, 0..5); known fields must carry
+ * their spec wire types and stay in bounds. Arbitrary raw-leaf bytes (JS,
+ * HTML, CBOR) must NEVER false-positive as an empty UnixFS file — that
+ * truncated raw gateway/cat responses to 0 bytes.
  * @param incoming the array of bytes
  * @param incoming_size the length of the array
- * @param outgoing the UnixFS object
+ * @param outgoing the UnixFS object (NULL on failure)
  * @returns true(1) on success, false(0) on error
  */
 int ipfs_unixfs_protobuf_decode(unsigned char* incoming, size_t incoming_size, struct UnixFS** outgoing) {
-	// short cut for nulls
-	if (incoming_size == 0) {
-		*outgoing = NULL;
+	if (outgoing == NULL)
 		return 0;
-	}
+	*outgoing = NULL;
+	if (incoming == NULL || incoming_size == 0)
+		return 0;
+
+	struct UnixFS* result = NULL;
+	if (ipfs_unixfs_new(&result) == 0)
+		return 0;
 
 	size_t pos = 0;
-	int retVal = 0;
+	int have_type = 0;
+	while (pos < incoming_size) {
+		unsigned long long tag = 0;
+		size_t nb = 0;
+		if (!ufs_decode_varint(incoming + pos, incoming_size - pos, &tag, &nb))
+			goto fail;
+		pos += nb;
+		int field_no = (int)(tag >> 3);
+		enum WireType field_type = (enum WireType)(tag & 7);
+		if (field_no <= 0)
+			goto fail;
 
-	if (ipfs_unixfs_new(outgoing) == 0) {
-		return 0;
-	}
-	struct UnixFS* result = *outgoing;
+		const unsigned char* val = incoming + pos;
+		size_t rem = incoming_size - pos;
+		size_t used = 0;
+		unsigned long long v = 0;
 
-	while(pos < incoming_size) {
-		size_t bytes_read = 0;
-		int field_no;
-		enum WireType field_type;
-		if (protobuf_decode_field_and_type(&incoming[pos], incoming_size - pos, &field_no, &field_type, &bytes_read) == 0) {
-			return 0;
-		}
-		pos += bytes_read;
-		switch(field_no) {
-			case (1): // data type (varint)
-				result->data_type = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			case (2): // bytes (length delimited)
-				retVal = protobuf_decode_length_delimited(&incoming[pos], incoming_size - pos, (char**)&(result->bytes), &(result->bytes_size), &bytes_read);
-				if (retVal == 0)
-					return 0;
-				pos += bytes_read;
-				break;
-			case (3): // file size
-				result->file_size = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			case (4): { // block sizes (linked list from varint)
-				struct UnixFSBlockSizeNode bs;
-				bs.next = NULL;
-				bs.block_size = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-				ipfs_unixfs_add_blocksize(&bs, result);
-				pos += bytes_read;
-				break;
+		switch (field_no) {
+		case 1:
+			if (field_type != WIRETYPE_VARINT || !ufs_decode_varint(val, rem, &v, &used) || v > UNIXFS_HAMT_SHARD)
+				goto fail;
+			result->data_type = (enum UnixFSDataType)v;
+			have_type = 1;
+			pos += used;
+			break;
+		case 2: {
+			if (field_type != WIRETYPE_LENGTH_DELIMITED || !ufs_decode_varint(val, rem, &v, &used) || v > rem - used)
+				goto fail;
+			free(result->bytes);
+			result->bytes = NULL;
+			result->bytes_size = (size_t)v;
+			if (v > 0) {
+				result->bytes = (unsigned char*)malloc((size_t)v);
+				if (result->bytes == NULL)
+					goto fail;
+				memcpy(result->bytes, val + used, (size_t)v);
 			}
-			case (5): // hash_type
-				result->hash_type = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			case (6): // fanout
-				result->fanout = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			case (7): // mode
-				result->mode = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-				result->has_mode = 1;
-				pos += bytes_read;
-				break;
-			case (8): { // mtime (length-delimited nested Timestamp)
-				size_t sub_len = 0;
-				unsigned long long sub_len_varint = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-				pos += bytes_read;
-				sub_len = (size_t)sub_len_varint;
-				if (sub_len > incoming_size - pos)
-					return 0;
-				if (result->mtime == NULL) {
-					result->mtime = (struct UnixFSTimestamp*)malloc(sizeof(struct UnixFSTimestamp));
-					if (result->mtime == NULL)
-						return 0;
-					result->mtime->has_fractional_nanoseconds = 0;
-				}
-				size_t sub_pos = 0;
-				while (sub_pos < sub_len) {
-					size_t sub_br = 0;
-					int sub_fn;
-					enum WireType sub_ft;
-					if (protobuf_decode_field_and_type(&incoming[pos + sub_pos], sub_len - sub_pos, &sub_fn, &sub_ft, &sub_br) == 0)
-						return 0;
-					sub_pos += sub_br;
-					switch (sub_fn) {
-						case 1:
-							result->mtime->seconds = (long long)varint_decode(&incoming[pos + sub_pos], sub_len - sub_pos, &sub_br);
-							sub_pos += sub_br;
-							break;
-						case 2:
-							if (!_decode_fixed32(&incoming[pos + sub_pos], sub_len - sub_pos, &result->mtime->fractional_nanoseconds, &sub_br))
-								return 0;
-							result->mtime->has_fractional_nanoseconds = 1;
-							sub_pos += sub_br;
-							break;
-						default:
-							// skip unknown
-							if (sub_ft == WIRETYPE_VARINT) {
-								varint_decode(&incoming[pos + sub_pos], sub_len - sub_pos, &sub_br);
-								sub_pos += sub_br;
-							} else if (sub_ft == WIRETYPE_LENGTH_DELIMITED) {
-								size_t skip_len = varint_decode(&incoming[pos + sub_pos], sub_len - sub_pos, &sub_br);
-								sub_pos += sub_br + skip_len;
-							} else if (sub_ft == WIRETYPE_32BIT) {
-								sub_pos += 4;
-							} else if (sub_ft == WIRETYPE_64BIT) {
-								sub_pos += 8;
-							}
-							break;
-					}
-				}
-				pos += sub_len;
-				break;
-			}
-			default:
-				// skip unknown field
-				if (field_type == WIRETYPE_VARINT) {
-					varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-					pos += bytes_read;
-				} else if (field_type == WIRETYPE_LENGTH_DELIMITED) {
-					size_t skip_len = varint_decode(&incoming[pos], incoming_size - pos, &bytes_read);
-					pos += bytes_read + skip_len;
-				} else if (field_type == WIRETYPE_32BIT) {
-					pos += 4;
-				} else if (field_type == WIRETYPE_64BIT) {
-					pos += 8;
-				}
-				break;
+			pos += used + (size_t)v;
+			break;
 		}
-
+		case 3:
+			if (field_type != WIRETYPE_VARINT || !ufs_decode_varint(val, rem, &v, &used))
+				goto fail;
+			result->file_size = (size_t)v;
+			pos += used;
+			break;
+		case 4: {
+			if (field_type != WIRETYPE_VARINT || !ufs_decode_varint(val, rem, &v, &used))
+				goto fail;
+			struct UnixFSBlockSizeNode bs;
+			bs.next = NULL;
+			bs.block_size = (size_t)v;
+			ipfs_unixfs_add_blocksize(&bs, result);
+			pos += used;
+			break;
+		}
+		case 5:
+			if (field_type != WIRETYPE_VARINT || !ufs_decode_varint(val, rem, &v, &used))
+				goto fail;
+			result->hash_type = v;
+			pos += used;
+			break;
+		case 6:
+			if (field_type != WIRETYPE_VARINT || !ufs_decode_varint(val, rem, &v, &used))
+				goto fail;
+			result->fanout = v;
+			pos += used;
+			break;
+		case 7:
+			if (field_type != WIRETYPE_VARINT || !ufs_decode_varint(val, rem, &v, &used))
+				goto fail;
+			result->mode = v;
+			result->has_mode = 1;
+			pos += used;
+			break;
+		case 8: {
+			if (field_type != WIRETYPE_LENGTH_DELIMITED || !ufs_decode_varint(val, rem, &v, &used) || v > rem - used)
+				goto fail;
+			if (result->mtime == NULL) {
+				result->mtime = (struct UnixFSTimestamp*)calloc(1, sizeof(struct UnixFSTimestamp));
+				if (result->mtime == NULL)
+					goto fail;
+			}
+			size_t sub_pos = 0;
+			size_t sub_len = (size_t)v;
+			const unsigned char* sub = val + used;
+			while (sub_pos < sub_len) {
+				unsigned long long stag = 0;
+				size_t snb = 0;
+				if (!ufs_decode_varint(sub + sub_pos, sub_len - sub_pos, &stag, &snb))
+					goto fail;
+				sub_pos += snb;
+				int sfn = (int)(stag >> 3);
+				enum WireType sft = (enum WireType)(stag & 7);
+				if (sfn == 1) {
+					if (sft != WIRETYPE_VARINT || !ufs_decode_varint(sub + sub_pos, sub_len - sub_pos, &v, &snb))
+						goto fail;
+					result->mtime->seconds = (long long)v;
+					sub_pos += snb;
+				} else if (sfn == 2) {
+					if (sft != WIRETYPE_32BIT || !_decode_fixed32(sub + sub_pos, sub_len - sub_pos, &result->mtime->fractional_nanoseconds, &snb))
+						goto fail;
+					result->mtime->has_fractional_nanoseconds = 1;
+					sub_pos += snb;
+				} else {
+					if (!ufs_skip_field(sub + sub_pos, sub_len - sub_pos, sft, &snb))
+						goto fail;
+					sub_pos += snb;
+				}
+			}
+			pos += used + sub_len;
+			break;
+		}
+		default:
+			if (!ufs_skip_field(val, rem, field_type, &used))
+				goto fail;
+			pos += used;
+			break;
+		}
 	}
 
+	if (!have_type)
+		goto fail;
+	*outgoing = result;
 	return 1;
+
+fail:
+	ipfs_unixfs_free(result);
+	return 0;
 }

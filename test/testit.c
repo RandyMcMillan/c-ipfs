@@ -305,6 +305,7 @@ int build_test_collection() {
 	add_test("test_dht_backoff_delay", test_dht_backoff_delay, 0); // jitter-based; flakes in CI
 	add_test("test_unixfs_encode_decode", test_unixfs_encode_decode, 3);
 	add_test("test_unixfs_encode_decode_extended", test_unixfs_encode_decode_extended, 1);
+	add_test("test_unixfs_decode_rejects_raw_text", test_unixfs_decode_rejects_raw_text, 1);
 	add_test("test_unixfs_encode_smallfile", test_unixfs_encode_smallfile, 3);
 	add_test("test_hamt_basic", test_hamt_basic, 1);
 	add_test("test_hamt_persist", test_hamt_persist, 1);

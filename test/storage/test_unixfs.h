@@ -9,7 +9,8 @@ int test_unixfs_encode_decode_extended() {
 	int retVal;
 
 	retVal = ipfs_unixfs_new(&unixfs);
-	if (!retVal) return 0;
+	if (!retVal)
+		return 0;
 	unixfs->data_type = UNIXFS_HAMT_SHARD;
 	ipfs_unixfs_set_hamt_params(unixfs, 0x22, 256);
 	ipfs_unixfs_set_mode(unixfs, 0755);
@@ -101,23 +102,22 @@ int test_unixfs_encode_smallfile() {
 	ipfs_unixfs_new(&unixfs);
 
 	unsigned char bytes[] = {
-			0x54, 0x68, 0x69, 0x73, 0x20,
-			0x69, 0x73, 0x20, 0x74, 0x65,
-			0x78, 0x74, 0x20, 0x77, 0x69,
-			0x74, 0x68, 0x69, 0x6e, 0x20,
-			0x48, 0x65, 0x6c, 0x6c, 0x6f,
-			0x57, 0x65, 0x72, 0x6c, 0x64,
-			0x2e, 0x74, 0x78, 0x74, 0x0a };
+	        0x54, 0x68, 0x69, 0x73, 0x20,
+	        0x69, 0x73, 0x20, 0x74, 0x65,
+	        0x78, 0x74, 0x20, 0x77, 0x69,
+	        0x74, 0x68, 0x69, 0x6e, 0x20,
+	        0x48, 0x65, 0x6c, 0x6c, 0x6f,
+	        0x57, 0x65, 0x72, 0x6c, 0x64,
+	        0x2e, 0x74, 0x78, 0x74, 0x0a};
 	unsigned char expected_results[] = {
-			0x08, 0x02, 0x12, 0x23,
-			0x54, 0x68, 0x69, 0x73, 0x20,
-			0x69, 0x73, 0x20, 0x74, 0x65,
-			0x78, 0x74, 0x20, 0x77, 0x69,
-			0x74, 0x68, 0x69, 0x6e, 0x20,
-			0x48, 0x65, 0x6c, 0x6c, 0x6f,
-			0x57, 0x65, 0x72, 0x6c, 0x64,
-			0x2e, 0x74, 0x78, 0x74, 0x0a
-	};
+	        0x08, 0x02, 0x12, 0x23,
+	        0x54, 0x68, 0x69, 0x73, 0x20,
+	        0x69, 0x73, 0x20, 0x74, 0x65,
+	        0x78, 0x74, 0x20, 0x77, 0x69,
+	        0x74, 0x68, 0x69, 0x6e, 0x20,
+	        0x48, 0x65, 0x6c, 0x6c, 0x6f,
+	        0x57, 0x65, 0x72, 0x6c, 0x64,
+	        0x2e, 0x74, 0x78, 0x74, 0x0a};
 
 	unixfs->bytes = (unsigned char*)malloc(35);
 	memcpy(unixfs->bytes, bytes, 35);
@@ -136,7 +136,7 @@ int test_unixfs_encode_smallfile() {
 		retVal = 0;
 	}
 
-	for(int i = 0; i < bytes_written; i++) {
+	for (int i = 0; i < bytes_written; i++) {
 		if (expected_results[i] != protobuf[i]) {
 			printf("Byte at position %d should be %02x but is %02x\n", i, expected_results[i], protobuf[i]);
 			retVal = 0;
@@ -148,14 +148,95 @@ int test_unixfs_encode_smallfile() {
 	return retVal;
 }
 
+int test_unixfs_decode_rejects_raw_text(void) {
+	const char* samples[] = {
+	        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"></head><body>hi</body></html>\n",
+	        "import { createCipfsCodec } from './cipfs-codec.mjs';\nexport default createCipfsCodec;\n",
+	        "async function loadGlue() { return import('./build/cipfs-codec-glue.mjs'); }\n",
+	};
+	for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
+		struct UnixFS* u = (struct UnixFS*)0x1;
+		if (ipfs_unixfs_protobuf_decode((unsigned char*)samples[i], strlen(samples[i]), &u) || u != NULL) {
+			fprintf(stderr, "raw text sample %zu false-positived as UnixFS\n", i);
+			if (u != (struct UnixFS*)0x1)
+				ipfs_unixfs_free(u);
+			return 0;
+		}
+	}
+
+	/* invalid enum (> UNIXFS_HAMT_SHARD), missing required Type, bad wire
+	 * type for Type, and truncated length-delimited Data must all fail */
+	const unsigned char bad_enum[] = {0x08, 0x24};
+	const unsigned char no_type[] = {0x12, 0x00};
+	const unsigned char bad_wire[] = {0x0a, 0x01, 0x02};
+	const unsigned char trunc_data[] = {0x08, 0x02, 0x12, 0x05, 'a', 'b'};
+	const unsigned char* bads[] = {bad_enum, no_type, bad_wire, trunc_data};
+	const size_t bad_lens[] = {sizeof(bad_enum), sizeof(no_type), sizeof(bad_wire), sizeof(trunc_data)};
+	for (size_t i = 0; i < 4; i++) {
+		struct UnixFS* u = NULL;
+		if (ipfs_unixfs_protobuf_decode((unsigned char*)bads[i], bad_lens[i], &u) || u != NULL) {
+			fprintf(stderr, "malformed UnixFS case %zu accepted\n", i);
+			if (u)
+				ipfs_unixfs_free(u);
+			return 0;
+		}
+	}
+
+	/* forward compatibility: unknown fields of all 4 wire types are skipped */
+	const unsigned char fwd[] = {
+	        0x08,
+	        0x02, /* Type = File */
+	        0x40,
+	        0x07, /* field 8? no: field 8 is mtime (len) — use field 9 varint: 0x48 */
+	};
+	(void)fwd;
+	const unsigned char ok_buf[] = {
+	        0x08,
+	        0x02, /* Type = File */
+	        0x48,
+	        0x07, /* field 9 varint */
+	        0x52,
+	        0x02,
+	        'h',
+	        'i', /* field 10 length-delimited */
+	        0x5d,
+	        1,
+	        2,
+	        3,
+	        4, /* field 11 fixed32 */
+	        0x61,
+	        1,
+	        2,
+	        3,
+	        4,
+	        5,
+	        6,
+	        7,
+	        8, /* field 12 fixed64 */
+	        0x12,
+	        0x02,
+	        'o',
+	        'k', /* Data = "ok" */
+	};
+	struct UnixFS* ok = NULL;
+	if (!ipfs_unixfs_protobuf_decode((unsigned char*)ok_buf, sizeof(ok_buf), &ok) || ok == NULL)
+		return 0;
+	int good = ok->data_type == UNIXFS_FILE && ok->bytes_size == 2 && memcmp(ok->bytes, "ok", 2) == 0;
+	ipfs_unixfs_free(ok);
+	return good;
+}
+
 int test_hamt_basic() {
 	struct HAMTNode* hamt = ipfs_hamt_new(0x22, 256);
-	if (!hamt) return 0;
+	if (!hamt)
+		return 0;
 
 	unsigned char hash1[32] = {0};
 	unsigned char hash2[32] = {0};
 	unsigned char hash3[32] = {0};
-	hash1[0] = 1; hash2[0] = 2; hash3[0] = 3;
+	hash1[0] = 1;
+	hash2[0] = 2;
+	hash3[0] = 3;
 
 	if (!ipfs_hamt_add(hamt, "file1.txt", hash1, 32, 100)) {
 		ipfs_hamt_free(hamt);
@@ -215,21 +296,27 @@ int test_hamt_persist() {
 	}
 
 	hamt = ipfs_hamt_new(0x22, 256);
-	if (!hamt) goto exit;
+	if (!hamt)
+		goto exit;
 
 	unsigned char hash1[32] = {0};
 	unsigned char hash2[32] = {0};
-	hash1[0] = 1; hash2[0] = 2;
+	hash1[0] = 1;
+	hash2[0] = 2;
 
-	if (!ipfs_hamt_add(hamt, "a.txt", hash1, 32, 100)) goto exit;
-	if (!ipfs_hamt_add(hamt, "b.txt", hash2, 32, 200)) goto exit;
+	if (!ipfs_hamt_add(hamt, "a.txt", hash1, 32, 100))
+		goto exit;
+	if (!ipfs_hamt_add(hamt, "b.txt", hash2, 32, 200))
+		goto exit;
 
 	size_t node_size = 0;
-	if (!ipfs_hamt_persist(hamt, local_node->repo, &node, &node_size)) goto exit;
+	if (!ipfs_hamt_persist(hamt, local_node->repo, &node, &node_size))
+		goto exit;
 
 	// verify the persisted node has HAMTShard type
 	struct UnixFS* ufs = NULL;
-	if (!ipfs_unixfs_protobuf_decode(node->data, node->data_size, &ufs)) goto exit;
+	if (!ipfs_unixfs_protobuf_decode(node->data, node->data_size, &ufs))
+		goto exit;
 	if (ufs->data_type != UNIXFS_HAMT_SHARD || ufs->hash_type != 0x22 || ufs->fanout != 256) {
 		ipfs_unixfs_free(ufs);
 		goto exit;
@@ -238,7 +325,8 @@ int test_hamt_persist() {
 
 	// verify we can retrieve it back by hash
 	struct HashtableNode* retrieved = NULL;
-	if (!ipfs_merkledag_get(node->hash, node->hash_size, &retrieved, local_node->repo)) goto exit;
+	if (!ipfs_merkledag_get(node->hash, node->hash_size, &retrieved, local_node->repo))
+		goto exit;
 	if (retrieved->head_link == NULL) {
 		ipfs_hashtable_node_free(retrieved);
 		goto exit;
@@ -247,8 +335,11 @@ int test_hamt_persist() {
 
 	retVal = 1;
 exit:
-	if (node) ipfs_hashtable_node_free(node);
-	if (hamt) ipfs_hamt_free(hamt);
-	if (local_node) ipfs_node_free(local_node);
+	if (node)
+		ipfs_hashtable_node_free(node);
+	if (hamt)
+		ipfs_hamt_free(hamt);
+	if (local_node)
+		ipfs_node_free(local_node);
 	return retVal;
 }
