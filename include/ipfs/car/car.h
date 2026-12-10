@@ -32,7 +32,7 @@
  * @returns 1 on success, 0 on failure
  */
 int ipfs_car_import(const struct FSRepo* fs_repo, FILE* input, struct Cid*** roots_out,
-		size_t* roots_len, size_t* blocks_out);
+                    size_t* roots_len, size_t* blocks_out);
 
 /***
  * Export the DAG reachable from root as a CAR v1 stream. Depth-first,
@@ -45,7 +45,7 @@ int ipfs_car_import(const struct FSRepo* fs_repo, FILE* input, struct Cid*** roo
  * @returns 1 on success, 0 on failure (missing block, unsupported codec)
  */
 int ipfs_car_export(const struct FSRepo* fs_repo, const struct Cid* root, FILE* output,
-		size_t* blocks_out);
+                    size_t* blocks_out);
 
 /***
  * Free a roots array returned by ipfs_car_import

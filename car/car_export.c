@@ -23,8 +23,7 @@
  * 1 even on a truncated varint (bytes_read == 0), which would spin forever
  * in the dag-pb link walker on a corrupt block. */
 static int car_pb_tag(const unsigned char* buf, size_t remaining,
-                      int* field_no, enum WireType* field_type, size_t* used)
-{
+                      int* field_no, enum WireType* field_type, size_t* used) {
 	if (remaining == 0 || remaining > INT_MAX)
 		return 0;
 	if (!protobuf_decode_field_and_type(buf, (int)remaining, field_no, field_type, used) ||
@@ -42,7 +41,7 @@ struct digest_set {
 };
 
 static int digest_set_init(struct digest_set* s, size_t capacity_pow2) {
-	s->slots = (unsigned char(*)[32])calloc(capacity_pow2, 32);
+	s->slots = (unsigned char (*)[32])calloc(capacity_pow2, 32);
 	s->used = (unsigned char*)calloc(capacity_pow2, 1);
 	s->capacity = (s->slots != NULL && s->used != NULL) ? capacity_pow2 : 0;
 	if (s->capacity == 0) {
@@ -214,13 +213,26 @@ static size_t car_header_build(const unsigned char* cid_bytes, size_t cid_len, u
 	if (out == NULL || (cid_bytes == NULL && cid_len > 0) || cid_len >= 0xffff)
 		return 0;
 	size_t pos = 0;
-#define CAR_PUT(b) do { if (pos >= max) return 0; out[pos++] = (b); } while (0)
-#define CAR_PUT_BYTES(p, n) do { size_t _n = (n); if (_n > max - pos) return 0; if (_n > 0) memcpy(&out[pos], (p), _n); pos += _n; } while (0)
-	CAR_PUT(0xa2);                       /* map(2) */
-	CAR_PUT(0x65);                       /* text(5) "roots" */
+#define CAR_PUT(b)                \
+	do {                      \
+		if (pos >= max)   \
+			return 0; \
+		out[pos++] = (b); \
+	} while (0)
+#define CAR_PUT_BYTES(p, n)                         \
+	do {                                        \
+		size_t _n = (n);                    \
+		if (_n > max - pos)                 \
+			return 0;                   \
+		if (_n > 0)                         \
+			memcpy(&out[pos], (p), _n); \
+		pos += _n;                          \
+	} while (0)
+	CAR_PUT(0xa2); /* map(2) */
+	CAR_PUT(0x65); /* text(5) "roots" */
 	CAR_PUT_BYTES("roots", 5);
-	CAR_PUT(0x81);                       /* array(1) */
-	CAR_PUT(0xd8);                       /* tag(42) */
+	CAR_PUT(0x81); /* array(1) */
+	CAR_PUT(0xd8); /* tag(42) */
 	CAR_PUT(0x2a);
 	/* bytes(cid_len + 1) with 0x00 identity prefix */
 	if (cid_len + 1 < 24) {
@@ -233,18 +245,18 @@ static size_t car_header_build(const unsigned char* cid_bytes, size_t cid_len, u
 		CAR_PUT((unsigned char)((cid_len + 1) >> 8));
 		CAR_PUT((unsigned char)((cid_len + 1) & 0xff));
 	}
-	CAR_PUT(0x00);                       /* identity multibase prefix */
+	CAR_PUT(0x00); /* identity multibase prefix */
 	CAR_PUT_BYTES(cid_bytes, cid_len);
-	CAR_PUT(0x67);                       /* text(7) "version" */
+	CAR_PUT(0x67); /* text(7) "version" */
 	CAR_PUT_BYTES("version", 7);
-	CAR_PUT(0x01);                       /* uint 1 */
+	CAR_PUT(0x01); /* uint 1 */
 #undef CAR_PUT_BYTES
 #undef CAR_PUT
 	return pos;
 }
 
 int ipfs_car_export(const struct FSRepo* fs_repo, const struct Cid* root, FILE* output,
-		size_t* blocks_out) {
+                    size_t* blocks_out) {
 	if (fs_repo == NULL || root == NULL || output == NULL)
 		return 0;
 	if (blocks_out != NULL)
@@ -274,13 +286,13 @@ int ipfs_car_export(const struct FSRepo* fs_repo, const struct Cid* root, FILE* 
 		return 0;
 	}
 	if (fwrite(varint_buf, 1, varint_len, output) != varint_len ||
-		fwrite(header, 1, header_len, output) != header_len) {
+	    fwrite(header, 1, header_len, output) != header_len) {
 		libp2p_logger_error("car", "export: header write failed\n");
 		return 0;
 	}
 
 	/* DFS */
-	struct cid_list stack = { NULL, 0, 0 };
+	struct cid_list stack = {NULL, 0, 0};
 	struct digest_set seen;
 	size_t nblocks = 0;
 	int ok = 1;
@@ -333,8 +345,8 @@ int ipfs_car_export(const struct FSRepo* fs_repo, const struct Cid* root, FILE* 
 			varint_len = 0;
 			varint_encode(section_len, varint_buf, sizeof(varint_buf), &varint_len);
 			if (fwrite(varint_buf, 1, varint_len, output) != varint_len ||
-				fwrite(cid_bytes, 1, cid_bytes_len, output) != cid_bytes_len ||
-				(block->data_length > 0 && fwrite(block->data, 1, block->data_length, output) != block->data_length)) {
+			    fwrite(cid_bytes, 1, cid_bytes_len, output) != cid_bytes_len ||
+			    (block->data_length > 0 && fwrite(block->data, 1, block->data_length, output) != block->data_length)) {
 				ok = 0;
 			}
 		}

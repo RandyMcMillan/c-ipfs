@@ -24,7 +24,7 @@ static int car_read_varint(FILE* input, unsigned long long* result) {
 			return i == 0 ? 0 : -1; /* clean EOF only before the first byte */
 		buf[i] = (unsigned char)c;
 		i++;
-		if (!(buf[i-1] & 0x80))
+		if (!(buf[i - 1] & 0x80))
 			break;
 		if (i >= sizeof(buf))
 			return -1;
@@ -61,11 +61,16 @@ static int cbor_arg(struct car_cbor* c, unsigned char initial, unsigned long lon
 		return 1;
 	}
 	size_t nbytes = 0;
-	if (info == 24) nbytes = 1;
-	else if (info == 25) nbytes = 2;
-	else if (info == 26) nbytes = 4;
-	else if (info == 27) nbytes = 8;
-	else return 0;
+	if (info == 24)
+		nbytes = 1;
+	else if (info == 25)
+		nbytes = 2;
+	else if (info == 26)
+		nbytes = 4;
+	else if (info == 27)
+		nbytes = 8;
+	else
+		return 0;
 	if (c->pos + nbytes > c->len)
 		return 0;
 	unsigned long long v = 0;
@@ -118,7 +123,7 @@ static int cbor_tag42(struct car_cbor* c) {
 
 /* parse the dag-cbor header: { roots: [CID...], version: 1 } in any key order */
 static int car_parse_header(const unsigned char* buf, size_t len, struct Cid*** roots_out, size_t* roots_len) {
-	struct car_cbor c = { buf, len, 0 };
+	struct car_cbor c = {buf, len, 0};
 	unsigned char ib;
 	if (!cbor_byte(&c, &ib) || (ib >> 5) != 5)
 		return 0;
@@ -229,7 +234,7 @@ static size_t car_cid_bytes_length(const unsigned char* buf, size_t len) {
 }
 
 int ipfs_car_import(const struct FSRepo* fs_repo, FILE* input, struct Cid*** roots_out,
-		size_t* roots_len, size_t* blocks_out) {
+                    size_t* roots_len, size_t* blocks_out) {
 	if (fs_repo == NULL || input == NULL)
 		return 0;
 	if (roots_out != NULL)
@@ -260,7 +265,7 @@ int ipfs_car_import(const struct FSRepo* fs_repo, FILE* input, struct Cid*** roo
 	}
 	struct Cid** roots = NULL;
 	size_t nroots = 0;
-	if (!car_parse_header(header, (size_t)header_len, &roots, &nroots)) {		/* CAR v2 starts with a 0x0202 pragma varint (0x82 0x04), which never
+	if (!car_parse_header(header, (size_t)header_len, &roots, &nroots)) { /* CAR v2 starts with a 0x0202 pragma varint (0x82 0x04), which never
 		 * parses as a CBOR map — call it out for the user's sake. */
 		if (header_len >= 2 && header[0] == 0x82 && header[1] == 0x04)
 			libp2p_logger_error("car", "import: this is a CAR v2 file; only CAR v1 is supported (kubo: ipfs dag export --car-version=1)\n");
