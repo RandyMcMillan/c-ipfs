@@ -15,12 +15,74 @@
 #include "ipfs/merkledag/node.h"
 #include "ipfs/unixfs/unixfs.h"
 
-extern char *strtok_r(char *, const char *, char **);
+extern char* strtok_r(char*, const char*, char**);
 
 // for protobuf Node (all fields optional)    data (optional bytes)      links (repeated node_link)
-enum WireType ipfs_node_message_fields[] = { WIRETYPE_LENGTH_DELIMITED, WIRETYPE_LENGTH_DELIMITED };
+enum WireType ipfs_node_message_fields[] = {WIRETYPE_LENGTH_DELIMITED, WIRETYPE_LENGTH_DELIMITED};
 // for protobuf NodeLink (all fields optional)       hash                            name                     tsize
-enum WireType ipfs_node_link_message_fields[] = { WIRETYPE_LENGTH_DELIMITED, WIRETYPE_LENGTH_DELIMITED, WIRETYPE_VARINT };
+enum WireType ipfs_node_link_message_fields[] = {WIRETYPE_LENGTH_DELIMITED, WIRETYPE_LENGTH_DELIMITED, WIRETYPE_VARINT};
+
+static int md_decode_varint(const unsigned char* buf, size_t len, unsigned long long* out, size_t* used) {
+	if (buf == NULL || len == 0)
+		return 0;
+	size_t n = 0;
+	unsigned long long v = varint_decode(buf, (int)(len > 10 ? 10 : len), &n);
+	if (n == 0 || n > len)
+		return 0;
+	*out = v;
+	*used = n;
+	return 1;
+}
+
+/* Bounds-checked length-delimited field: copies into a fresh malloc'd
+ * buffer (NUL-padded for string callers) instead of trusting an unchecked
+ * varint length (which read past raw blocks and crashed the gateway). */
+static int md_read_ld(const unsigned char* buf, size_t len, unsigned char** out, size_t* out_len, size_t* used, int nul_terminate) {
+	unsigned long long n = 0;
+	size_t nb = 0;
+	if (!md_decode_varint(buf, len, &n, &nb) || n > len - nb)
+		return 0;
+	if (nul_terminate && n == SIZE_MAX)
+		return 0;
+	unsigned char* p = (unsigned char*)calloc(1, (size_t)n + (nul_terminate ? 1 : 0) + (n == 0 && !nul_terminate ? 1 : 0));
+	if (p == NULL)
+		return 0;
+	if (n > 0)
+		memcpy(p, buf + nb, (size_t)n);
+	*out = p;
+	*out_len = (size_t)n;
+	*used = nb + (size_t)n;
+	return 1;
+}
+
+static int md_skip_field(const unsigned char* buf, size_t len, enum WireType wt, size_t* used) {
+	unsigned long long n = 0;
+	size_t nb = 0;
+	switch (wt) {
+	case WIRETYPE_VARINT:
+		if (!md_decode_varint(buf, len, &n, &nb))
+			return 0;
+		*used = nb;
+		return 1;
+	case WIRETYPE_LENGTH_DELIMITED:
+		if (!md_decode_varint(buf, len, &n, &nb) || n > len - nb)
+			return 0;
+		*used = nb + (size_t)n;
+		return 1;
+	case WIRETYPE_32BIT:
+		if (len < 4)
+			return 0;
+		*used = 4;
+		return 1;
+	case WIRETYPE_64BIT:
+		if (len < 8)
+			return 0;
+		*used = 8;
+		return 1;
+	default:
+		return 0;
+	}
+}
 
 /*====================================================================================
  * Link Functions
@@ -32,8 +94,7 @@ enum WireType ipfs_node_link_message_fields[] = { WIRETYPE_LENGTH_DELIMITED, WIR
  * @Param ahash: An Qmhash
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_node_link_create(char * name, unsigned char * ahash, size_t hash_size, struct NodeLink** node_link)
-{
+int ipfs_node_link_create(char* name, unsigned char* ahash, size_t hash_size, struct NodeLink** node_link) {
 	ipfs_node_link_new(node_link);
 	if (*node_link == NULL)
 		return 0;
@@ -51,7 +112,7 @@ int ipfs_node_link_create(char * name, unsigned char * ahash, size_t hash_size, 
 	// name
 	if (name != NULL && strlen(name) > 0) {
 		link->name = malloc(strlen(name) + 1);
-		if ( link->name == NULL) {
+		if (link->name == NULL) {
 			ipfs_node_link_free(link);
 			*node_link = NULL;
 			return 0;
@@ -85,8 +146,7 @@ int ipfs_node_link_new(struct NodeLink** node_link) {
 /* ipfs_node_link_free
  * @param node_link: Free the link you have allocated.
  */
-int ipfs_node_link_free(struct NodeLink * node_link)
-{
+int ipfs_node_link_free(struct NodeLink* node_link) {
 	if (node_link != NULL) {
 		if (node_link->hash != NULL)
 			free(node_link->hash);
@@ -182,89 +242,108 @@ int ipfs_node_link_protobuf_encode(const struct NodeLink* link, unsigned char* b
  * @returns true(1) on success
  */
 int ipfs_node_link_protobuf_decode(unsigned char* buffer, size_t buffer_length, struct NodeLink** node_link) {
+	if (node_link == NULL || (buffer == NULL && buffer_length > 0))
+		return 0;
+	*node_link = NULL;
+	if (buffer_length == 0)
+		return 0;
+
 	size_t pos = 0;
-	int retVal = 0;
 	struct NodeLink* link = NULL;
+	if (ipfs_node_link_new(&link) == 0)
+		return 0;
 
-	// allocate memory for object
-	if (ipfs_node_link_new(node_link) == 0)
-		goto exit;
-
-	link = *node_link;
-
-	while(pos < buffer_length) {
-		size_t bytes_read = 0;
-		int field_no;
-		enum WireType field_type;
-		if (protobuf_decode_field_and_type(&buffer[pos], buffer_length, &field_no, &field_type, &bytes_read) == 0) {
+	while (pos < buffer_length) {
+		unsigned long long tag = 0;
+		size_t nb = 0;
+		if (!md_decode_varint(buffer + pos, buffer_length - pos, &tag, &nb))
 			goto exit;
-		}
-		pos += bytes_read;
-		switch(field_no) {
-			case (1): { // hash: binary CID — v0 bare multihash or v1 CID
-				size_t hash_size = 0;
-				unsigned char* hash;
-				if (protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&hash, &hash_size, &bytes_read) == 0)
-					goto exit;
-				if (hash_size < 2) {
-					free(hash);
-					goto exit;
-				}
-				size_t digest_off = 2; /* v0: strip the 0x12 0x20 multihash prefix */
-				if (!(hash_size == 34 && hash[0] == 0x12 && hash[1] == 0x20) && hash[0] == 0x01) {
-					/* v1: varint(1) || varint(codec) || multihash */
-					size_t n = 0;
-					unsigned long long version = varint_decode(hash, (int)hash_size, &n);
-					if (n > 0 && version == 1) {
-						size_t pos2 = n;
-						unsigned long long codec = varint_decode(&hash[pos2], (int)(hash_size - pos2), &n);
-						if (n > 0) {
-							pos2 += n;
-							link->version = 1;
-							link->codec = (int)codec;
-							digest_off = pos2 + 2; /* assume sha2-256 multihash prefix */
-						}
+		pos += nb;
+		int field_no = (int)(tag >> 3);
+		enum WireType field_type = (enum WireType)(tag & 7);
+		if (field_no <= 0)
+			goto exit;
+
+		const unsigned char* val = buffer + pos;
+		size_t rem = buffer_length - pos;
+		size_t bytes_read = 0;
+		switch (field_no) {
+		case 1: { /* hash: binary CID — v0 bare multihash or v1 CID */
+			if (field_type != WIRETYPE_LENGTH_DELIMITED)
+				goto exit;
+			unsigned char* hash = NULL;
+			size_t hash_size = 0;
+			if (!md_read_ld(val, rem, &hash, &hash_size, &bytes_read, 0))
+				goto exit;
+			if (hash_size < 2) {
+				free(hash);
+				goto exit;
+			}
+			size_t digest_off = 2; /* v0: strip the 0x12 0x20 multihash prefix */
+			if (hash_size != 34 && hash[0] == 0x01) {
+				/* v1: varint(1) || varint(codec) || multihash */
+				unsigned long long version = 0, codec = 0;
+				size_t pos2 = 0, cn = 0;
+				if (md_decode_varint(hash, hash_size, &version, &pos2) && version == 1 &&
+				    md_decode_varint(hash + pos2, hash_size - pos2, &codec, &cn)) {
+					pos2 += cn;
+					if (pos2 + 2 <= hash_size) {
+						link->version = 1;
+						link->codec = (int)codec;
+						digest_off = pos2 + 2;
 					}
 				}
-				if (digest_off >= hash_size) {
-					free(hash);
-					goto exit;
-				}
-				link->hash_size = hash_size - digest_off;
-				link->hash = (unsigned char*)malloc(link->hash_size);
-				if (link->hash == NULL) {
-					free(hash);
-					goto exit;
-				}
-				memcpy((char*)link->hash, (char*)&hash[digest_off], link->hash_size);
+			}
+			if (digest_off >= hash_size) {
 				free(hash);
-				pos += bytes_read;
-				break;
+				goto exit;
 			}
-			case (2): { // name
-				if (protobuf_decode_string(&buffer[pos], buffer_length - pos, &link->name, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				break;
+			free(link->hash);
+			link->hash_size = hash_size - digest_off;
+			link->hash = (unsigned char*)malloc(link->hash_size);
+			if (link->hash == NULL) {
+				free(hash);
+				goto exit;
 			}
-			case (3): { // t_size
-				if (protobuf_decode_varint(&buffer[pos], buffer_length - pos, (unsigned long long*)&link->t_size, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				break;
-			}
+			memcpy(link->hash, hash + digest_off, link->hash_size);
+			free(hash);
+			pos += bytes_read;
+			break;
+		}
+		case 2: { /* name */
+			if (field_type != WIRETYPE_LENGTH_DELIMITED)
+				goto exit;
+			unsigned char* name = NULL;
+			size_t name_len = 0;
+			if (!md_read_ld(val, rem, &name, &name_len, &bytes_read, 1))
+				goto exit;
+			free(link->name);
+			link->name = (char*)name;
+			pos += bytes_read;
+			break;
+		}
+		case 3: { /* t_size */
+			unsigned long long ts = 0;
+			if (field_type != WIRETYPE_VARINT || !md_decode_varint(val, rem, &ts, &bytes_read))
+				goto exit;
+			link->t_size = (size_t)ts;
+			pos += bytes_read;
+			break;
+		}
+		default:
+			if (!md_skip_field(val, rem, field_type, &bytes_read))
+				goto exit;
+			pos += bytes_read;
+			break;
 		}
 	}
 
-	retVal = 1;
+	*node_link = link;
+	return 1;
 
 exit:
-	if (retVal == 0) {
-		if (link != NULL)
-			ipfs_node_link_free(link);
-	}
-
-	return retVal;
+	ipfs_node_link_free(link);
+	return 0;
 }
 
 /***
@@ -274,7 +353,7 @@ size_t ipfs_hashtable_node_protobuf_encode_size(const struct HashtableNode* node
 	size_t size = 0;
 	// links
 	struct NodeLink* current = node->head_link;
-	while(current != NULL) {
+	while (current != NULL) {
 		size += 11 + ipfs_node_link_protobuf_encode_size(current);
 		current = current->next;
 	}
@@ -335,60 +414,84 @@ int ipfs_hashtable_node_protobuf_encode(const struct HashtableNode* node, unsign
  */
 int ipfs_hashtable_node_protobuf_decode(unsigned char* buffer, size_t buffer_length, struct HashtableNode** node) {
 	/*
-	 * Field 1: data
-	 * Field 2: link
+	 * Field 1: data (length-delimited)
+	 * Field 2: link (length-delimited NodeLink)
+	 * Bounds-checked throughout: raw WASM/JS leaves fed to dag-pb probing
+	 * (ipfs_exporter_get_node step 1) must fail cleanly, never read OOB.
 	 */
-	size_t pos = 0;
-	int retVal = 0;
-	unsigned char* temp_buffer = NULL;
-	size_t temp_size;
-	struct NodeLink* temp_link = NULL;
-
+	if (node == NULL || (buffer == NULL && buffer_length > 0))
+		return 0;
+	*node = NULL;
 	if (buffer_length == 0)
-		goto exit;
+		return 0;
 
-	if (ipfs_hashtable_node_new(node) == 0)
-		goto exit;
+	struct HashtableNode* out = NULL;
+	if (ipfs_hashtable_node_new(&out) == 0)
+		return 0;
 
-	while(pos < buffer_length) {
-		size_t bytes_read = 0;
-		int field_no;
-		enum WireType field_type;
-		if (protobuf_decode_field_and_type(&buffer[pos], buffer_length, &field_no, &field_type, &bytes_read) == 0) {
+	size_t pos = 0;
+	int saw_known_field = 0;
+	while (pos < buffer_length) {
+		unsigned long long tag = 0;
+		size_t nb = 0;
+		if (!md_decode_varint(buffer + pos, buffer_length - pos, &tag, &nb))
 			goto exit;
+		pos += nb;
+		int field_no = (int)(tag >> 3);
+		enum WireType field_type = (enum WireType)(tag & 7);
+		if (field_no <= 0)
+			goto exit;
+
+		const unsigned char* val = buffer + pos;
+		size_t rem = buffer_length - pos;
+		size_t bytes_read = 0;
+		switch (field_no) {
+		case 1: { /* data */
+			if (field_type != WIRETYPE_LENGTH_DELIMITED)
+				goto exit;
+			unsigned char* data = NULL;
+			size_t data_size = 0;
+			if (!md_read_ld(val, rem, &data, &data_size, &bytes_read, 0))
+				goto exit;
+			free(out->data);
+			out->data = data;
+			out->data_size = data_size;
+			saw_known_field = 1;
+			pos += bytes_read;
+			break;
 		}
-		pos += bytes_read;
-		switch(field_no) {
-			case (1): { // data
-				if (protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&((*node)->data), &((*node)->data_size), &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				break;
+		case 2: { /* links */
+			if (field_type != WIRETYPE_LENGTH_DELIMITED)
+				goto exit;
+			unsigned char* temp_buffer = NULL;
+			size_t temp_size = 0;
+			if (!md_read_ld(val, rem, &temp_buffer, &temp_size, &bytes_read, 0))
+				goto exit;
+			struct NodeLink* temp_link = NULL;
+			if (ipfs_node_link_protobuf_decode(temp_buffer, temp_size, &temp_link) && temp_link != NULL) {
+				ipfs_hashtable_node_add_link(out, temp_link);
+				saw_known_field = 1;
 			}
-			case (2): {// links
-				if (protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp_buffer, &temp_size, &bytes_read) == 0)
-					goto exit;
-				pos += bytes_read;
-				if (ipfs_node_link_protobuf_decode(temp_buffer, temp_size, &temp_link)) {
-					ipfs_hashtable_node_add_link(*node, temp_link);
-				}
-				free(temp_buffer);
-				temp_buffer = NULL;
-				break;
-			}
+			free(temp_buffer);
+			pos += bytes_read;
+			break;
+		}
+		default:
+			if (!md_skip_field(val, rem, field_type, &bytes_read))
+				goto exit;
+			pos += bytes_read;
+			break;
 		}
 	}
 
-	retVal = 1;
+	if (!saw_known_field)
+		goto exit;
+	*node = out;
+	return 1;
 
 exit:
-	if (retVal == 0) {
-		ipfs_hashtable_node_free(*node);
-	}
-	if (temp_buffer != NULL)
-		free(temp_buffer);
-
-	return retVal;
+	ipfs_hashtable_node_free(out);
+	return 0;
 }
 
 /*====================================================================================
@@ -398,9 +501,8 @@ exit:
  * Creates an empty node, allocates the required memory
  * Returns a fresh new node with no data set in it.
  */
-int ipfs_hashtable_node_new(struct HashtableNode** node)
-{
-	*node = (struct HashtableNode *)malloc(sizeof(struct HashtableNode));
+int ipfs_hashtable_node_new(struct HashtableNode** node) {
+	*node = (struct HashtableNode*)malloc(sizeof(struct HashtableNode));
 	if (*node == NULL)
 		return 0;
 	(*node)->hash = NULL;
@@ -460,8 +562,7 @@ int ipfs_hashtable_node_is_directory(struct HashtableNode* node) {
  * @param cid the Cid to be copied into the Node->cached element
  * @returns true(1) on success
  */
-int ipfs_hashtable_node_set_hash(struct HashtableNode* node, const unsigned char* hash, size_t hash_size)
-{
+int ipfs_hashtable_node_set_hash(struct HashtableNode* node, const unsigned char* hash, size_t hash_size) {
 	// don't reallocate if it is the same size
 	if (node->hash != NULL && hash_size != node->hash_size) {
 		free(node->hash);
@@ -488,10 +589,8 @@ int ipfs_hashtable_node_set_hash(struct HashtableNode* node, const unsigned char
  * Sets pointers of encoded & cached to NULL /following go method
  * returns 1 on success 0 on failure
  */
-int ipfs_hashtable_node_set_data(struct HashtableNode* node, unsigned char * Data, size_t data_size)
-{
-	if(!node || !Data)
-	{
+int ipfs_hashtable_node_set_data(struct HashtableNode* node, unsigned char* Data, size_t data_size) {
+	if (!node || !Data) {
 		return 0;
 	}
 	if (node->data != NULL) {
@@ -511,10 +610,8 @@ int ipfs_hashtable_node_set_data(struct HashtableNode* node, unsigned char * Dat
  * @param Data: The data you wish to set in encoded.(unsigned char *)
  * returns 1 on success 0 on failure
  */
-int ipfs_hashtable_node_set_encoded(struct HashtableNode * N, unsigned char * Data)
-{
-	if(!N || !Data)
-	{
+int ipfs_hashtable_node_set_encoded(struct HashtableNode* N, unsigned char* Data) {
+	if (!N || !Data) {
 		return 0;
 	}
 	N->encoded = Data;
@@ -528,16 +625,15 @@ int ipfs_hashtable_node_set_encoded(struct HashtableNode * N, unsigned char * Da
  * @param Node: = The node you want to get data from. (unsigned char *)
  * Returns data of node.
  */
-unsigned char * ipfs_hashtable_node_get_data(struct HashtableNode * N)
-{
-	unsigned char * DATA;
+unsigned char* ipfs_hashtable_node_get_data(struct HashtableNode* N) {
+	unsigned char* DATA;
 	DATA = N->data;
 	return DATA;
 }
 
 struct NodeLink* ipfs_node_link_last(struct HashtableNode* node) {
 	struct NodeLink* current = node->head_link;
-	while(current != NULL) {
+	while (current != NULL) {
 		if (current->next == NULL)
 			break;
 		current = current->next;
@@ -548,7 +644,7 @@ struct NodeLink* ipfs_node_link_last(struct HashtableNode* node) {
 int ipfs_node_remove_link(struct HashtableNode* node, struct NodeLink* toRemove) {
 	struct NodeLink* current = node->head_link;
 	struct NodeLink* previous = NULL;
-	while(current != NULL && current != toRemove) {
+	while (current != NULL && current != toRemove) {
 		previous = current;
 		current = current->next;
 	}
@@ -570,10 +666,8 @@ int ipfs_node_remove_link(struct HashtableNode* node, struct NodeLink* toRemove)
  * It will take care of the links inside it.
  * @param N: the node you want to free. (struct Node *)
  */
-int ipfs_hashtable_node_free(struct HashtableNode * N)
-{
-	if(N != NULL)
-	{
+int ipfs_hashtable_node_free(struct HashtableNode* N) {
+	if (N != NULL) {
 		// remove links
 		struct NodeLink* current = N->head_link;
 		while (current != NULL) {
@@ -582,8 +676,7 @@ int ipfs_hashtable_node_free(struct HashtableNode * N)
 			N->head_link = current;
 		}
 		N->head_link = NULL;
-		if(N->hash != NULL)
-		{
+		if (N->hash != NULL) {
 			free(N->hash);
 			N->hash = NULL;
 			N->hash_size = 0;
@@ -607,10 +700,9 @@ int ipfs_hashtable_node_free(struct HashtableNode * N)
  * @param Name: (char * name) searches for link with this name
  * Returns the link struct if it's found otherwise returns NULL
  */
-struct NodeLink * ipfs_hashtable_node_get_link_by_name(struct HashtableNode * N, char * Name)
-{
+struct NodeLink* ipfs_hashtable_node_get_link_by_name(struct HashtableNode* N, char* Name) {
 	struct NodeLink* current = N->head_link;
-	while(current != NULL && strcmp(Name, current->name) != 0) {
+	while (current != NULL && strcmp(Name, current->name) != 0) {
 		current = current->next;
 	}
 	return current;
@@ -621,14 +713,10 @@ struct NodeLink * ipfs_hashtable_node_get_link_by_name(struct HashtableNode * N,
  * @param name: Name of link (char * name)
  * returns 1 on success, 0 on failure.
  */
-int ipfs_hashtable_node_remove_link_by_name(char * Name, struct HashtableNode * mynode)
-{
+int ipfs_hashtable_node_remove_link_by_name(char* Name, struct HashtableNode* mynode) {
 	struct NodeLink* current = mynode->head_link;
 	struct NodeLink* previous = NULL;
-	while( (current != NULL)
-			&& (( Name == NULL && current->name != NULL )
-			|| ( Name != NULL && current->name == NULL )
-			|| ( Name != NULL && current->name != NULL && strcmp(Name, current->name) != 0) ) ) {
+	while ((current != NULL) && ((Name == NULL && current->name != NULL) || (Name != NULL && current->name == NULL) || (Name != NULL && current->name != NULL && strcmp(Name, current->name) != 0))) {
 		previous = current;
 		current = current->next;
 	}
@@ -655,19 +743,16 @@ int ipfs_hashtable_node_remove_link_by_name(char * Name, struct HashtableNode * 
  * @param mylink: the link to add
  * @returns true(1) on success
  */
-int ipfs_hashtable_node_add_link(struct HashtableNode* node, struct NodeLink * mylink)
-{
-	if(node->head_link != NULL) {
+int ipfs_hashtable_node_add_link(struct HashtableNode* node, struct NodeLink* mylink) {
+	if (node->head_link != NULL) {
 		// add to existing by finding last one
 		struct NodeLink* current_end = node->head_link;
-		while(current_end->next != NULL) {
+		while (current_end->next != NULL) {
 			current_end = current_end->next;
 		}
 		// now we have the last one, add to it
 		current_end->next = mylink;
-	}
-	else
-	{
+	} else {
 		node->head_link = mylink;
 	}
 	return 1;
@@ -679,9 +764,8 @@ int ipfs_hashtable_node_add_link(struct HashtableNode* node, struct NodeLink * m
  * @param linksize: sizeof(the link in mylink) (size_T)
  * Returns a fresh new node with the link you specified. Has to be freed with Node_Free preferably.
  */
-int ipfs_hashtable_node_new_from_link(struct NodeLink * mylink, struct HashtableNode** node)
-{
-	*node = (struct HashtableNode *) malloc(sizeof(struct HashtableNode));
+int ipfs_hashtable_node_new_from_link(struct NodeLink* mylink, struct HashtableNode** node) {
+	*node = (struct HashtableNode*)malloc(sizeof(struct HashtableNode));
 	if (*node == NULL)
 		return 0;
 	(*node)->head_link = NULL;
@@ -701,10 +785,8 @@ int ipfs_hashtable_node_new_from_link(struct NodeLink * mylink, struct Hashtable
  * @param node a pointer to the node to be created
  * returns a node with the data you inputted.
  */
-int ipfs_hashtable_node_new_from_data(unsigned char * data, size_t data_size, struct HashtableNode** node)
-{
-	if(data)
-	{
+int ipfs_hashtable_node_new_from_data(unsigned char* data, size_t data_size, struct HashtableNode** node) {
+	if (data) {
 		if (ipfs_hashtable_node_new(node) == 0)
 			return 0;
 		return ipfs_hashtable_node_set_data(*node, data, data_size);
@@ -718,10 +800,8 @@ int ipfs_hashtable_node_new_from_data(unsigned char * data, size_t data_size, st
  * @param node a pointer to the node that will be created
  * @returns true(1) on success
  */
-int ipfs_hashtable_node_new_from_encoded(unsigned char * data, struct HashtableNode** node)
-{
-	if(data)
-	{
+int ipfs_hashtable_node_new_from_encoded(unsigned char* data, struct HashtableNode** node) {
+	if (data) {
 		if (ipfs_hashtable_node_new(node) == 0)
 			return 0;
 		(*node)->encoded = data;
@@ -735,22 +815,19 @@ int ipfs_hashtable_node_new_from_encoded(unsigned char * data, struct HashtableN
  *@Param1: The string that will be processed (eg: char * sentence = "foo/bar/bin")
  *Returns either -1 if something went wrong or the ammount of words that would be processed.
 */
-int Node_Resolve_Max_Size(char * input1)
-{
-	if(!input1)
-	{
+int Node_Resolve_Max_Size(char* input1) {
+	if (!input1) {
 		return -1; // Input is null, therefor nothing can be processed.
 	}
-	char input[strlen(input1)+1];
+	char input[strlen(input1) + 1];
 	bzero(input, strlen(input1));
 	strcpy(input, input1);
 	int num = 0;
-	char * tr;
-	char * end;
-	tr=strtok_r(input,"/",&end);
-	for(int i = 0;tr;i++)
-	{
-		tr=strtok_r(NULL,"/",&end);
+	char* tr;
+	char* end;
+	tr = strtok_r(input, "/", &end);
+	for (int i = 0; tr; i++) {
+		tr = strtok_r(NULL, "/", &end);
 		num++;
 	}
 	return num;
@@ -763,28 +840,25 @@ int Node_Resolve_Max_Size(char * input1)
  *@Returns 1 or 0, 0 if something went wrong, 1 if everything went smoothly.
 */
 
-int Node_Resolve(char ** result, char * input1)
-{
-	if(!input1)
-	{
+int Node_Resolve(char** result, char* input1) {
+	if (!input1) {
 		return 0; // Input is null, therefor nothing can be processed.
 	}
-	char input[strlen(input1)+1];
+	char input[strlen(input1) + 1];
 	bzero(input, strlen(input1));
 	strcpy(input, input1);
-	char * tr;
-	char * end;
-	tr=strtok_r(input,"/",&end);
+	char* tr;
+	char* end;
+	tr = strtok_r(input, "/", &end);
 	int retVal = 1;
-	for(int i = 0;tr;i++)
-	{
-		result[i] = (char *) malloc(strlen(tr)+1);
+	for (int i = 0; tr; i++) {
+		result[i] = (char*)malloc(strlen(tr) + 1);
 		if (result[i] != NULL) {
 			strcpy(result[i], tr);
 		} else {
 			retVal = 0;
 		}
-		tr=strtok_r(NULL,"/",&end);
+		tr = strtok_r(NULL, "/", &end);
 	}
 	return retVal;
 }
@@ -794,27 +868,23 @@ int Node_Resolve(char ** result, char * input1)
  * @param N: The node you want to get links from
  * @param path: The "foo/bar/bin" path
  */
-struct Link_Proc * Node_Resolve_Links(struct HashtableNode * N, char * path)
-{
-	if(!N || !path)
-	{
+struct Link_Proc* Node_Resolve_Links(struct HashtableNode* N, char* path) {
+	if (!N || !path) {
 		return NULL;
 	}
 	int expected_link_ammount = Node_Resolve_Max_Size(path);
-	struct Link_Proc * LProc = (struct Link_Proc *) malloc(sizeof(struct Link_Proc) + sizeof(struct NodeLink) * expected_link_ammount);
+	struct Link_Proc* LProc = (struct Link_Proc*)malloc(sizeof(struct Link_Proc) + sizeof(struct NodeLink) * expected_link_ammount);
 	if (LProc == NULL) {
 		return NULL;
 	}
 	LProc->ammount = 0;
-	char * linknames[expected_link_ammount];
+	char* linknames[expected_link_ammount];
 	Node_Resolve(linknames, path);
-	for(int i=0;i<expected_link_ammount; i++)
-	{
-		struct NodeLink * proclink;
+	for (int i = 0; i < expected_link_ammount; i++) {
+		struct NodeLink* proclink;
 		proclink = ipfs_hashtable_node_get_link_by_name(N, linknames[i]);
-		if(proclink)
-		{
-			LProc->links[i] = (struct NodeLink *)malloc(sizeof(struct NodeLink));
+		if (proclink) {
+			LProc->links[i] = (struct NodeLink*)malloc(sizeof(struct NodeLink));
 			if (LProc->links[i] != NULL) {
 				memcpy(LProc->links[i], proclink, sizeof(struct NodeLink));
 				LProc->ammount++;
@@ -828,7 +898,7 @@ struct Link_Proc * Node_Resolve_Links(struct HashtableNode * N, char * path)
 				}
 				LProc->ammount = 0;
 				free(proclink);
-				for(int k=0;k<expected_link_ammount; k++) {
+				for (int k = 0; k < expected_link_ammount; k++) {
 					free(linknames[k]);
 				}
 				free(LProc);
@@ -838,8 +908,7 @@ struct Link_Proc * Node_Resolve_Links(struct HashtableNode * N, char * path)
 		}
 	}
 	//Freeing pointer array
-	for(int i=0;i<expected_link_ammount; i++)
-	{
+	for (int i = 0; i < expected_link_ammount; i++) {
 		free(linknames[i]);
 	}
 	return LProc;
@@ -848,12 +917,9 @@ struct Link_Proc * Node_Resolve_Links(struct HashtableNode * N, char * path)
  * frees the Link_Proc struct you created.
  * @param1: Link_Proc struct (struct Link_Proc *)
  */
-void Free_Link_Proc(struct Link_Proc * LPRC)
-{
-	if(LPRC->ammount != 0)
-	{
-		for(int i=0;i<LPRC->ammount;i++)
-		{
+void Free_Link_Proc(struct Link_Proc* LPRC) {
+	if (LPRC->ammount != 0) {
+		for (int i = 0; i < LPRC->ammount; i++) {
 			ipfs_node_link_free(LPRC->links[i]);
 		}
 	}
@@ -865,19 +931,16 @@ void Free_Link_Proc(struct Link_Proc * LPRC)
  *@Param2: char sentence[] = foo/bar/bin/whatever
  *Return: 0 if failure, 1 if success
 */
-int Node_Tree(char * result, char * input1) //I don't know where you use this but here it is.
+int Node_Tree(char* result, char* input1) //I don't know where you use this but here it is.
 {
-	if(!input1)
-	{
+	if (!input1) {
 		return 0;
 	}
-	char input[strlen(input1)+1];
+	char input[strlen(input1) + 1];
 	bzero(input, strlen(input1));
 	strcpy(input, input1);
-	for(int i=0; i<strlen(input); i++)
-	{
-		if(input[i] == '/')
-		{
+	for (int i = 0; i < strlen(input); i++) {
+		if (input[i] == '/') {
 			input[i] = ' ';
 		}
 	}

@@ -279,6 +279,7 @@ int build_test_collection() {
 	add_test("test_merkledag_add_node_with_links", test_merkledag_add_node_with_links, 1);
 	add_test("test_merkledag_traverse", test_merkledag_traverse, 1);
 	add_test("test_merkledag_link_ordering", test_merkledag_link_ordering, 1);
+	add_test("test_merkledag_decode_bounds_raw_blocks", test_merkledag_decode_bounds_raw_blocks, 1);
 	// IPNS publish/resolve integration tests are flaky (non-deterministic signature
 	// verification failures on both macOS and ubuntu-latest). Keep them disabled
 	// from the default suite until the root cause is fixed.

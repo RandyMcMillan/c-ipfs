@@ -35,7 +35,7 @@ int test_merkledag_get_data() {
 	// create data for node
 	size_t binary_data_size = 256;
 	unsigned char binary_data[binary_data_size];
-	for(int i = 0; i < binary_data_size; i++) {
+	for (int i = 0; i < binary_data_size; i++) {
 		binary_data[i] = i;
 	}
 
@@ -68,7 +68,7 @@ int test_merkledag_get_data() {
 	}
 
 	// the data should be the same
-	for(int i = 0; i < results_node->data_size; i++) {
+	for (int i = 0; i < results_node->data_size; i++) {
 		if (results_node->data[i] != node1->data[i]) {
 			ipfs_hashtable_node_free(node1);
 			ipfs_hashtable_node_free(results_node);
@@ -97,7 +97,7 @@ int test_merkledag_add_data() {
 	// create data for node
 	size_t binary_data_size = 256;
 	unsigned char binary_data[binary_data_size];
-	for(int i = 0; i < binary_data_size; i++) {
+	for (int i = 0; i < binary_data_size; i++) {
 		binary_data[i] = i;
 	}
 
@@ -138,7 +138,7 @@ int test_merkledag_add_data() {
 		ipfs_hashtable_node_free(node2);
 		return 0;
 	}
-	for(int i = 0; i < node1->hash_size; i++) {
+	for (int i = 0; i < node1->hash_size; i++) {
 		if (node1->hash[i] != node2->hash[i]) {
 			printf("hash of node1 does not match node2 at position %d\n", i);
 			ipfs_hashtable_node_free(node1);
@@ -181,7 +181,7 @@ int test_merkledag_add_data() {
 	ipfs_hashtable_node_free(node2);
 	ipfs_hashtable_node_free(node3);
 	int third_add_size = os_utils_file_size("./tmp/.ipfs/datastore/data.mdb");
-	if (third_add_size == second_add_size || third_add_size < second_add_size) {// uh oh, it didn't add it
+	if (third_add_size == second_add_size || third_add_size < second_add_size) { // uh oh, it didn't add it
 		printf("Node 3 should have been added, but the file size did not change from %d.\n", third_add_size);
 		return 0;
 	}
@@ -279,9 +279,9 @@ int test_merkledag_add_node_with_links() {
 		ipfs_hashtable_node_free(node2);
 		return 0;
 	}
-	while(node1_link != NULL) {
-		for(int i = 0; i < node1_link->hash_size; i++) {
-			if(node1_link->hash[i] != node2_link->hash[i]) {
+	while (node1_link != NULL) {
+		for (int i = 0; i < node1_link->hash_size; i++) {
+			if (node1_link->hash[i] != node2_link->hash[i]) {
 				printf("Hashes do not match for node %s\n", node1_link->name);
 				ipfs_repo_fsrepo_free(fs_repo);
 				ipfs_hashtable_node_free(node1);
@@ -361,7 +361,7 @@ int test_merkledag_traverse() {
 	}
 	if (visit_count != 3 || visit_depths[0] != 0 || visit_depths[1] != 1 || visit_depths[2] != 1) {
 		printf("traverse: expected 3 nodes (0,1,1), got %d (%d,%d,%d)\n",
-			visit_count, visit_depths[0], visit_depths[1], visit_depths[2]);
+		       visit_count, visit_depths[0], visit_depths[1], visit_depths[2]);
 		ipfs_hashtable_node_free(child1);
 		ipfs_hashtable_node_free(child2);
 		ipfs_hashtable_node_free(root);
@@ -481,4 +481,85 @@ int test_merkledag_link_ordering() {
 	ipfs_hashtable_node_free(root);
 	ipfs_repo_fsrepo_free(fs_repo);
 	return ret;
+}
+
+int test_merkledag_decode_bounds_raw_blocks(void) {
+	/* Raw WASM magic followed by field-1 tag (0x0a) with a ~4GB length varint:
+	 * previously read past the buffer in protobuf_decode_length_delimited and
+	 * crashed the gateway with SIGBUS when serving a 97KB .wasm raw leaf. */
+	const unsigned char wasm_huge_ld[] = {0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x0a, 0xff, 0xff, 0xff, 0x7f};
+	struct HashtableNode* n = (struct HashtableNode*)0x1;
+	if (ipfs_hashtable_node_protobuf_decode((unsigned char*)wasm_huge_ld, sizeof(wasm_huge_ld), &n) || n != NULL) {
+		if (n != (struct HashtableNode*)0x1)
+			ipfs_hashtable_node_free(n);
+		return 0;
+	}
+
+	/* Field-2 link whose nested NodeLink hash length (32) exceeds its section */
+	const unsigned char trunc_link[] = {0x00, 0x61, 0x73, 0x6d, 0x12, 0x04, 0x0a, 0x02, 0x12, 0x20};
+	n = (struct HashtableNode*)0x1;
+	if (ipfs_hashtable_node_protobuf_decode((unsigned char*)trunc_link, sizeof(trunc_link), &n) || n != NULL) {
+		if (n != (struct HashtableNode*)0x1)
+			ipfs_hashtable_node_free(n);
+		return 0;
+	}
+
+	/* Zero tag must fail cleanly (never spin on bytes_read == 0) */
+	const unsigned char zero_tag[] = {0x00, 0x00};
+	n = (struct HashtableNode*)0x1;
+	if (ipfs_hashtable_node_protobuf_decode((unsigned char*)zero_tag, sizeof(zero_tag), &n) || n != NULL) {
+		if (n != (struct HashtableNode*)0x1)
+			ipfs_hashtable_node_free(n);
+		return 0;
+	}
+
+	/* Truncated NodeLink name */
+	unsigned char bad_name[64];
+	memset(bad_name, 0, sizeof(bad_name));
+	bad_name[0] = 0x0a;
+	bad_name[1] = 34;
+	bad_name[2] = 0x12;
+	bad_name[3] = 0x20;
+	bad_name[37] = 0x12;
+	bad_name[38] = 100;
+	bad_name[39] = 'a';
+	struct NodeLink* l = (struct NodeLink*)0x1;
+	if (ipfs_node_link_protobuf_decode(bad_name, 40, &l) || l != NULL) {
+		if (l != (struct NodeLink*)0x1)
+			ipfs_node_link_free(l);
+		return 0;
+	}
+
+	/* Valid dag-pb node with an unknown varint field before Data + Link */
+	struct NodeLink* mk = NULL;
+	if (!ipfs_node_link_new(&mk))
+		return 0;
+	mk->name = strdup("a.txt");
+	mk->hash = malloc(32);
+	memset(mk->hash, 0xab, 32);
+	mk->hash_size = 32;
+	mk->t_size = 5;
+	struct HashtableNode* src = NULL;
+	if (!ipfs_hashtable_node_new_from_data((unsigned char*)"hello", 5, &src)) {
+		ipfs_node_link_free(mk);
+		return 0;
+	}
+	ipfs_hashtable_node_add_link(src, mk);
+	size_t enc_cap = ipfs_hashtable_node_protobuf_encode_size(src) + 16;
+	unsigned char* enc = malloc(enc_cap);
+	size_t enc_len = 0;
+	int ok = enc != NULL && ipfs_hashtable_node_protobuf_encode(src, enc + 2, enc_cap - 2, &enc_len);
+	if (ok) {
+		enc[0] = 0x48;
+		enc[1] = 0x01; /* field 9 varint (unknown) */
+		struct HashtableNode* dec = NULL;
+		ok = ipfs_hashtable_node_protobuf_decode(enc, enc_len + 2, &dec) && dec != NULL &&
+		     dec->data_size == 5 && memcmp(dec->data, "hello", 5) == 0 &&
+		     dec->head_link != NULL && strcmp(dec->head_link->name, "a.txt") == 0;
+		if (dec)
+			ipfs_hashtable_node_free(dec);
+	}
+	free(enc);
+	ipfs_hashtable_node_free(src);
+	return ok;
 }
