@@ -61,9 +61,22 @@ static size_t bound_get(const unsigned char* in, size_t len, uint64_t* prev_ts,
 		return 0;
 	o += n;
 	if (enc == 0) {
+		/* infinity timestamp; the grammar still carries the prefix-
+		 * length varint (reference emits 0) — consume it and any
+		 * (nonstandard) prefix bytes so the mode byte is read next. */
+		uint64_t pl;
 		b->infinity = 1;
 		b->ts = 0;
 		b->plen = 0;
+		n = neg_varint_get(in + o, len - o, &pl);
+		if (n == 0)
+			return 0;
+		o += n;
+		if (pl > 0) {
+			if (len - o < pl)
+				return 0;
+			o += (size_t)pl;
+		}
 		return o;
 	}
 	b->infinity = 0;
@@ -169,8 +182,12 @@ static void cur_varint(struct out_cur* c, uint64_t v) {
 
 static void cur_bound(struct out_cur* c, const struct neg_bound* b) {
 	if (b->infinity) {
-		/* the reference encodes infinity as a lone zero byte: no
-		 * prefix length follows (decode matches: early return). */
+		/* encoded timestamp 0 for infinity; the Bound grammar still
+		 * carries the (zero) prefix-length varint after it — the
+		 * reference/strfry parser reads BOTH (caught by the strfry
+		 * wire differential: a lone zero makes strfry read the mode
+		 * byte as the length and fail 'parse ends prematurely'). */
+		cur_varint(c, 0);
 		cur_varint(c, 0);
 		return;
 	}

@@ -170,11 +170,15 @@ delete the entry.
   (`["NEG-OPEN", sub, filter, hex]`, `NEG-MSG`, `NEG-ERR`, `NEG-CLOSE`)
   over protocol version `0x61` — byte-format per
   hoytech/negentropy `docs/negentropy-protocol-v1.md`: varint bounds with
-  delta-encoded timestamps, infinity as a **lone zero byte** (no prefix
-  length follows), mode 0 Skip / 1 Fingerprint (SHA-256 of the LE-u256 id
-  sum ‖ varint(count), first 16 bytes) / 2 IdList, and Skip answers are
-  **materialized** so response ranges cover the peer's ranges exactly
-  (an all-skip response is the empty message = terminate).
+  delta-encoded timestamps, infinity encoded as timestamp-varint 0
+  **followed by the (zero) prefix-length varint** (the Bound grammar has
+  no infinity exception — an early "lone zero byte" deviation of ours was
+  caught by the strfry wire differential: strfry read the mode byte as the
+  length and failed "parse ends prematurely"), mode 0 Skip / 1 Fingerprint
+  (SHA-256 of the LE-u256 id sum ‖ varint(count), first 16 bytes) / 2
+  IdList, and Skip answers are **materialized** so response ranges cover
+  the peer's ranges exactly (an all-skip response is the empty message =
+  terminate).
 - **Deliberate deviations from the C++ reference (all permitted by the
   spec, which defines splitting as implementation-defined):** mismatch
   split is even-count buckets of ≤512 records (never one fingerprint
@@ -190,12 +194,17 @@ delete the entry.
   `test/nostr/test_negentropy.h` (1v1, 1200v1200 bucketed with exact
   symmetric difference, same-timestamp prefix-bound sliver, version
   downgrade); c-ipfs↔c-ipfs live two-direction sync verified
-  (fetch+push, idempotent re-sync). A wire cross-check against a real
-  strfry instance is still owed (no strfry in the CI matrix yet) —
-  until then treat strfry interop as spec-derived, not measured.
+  (fetch+push, idempotent re-sync). **Measured against live strfry**
+  (ghcr.io/hoytech/strfry, 1.1.2-150-ge96f967, docker): our client
+  completed a full NEG-OPEN/MSG exchange against the reference relay —
+  converged state, idempotent re-sync, zero parse errors after the
+  infinity-bound fix above. Both parsers validated each other's bytes
+  (the wire grammar is direction-symmetric). Not yet covered: a
+  strfry-initiated relay-to-relay sync against our server (this strfry
+  predates the `sync` subcommand) — tracked, low residual risk.
 - **Removal criteria:** n/a — this IS the compatibility surface; only the
-  "not yet measured against live strfry" caveat can be removed (by
-  running the differential against a strfry docker container).
+  strfry-initiated-sync caveat can be removed (needs a strfry with the
+  `sync` subcommand pointed at a c-ipfs relay).
 
 ## Known cross-implementation limitations
 
