@@ -138,6 +138,7 @@ int build_test_collection() {
 	add_test("test_ipld_dag_cbor_link_decode_corrupt", test_ipld_dag_cbor_link_decode_corrupt, 1);
 	add_test("test_dag_cbor_value_roundtrip", test_dag_cbor_value_roundtrip, 1);
 	add_test("test_dag_cbor_decode_strict_and_bounds", test_dag_cbor_decode_strict_and_bounds, 1);
+	add_test("test_ipld_dag_json_roundtrip", test_ipld_dag_json_roundtrip, 1);
 	add_test("test_multibase_roundtrip_and_bounds", test_multibase_roundtrip_and_bounds, 1);
 	add_test("test_util_time_rfc3339_strict", test_util_time_rfc3339_strict, 1);
 	add_test("test_util_thread_pool_multi_pool_isolation", test_util_thread_pool_multi_pool_isolation, 1);

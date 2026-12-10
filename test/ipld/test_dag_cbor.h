@@ -1,9 +1,11 @@
 #include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 
 #include "ipfs/ipld/dag_cbor.h"
+#include "ipfs/ipld/dag_json.h"
 
 int test_ipld_dag_cbor_link_encode_decode(void) {
 	int retVal = 0;
@@ -338,4 +340,41 @@ int test_dag_cbor_decode_strict_and_bounds(void) {
 exit:
 	dag_cbor_value_free(dec);
 	return retVal;
+}
+
+int test_ipld_dag_json_roundtrip(void) {
+	const char* doc =
+	        "{\"zeta\":[1,2,3],\"alpha\":\"cbor-check\",\"raw\":{\"/\":{\"$bytes\":\"aGk=\"}},"
+	        "\"link\":{\"/\":\"bafyreihlygrpzugfdllxqjqmih2lcf7eqrgmzbedsmy56i5dpngfq7ll5e\"}}";
+	uint8_t* cbor1 = NULL;
+	size_t cbor1_len = 0;
+	if (!ipfs_ipld_dag_json_to_cbor(doc, strlen(doc), &cbor1, &cbor1_len) || cbor1 == NULL)
+		return 0;
+
+	char* rendered = NULL;
+	size_t rendered_len = 0;
+	if (!ipfs_ipld_cbor_to_dag_json(cbor1, cbor1_len, &rendered, &rendered_len) || rendered == NULL) {
+		free(cbor1);
+		return 0;
+	}
+
+	uint8_t* cbor2 = NULL;
+	size_t cbor2_len = 0;
+	int ok = ipfs_ipld_dag_json_to_cbor(rendered, rendered_len, &cbor2, &cbor2_len) &&
+	         cbor2_len == cbor1_len && memcmp(cbor1, cbor2, cbor1_len) == 0;
+	if (!ok)
+		fprintf(stderr, "dag-json roundtrip mismatch: %s\n", rendered);
+
+	/* malformed base64 and non-CID links must fail closed */
+	uint8_t* bad = NULL;
+	size_t bad_len = 0;
+	const char* bad_b64 = "{\"x\":{\"/\":{\"$bytes\":\"!!!\"}}}";
+	const char* bad_link = "{\"x\":{\"/\":\"not-a-cid\"}}";
+	ok = ok && !ipfs_ipld_dag_json_to_cbor(bad_b64, strlen(bad_b64), &bad, &bad_len) && bad == NULL &&
+	     !ipfs_ipld_dag_json_to_cbor(bad_link, strlen(bad_link), &bad, &bad_len) && bad == NULL;
+
+	free(cbor1);
+	free(cbor2);
+	free(rendered);
+	return ok;
 }

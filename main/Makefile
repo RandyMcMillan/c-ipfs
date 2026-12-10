@@ -83,7 +83,7 @@ OBJS = main.o \
 	../transport/quic_transport.o ../transport/ws_transport.o ../transport/registry.o ../transport/stream_bridge.o ../transport/v2_stream_wrapper.o ../transport/noise_v2_bridge.o \
 	../transport/dnsaddr_resolver.o ../transport/swarm_dialer_v2_bridge.o \
 	../security/secio_noise_fallback.o \
-	../unixfs/unixfs.o ../unixfs/hamt.o ../ipld/dag_cbor.o \
+	../unixfs/unixfs.o ../unixfs/hamt.o ../ipld/dag_cbor.o ../ipld/dag_json.o \
 	../c-libp2p/c-protobuf/protobuf.o ../c-libp2p/c-protobuf/varint.o \
 	../util/errs.o \
 	../util/time.o \
