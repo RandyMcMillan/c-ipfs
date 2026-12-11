@@ -126,7 +126,10 @@ static int parse_map_line(const char* line, struct blossom_entry* e, int* delete
 	if ((p = strstr(line, "\"cid\":\"")) != NULL) {
 		p += 7;
 		size_t i = 0;
-		while (p[i] && p[i] != '"' && i < sizeof(e->cid) - 1) { e->cid[i] = p[i]; i++; }
+		while (p[i] && p[i] != '"' && i < sizeof(e->cid) - 1) {
+			e->cid[i] = p[i];
+			i++;
+		}
 		e->cid[i] = 0;
 	}
 	if ((p = strstr(line, "\"size\":")) != NULL)
@@ -138,7 +141,10 @@ static int parse_map_line(const char* line, struct blossom_entry* e, int* delete
 	if ((p = strstr(line, "\"type\":\"")) != NULL) {
 		p += 8;
 		size_t i = 0;
-		while (p[i] && p[i] != '"' && i < sizeof(e->type) - 1) { e->type[i] = p[i]; i++; }
+		while (p[i] && p[i] != '"' && i < sizeof(e->type) - 1) {
+			e->type[i] = p[i];
+			i++;
+		}
 		e->type[i] = 0;
 	}
 	if ((p = strstr(line, "\"uploaded\":")) != NULL)
@@ -809,11 +815,11 @@ static int is_blocked_mirror_ip(const struct sockaddr_storage* ss) {
 		return (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 &&
 		        s[6] == 0 && s[7] == 0 && s[8] == 0 && s[9] == 0 && s[10] == 0 && s[11] == 0 &&
 		        s[12] == 0 && s[13] == 0 && s[14] == 0 && (s[15] == 0 || s[15] == 1)) || /* ::/::1 */
-		       (s[0] == 0xff) ||                                                        /* multicast */
-		       (first & 0xfe00) == 0xfc00 ||                                          /* fc00::/7 */
-		       (first & 0xffc0) == 0xfe80 ||                                          /* fe80::/10 */
-		       (first & 0xffc0) == 0xfec0 ||                                          /* fec0::/10 */
-		       (s[0] == 0x20 && s[1] == 0x01 && s[2] == 0x0d && s[3] == 0xb8);       /* 2001:db8::/32 */
+		       (s[0] == 0xff) ||                                                         /* multicast */
+		       (first & 0xfe00) == 0xfc00 ||                                             /* fc00::/7 */
+		       (first & 0xffc0) == 0xfe80 ||                                             /* fe80::/10 */
+		       (first & 0xffc0) == 0xfec0 ||                                             /* fec0::/10 */
+		       (s[0] == 0x20 && s[1] == 0x01 && s[2] == 0x0d && s[3] == 0xb8);           /* 2001:db8::/32 */
 	}
 	return 1; /* unknown families are not mirrorable */
 }
