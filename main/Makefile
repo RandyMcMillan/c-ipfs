@@ -101,8 +101,11 @@ ifdef HAS_LSQUIC
 V2_OBJS += ../c-libp2p/v2/src/conn/tls.o ../c-libp2p/v2/src/net/quic_dial.o ../c-libp2p/v2/src/net/quic_listen.o
 endif
 
-$(V2_OBJS):
+$(V2_OBJS): | $(LWS_LIB)
 	$(MAKE) -C ../c-libp2p/v2
+
+$(LWS_LIB):
+	$(MAKE) -C .. libwebsockets
 
 %.o: %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CFLAGS)

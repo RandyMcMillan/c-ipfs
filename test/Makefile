@@ -98,8 +98,15 @@ identify/test_identify_v2.o: identify/test_identify_v2.c
 
 CFLAGS_V2 = -O0 -I../c-libp2p/v2/include -I../c-libp2p/include -I../include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99
 
-$(V2_OBJS):
+# Order-only on $(LWS_LIB): c-libp2p/v2's Makefile keys -DHAS_LIBWEBSOCKETS
+# off whether libwebsockets.a exists at parse time. Without this edge a clean
+# `make -C test test_v2_kubo` compiled the !HAS_LIBWEBSOCKETS stubs and then
+# failed to link nostr_relay.o (libp2p_net_ws_listener_stream_set_text).
+$(V2_OBJS): | $(LWS_LIB)
 	$(MAKE) -C ../c-libp2p/v2
+
+$(LWS_LIB):
+	$(MAKE) -C .. libwebsockets
 
 # Order-only on $(NOSTR_LIB): c-libnostr's CMake configure generates
 # c-libnostr/build/include/nostr_features.h, which nostr/*.c includes.
@@ -126,10 +133,10 @@ $(NOSTR_LIB):
 ifdef HAS_LSQUIC
 $(LSQUIC_LIB):
 	$(MAKE) -C .. lsquic
+endif
 
 $(BORINGSSL_LIB):
 	$(MAKE) -C .. boringssl
-endif
 
 # Standalone v2-stack dialer used by Kubo interop tests (avoids testit.o main).
 test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_v2_kubo.o
@@ -151,19 +158,19 @@ test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LI
 
 # c-libnostr standalone smoke test (separate binary; legacy symbols were
 # renamed to ipfs_nostr_* so libnostr.a links cleanly everywhere now)
-test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a
+test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a $(TLS_LIB_DEPS)
 	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
 
 # NIP-01 sign/verify probe for the JS (nostr-tools) interop round-trip;
 # driven by test/scripts/test_nostr_interop.sh
-test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a
+test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a $(TLS_LIB_DEPS)
 	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
 
 # signed kind-1 event generator (legacy event API) for the relay gate;
 # driven by test/scripts/test_nostr_relay.sh
 test_nostr_event_gen_OBJS = ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o
 
-test_nostr_event_gen: nostr/test_nostr_event_gen.c $(test_nostr_event_gen_OBJS) ../secp256k1/.libs/libsecp256k1.a
+test_nostr_event_gen: nostr/test_nostr_event_gen.c $(test_nostr_event_gen_OBJS) ../secp256k1/.libs/libsecp256k1.a $(TLS_LIB_DEPS)
 	$(CC) -o $@ $< $(CFLAGS) $(test_nostr_event_gen_OBJS) ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
 
 all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen test_nostr_stream_client
@@ -175,10 +182,10 @@ OPENSSL_LDFLAGS += -L/opt/homebrew/opt/openssl@3/lib
 endif
 SECP256K1_LDFLAGS = -L../secp256k1/.libs -lsecp256k1
 
-test_secp256k1_cross_openssl: crypto/test_secp256k1_cross.c
+test_secp256k1_cross_openssl: crypto/test_secp256k1_cross.c ../secp256k1/.libs/libsecp256k1.a
 	$(CC) -o $@ $< $(CFLAGS) $(OPENSSL_LDFLAGS) -lssl -lcrypto $(SECP256K1_LDFLAGS) -lpthread
 
-test_secp256k1_cross_boringssl: crypto/test_secp256k1_cross.c
+test_secp256k1_cross_boringssl: crypto/test_secp256k1_cross.c $(BORINGSSL_LIB) ../secp256k1/.libs/libsecp256k1.a
 	$(CC) -o $@ $< $(CFLAGS) -I../boringssl/include \
 		../boringssl/build-c-ipfs/libssl.a ../boringssl/build-c-ipfs/libcrypto.a \
 		$(SECP256K1_LDFLAGS) -lpthread -lz \
