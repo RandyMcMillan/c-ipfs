@@ -495,6 +495,23 @@ helia-serve: helia
 test-helia: all
 	./test/scripts/test_helia_interop.sh
 
+# WASM codec kit + browser playground (docs/wasm/index.html):
+#   make wasm-build                     build cipfs-codec.wasm (emcc or Docker) + sync docs/wasm/
+#   make wasm-serve                     build if needed + serve http://127.0.0.1:8088/ (opens browser)
+#   make wasm-serve WASM_PORT=9000 WASM_OPEN=0    custom port, no browser launch
+#   make wasm-serve REBUILD=1           force a fresh WASM build before serving
+WASM_PORT ?= 8088
+WASM_OPEN ?= 1
+wasm-build:
+	@if command -v emcc >/dev/null 2>&1; then $(MAKE) -C wasm all; \
+	elif command -v docker >/dev/null 2>&1; then $(MAKE) -C wasm docker; \
+	else echo "error: neither emcc nor docker is available to build wasm/cipfs-codec.wasm" >&2; exit 1; fi
+	cp wasm/build/cipfs-codec.wasm wasm/build/cipfs-codec-glue.mjs wasm/cipfs-codec.mjs docs/wasm/
+
+wasm-serve:
+	@if [ "$(REBUILD)" = "1" ] || [ ! -f wasm/build/cipfs-codec.wasm ] || [ ! -f docs/wasm/cipfs-codec.wasm ]; then $(MAKE) wasm-build; fi
+	python3 scripts/serve_wasm.py --port $(WASM_PORT) $(if $(filter 0,$(WASM_OPEN)),,--open)
+
 # Two-machine NAT-traversal / DCUtR test — wraps scripts/nat-test.sh
 # (procedure: docs/TESTING_REAL_NAT.md). Usage:
 #   make nat-test                                    show role usage
@@ -556,6 +573,8 @@ help:
 	@echo "  make rebuild            clean + all"
 	@echo "  make selfhost           Build then run self-host script"
 	@echo "  make webui-test         Official ipfs-webui interop test (OPEN=1 opens a browser)"
+	@echo "  make wasm-build         Build cipfs-codec.wasm (emcc or Docker) + sync docs/wasm/"
+	@echo "  make wasm-serve         Serve the WASM playground at http://127.0.0.1:8088/ (WASM_PORT, WASM_OPEN=0)"
 	@echo "  make test-all           Run every maintained suite (NETWORK=1 adds network suites)"
 	@echo "  make install            Install to PREFIX (default /usr/local) as BIN_NAME (default c-ipfs)"
 	@echo "  make uninstall          Remove the installed binary and libs"
@@ -617,7 +636,7 @@ help:
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module rust rust-test
-.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap format format-check lint hooks hooks-uninstall
+.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap format format-check lint hooks hooks-uninstall wasm-build wasm-serve
 .PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))

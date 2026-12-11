@@ -45,6 +45,28 @@ make -C wasm docker
 
 Outputs land in `wasm/build/` (`cipfs-codec.wasm`, `cipfs-codec-glue.mjs`).
 
+### Run the playground locally
+
+Build (via `emcc` or Docker), sync `docs/wasm/`, and serve the browser
+playground (CIDv1 encoder, CAR inspector, ASMap, Fractal XOR-parity repair)
+at `http://127.0.0.1:8088/`, opening your default browser:
+
+```bash
+make wasm-serve
+```
+
+Custom port without opening a browser:
+
+```bash
+make wasm-serve WASM_PORT=9000 WASM_OPEN=0
+```
+
+Force a fresh WASM rebuild before serving:
+
+```bash
+make wasm-serve REBUILD=1
+```
+
 ### Usage (Node.js ≥ 22 or browser ES module)
 
 ```javascript

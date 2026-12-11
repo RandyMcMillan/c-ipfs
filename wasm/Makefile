@@ -89,7 +89,7 @@ EMFLAGS := -O2 -std=gnu99 -Wall $(INCLUDES) -DC_IPFS_VERSION='"$(VERSION)"' \
 	-s EXPORTED_FUNCTIONS='[$(EXPORTS_JSON)]' \
 	-s EXPORTED_RUNTIME_METHODS='["UTF8ToString"]'
 
-.PHONY: all clean docker
+.PHONY: all clean docker sync-pages serve
 
 all: $(BUILD)/cipfs-codec.wasm $(BUILD)/cipfs-codec-glue.mjs
 
@@ -102,6 +102,12 @@ $(BUILD):
 
 docker:
 	docker run --rm -v $(ROOT):/src -w /src/wasm emscripten/emsdk:4.0.10 make all
+
+sync-pages: all
+	cp $(BUILD)/cipfs-codec.wasm $(BUILD)/cipfs-codec-glue.mjs cipfs-codec.mjs $(ROOT)/docs/wasm/
+
+serve: sync-pages
+	python3 $(ROOT)/scripts/serve_wasm.py --dir $(ROOT)/docs/wasm --port $(or $(PORT),8088) $(if $(filter 0,$(OPEN)),,--open)
 
 clean:
 	rm -rf $(BUILD)

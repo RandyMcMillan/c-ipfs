@@ -61,6 +61,12 @@ make helia-serve
 STRICT=1 ./test/scripts/test_helia_interop.sh
 ```
 
+Local WASM playground (`docs/wasm/`, builds via `emcc` or Docker and opens `http://127.0.0.1:8088/`):
+
+```bash
+make wasm-serve
+```
+
 `make test-helia` runs the c-ipfs ↔ Helia (JS libp2p) dial probe + relay RESERVE checks; `make helia-serve` runs the headless Helia node (`helia/`, NO_BOOTSTRAP=1); `STRICT=1` hard-gates connection persistence.
 
 Notes:
