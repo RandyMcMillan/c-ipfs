@@ -168,7 +168,7 @@ echo "PASS: A adopted the reservation"
 
 echo "== Test 2: kubo B dials A through the circuit =="
 CIRC_ADDR="/ip4/127.0.0.1/tcp/4401/p2p/$R_ID/p2p-circuit/p2p/$A_ID"
-IPFS_PATH="$ROOT_B" "$KUBO" swarm connect --api=/ip4/127.0.0.1/tcp/5115 "$CIRC_ADDR" >/dev/null 2>&1 || fail "B circuit dial"
+CONNECT_OUT=$(IPFS_PATH="$ROOT_B" "$KUBO" swarm connect --timeout=30s --api=/ip4/127.0.0.1/tcp/5115 "$CIRC_ADDR" 2>&1) || fail "B circuit dial: $CONNECT_OUT"
 sleep 2
 PONG=$(IPFS_PATH="$ROOT_B" "$KUBO" ping --api=/ip4/127.0.0.1/tcp/5115 -n 1 "$A_ID" 2>&1) || fail "B ping A: $PONG"
 echo "$PONG" | grep -q "Pong" || fail "no pong from A: $PONG"
