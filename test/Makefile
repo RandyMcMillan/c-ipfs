@@ -39,16 +39,16 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../cmd/ipfs/init.o \
 	../cmd/ipfs/dag.o \
 	../commands/argument.o ../commands/command_option.o ../commands/command.o ../commands/cli/parse.o \
-	../core/*.o \
+	$(filter-out ../core/net.o,$(patsubst %.c,%.o,$(wildcard ../core/*.c))) \
 	../ffi/ffi.o \
 	../crypto/verify.o ../crypto/verify_impl.o ../crypto/security.o \
 	../datastore/ds_helper.o ../datastore/key.o ../datastore/key_impl.o \
 	../dnslink/dnslink.o ../dnslink/dns_cache.o \
-	../exchange/bitswap/*.o \
+	$(patsubst %.c,%.o,$(wildcard ../exchange/bitswap/*.c)) \
 	../flatfs/flatfs.o \
 	../importer/importer.o ../importer/exporter.o ../importer/resolver.o ../importer/ignore.o ../importer/recursive.o ../importer/progress.o \
 	../ipld/dag_cbor.o ../ipld/dag_json.o ../ipld/fractal.o \
-	../journal/*.o \
+	$(patsubst %.c,%.o,$(wildcard ../journal/*.c)) \
 	../merkledag/merkledag.o ../merkledag/node.o ../merkledag/node_copy.o \
 	../multibase/multibase.o \
 	../namesys/base.o \
@@ -66,8 +66,8 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../pin/pin.o ../pin/pin_gc.o \
 	../pubsub/ipns_pubsub.o ../pubsub/gossipsub.o \
 	../repo/init.o \
-	../repo/fsrepo/*.o \
-	../repo/config/*.o \
+	$(filter-out ../repo/fsrepo/fs_repo_version.o,$(patsubst %.c,%.o,$(wildcard ../repo/fsrepo/*.c))) \
+	$(patsubst %.c,%.o,$(wildcard ../repo/config/*.c)) \
 	../routing/offline.o \
 	../routing/online.o \
 	../routing/k_routing.o \
@@ -150,18 +150,20 @@ test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LI
 
 # c-libnostr standalone smoke test (separate binary; legacy symbols were
 # renamed to ipfs_nostr_* so libnostr.a links cleanly everywhere now)
-test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB)
-	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
+test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a
+	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
 
 # NIP-01 sign/verify probe for the JS (nostr-tools) interop round-trip;
 # driven by test/scripts/test_nostr_interop.sh
-test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB)
-	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
+test_nostr_interop_probe: nostr/test_nostr_interop_probe.c $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a
+	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
 
 # signed kind-1 event generator (legacy event API) for the relay gate;
 # driven by test/scripts/test_nostr_relay.sh
-test_nostr_event_gen: nostr/test_nostr_event_gen.c
-	$(CC) -o $@ $< $(CFLAGS) ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
+test_nostr_event_gen_OBJS = ../nostr/event.o ../nostr/tag.o ../crypto/sha256.o ../crypto/aes.o ../crypto/base64.o ../crypto/hkdf_sha256.o ../crypto/hmac_sha256.o ../crypto/chacha20.o ../nostr/nip44.o
+
+test_nostr_event_gen: nostr/test_nostr_event_gen.c $(test_nostr_event_gen_OBJS) ../secp256k1/.libs/libsecp256k1.a
+	$(CC) -o $@ $< $(CFLAGS) $(test_nostr_event_gen_OBJS) ../secp256k1/.libs/libsecp256k1.a $(TEST_SSL_LIBS) -lpthread
 
 all: test_ipfs test_c_libnostr_standalone test_nostr_interop_probe test_nostr_event_gen test_nostr_stream_client
 
