@@ -103,47 +103,10 @@ void* ipfs_bitswap_engine_peer_request_processor_start(void* ctx) {
 			break;
 		}
 		DBG_SCOPE("bitswap_engine", "loop peer=%s conn=%d local=%d\n", libp2p_peer_id_to_string(current_peer_entry), current_peer_entry->connection_type, current_peer_entry->is_local);
-			if (current_peer_entry->connection_type == CONNECTION_TYPE_CONNECTED) {
-				struct SessionContext* sc = current_peer_entry->sessionContext;
-				if (sc == NULL || sc->default_stream == NULL) {
-					current_peer_entry->connection_type = CONNECTION_TYPE_NOT_CONNECTED;
-				} else {
-					struct Stream* stream = sc->default_stream;
-					// check the network to see if there is anything waiting for us (if the stream is idle)
-					if (libp2p_stream_try_lock(stream)) {
-						int retVal = stream->peek(sc);
-						if (retVal < 0) {
-							libp2p_logger_debug("bitswap_engine", "We thought we were connected, but Peek reported an error.\n");
-							libp2p_peer_handle_connection_error(current_peer_entry);
-						} else if (retVal > 0) {
-							libp2p_logger_debug("bitswap_engine", "%d bytes waiting on network for peer %s.\n", retVal, libp2p_peer_id_to_string(current_peer_entry));
-							struct StreamMessage* buffer = NULL;
-							if (stream->read(sc, &buffer, 1)) {
-								// handle it
-								libp2p_logger_debug("bitswap_engine", "%lu bytes read, result: [%s].\n", buffer->data_size, buffer->data);
-								int retVal = libp2p_protocol_marshal(buffer, stream, context->ipfsNode->protocol_handlers);
-								libp2p_stream_message_free(buffer);
-								did_some_processing = 1;
-								if (retVal == -1) {
-									libp2p_logger_error("bitswap_engine", "protocol_marshal tried to handle the network traffic, but failed.\n");
-									// there was a problem. Clean up
-									libp2p_peer_handle_connection_error(current_peer_entry);
-								}
-							} else {
-								libp2p_logger_error("bitswap_engine", "It was said that there was %d bytes to read, but there wasn't. Cleaning up connection.\n");
-								libp2p_peer_handle_connection_error(current_peer_entry);
-							}
-						}
-						libp2p_stream_unlock(stream);
-					}
-				}
-			} else {
-			if (current_peer_entry->is_local) {
-				//libp2p_logger_debug("bitswap_engine", "Local peer %s. Skipping.\n", current_peer_entry->id);
-			} else {
-				//libp2p_logger_debug("bitswap_engine", "We are not connected to this peer %s.\n", current_peer_entry->id);
-			}
-		}
+		/* Inbound stream reads belong to libp2p_swarm_listen (v1) and
+		 * core/v2_dispatch.c (v2). Reading default_stream here raced both
+		 * listeners, shredded msgio frames on short yamux reads, and closed
+		 * live sessions out from under the peer's Bitswap MessageSender. */
 		// attempt to get queue and process
 		struct PeerRequestEntry* entry = ipfs_bitswap_peer_request_queue_find_entry(context->peerRequestQueue, current_peer_entry);
 		if (entry != NULL) {
@@ -164,8 +127,7 @@ void* ipfs_bitswap_engine_peer_request_processor_start(void* ctx) {
 				sleep(1);
 			}
 			did_some_processing = 0;
-		}
-		else {
+		} else {
 			//libp2p_logger_debug("bitswap_engine", "Moving on to the next peer.\n");
 			current = current->next;
 		}
