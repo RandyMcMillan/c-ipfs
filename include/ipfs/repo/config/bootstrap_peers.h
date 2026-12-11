@@ -10,6 +10,10 @@
  */
 int repo_config_bootstrap_peers_retrieve(struct Libp2pVector** bootstrap_peers);
 
+/** Skip the live /dnsaddr/bootstrap.libp2p.io lookup during repo init when
+ * the caller is about to overwrite Bootstrap anyway (e.g. FFI with_config). */
+void ipfs_repo_config_set_skip_bootstrap_dns(int skip);
+
 /***
  * frees up memory caused by call to repo_config_bootstrap_peers_retrieve
  * @param list the list to free

@@ -4,8 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <netdb.h>
+#include <resolv.h>
 
 #include "ipfs/ffi/ffi.h"
+#include "ipfs/transport/dnsaddr_resolver.h"
 #include "libp2p/os/utils.h"
 
 static void rmrf(const char* path) {
@@ -877,6 +880,52 @@ int test_ffi_init_repo_with_config_port_zero(void) {
 	ipfs_ffi_node_stop(wh);
 	rmrf(wild_repo);
 	return ok;
+}
+
+static int ffi_dns_query_count = 0;
+static int ffi_counting_res_query(const char* dname, int class, int type, unsigned char* answer, int anslen) {
+	(void)dname;
+	(void)class;
+	(void)type;
+	(void)answer;
+	(void)anslen;
+	ffi_dns_query_count++;
+	return -1;
+}
+
+int test_ffi_init_repo_with_config_skips_bootstrap_dns(void) {
+	const char* empty_bs = "./tmp/test-ffi-cfg-empty-bs";
+	const char* default_bs = "./tmp/test-ffi-cfg-default-bs";
+	rmrf(empty_bs);
+	rmrf(default_bs);
+	ffi_dns_query_count = 0;
+	ipfs_dnsaddr_resolver_set_res_query(ffi_counting_res_query);
+
+	int rc_empty = ipfs_ffi_init_repo_with_config(
+	        empty_bs, "{\"Bootstrap\":[],\"Discovery\":{\"MDNS\":{\"Enabled\":false}}}");
+	int queries_empty = ffi_dns_query_count;
+	ffi_dns_query_count = 0;
+	int rc_default = ipfs_ffi_init_repo_with_config(
+	        default_bs, "{\"Discovery\":{\"MDNS\":{\"Enabled\":false}}}");
+	int queries_default = ffi_dns_query_count;
+
+	ipfs_dnsaddr_resolver_set_res_query(NULL);
+	rmrf(empty_bs);
+	rmrf(default_bs);
+
+	if (rc_empty != 0 || rc_default != 0) {
+		fprintf(stderr, "init_repo_with_config failed: %s\n", ipfs_ffi_last_error());
+		return 0;
+	}
+	if (queries_empty != 0) {
+		fprintf(stderr, "expected 0 DNS queries with Bootstrap:[], got %d\n", queries_empty);
+		return 0;
+	}
+	if (queries_default == 0) {
+		fprintf(stderr, "expected default DNS bootstrap lookup when Bootstrap omitted\n");
+		return 0;
+	}
+	return 1;
 }
 
 #endif /* TEST_FFI_H */
