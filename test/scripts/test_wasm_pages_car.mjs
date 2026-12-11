@@ -61,6 +61,17 @@ for await (const e of fs.ls(docsCid)) {
 }
 assert.ok(wasmCid, 'docs/wasm/ not found under Pages root');
 
+let pagesVersion = '';
+for await (const e of fs.ls(rootCid)) {
+  if (e.name === 'VERSION') {
+    let v = '';
+    for await (const chunk of fs.cat(e.cid)) v += Buffer.from(chunk).toString('utf8');
+    pagesVersion = v.trim();
+  }
+}
+assert.ok(pagesVersion.length > 0, 'VERSION not found under Pages root');
+await writeFile(path.join(WORK, 'pages-version.txt'), `${pagesVersion}\n`);
+
 const names = [];
 for await (const e of fs.ls(wasmCid)) {
   names.push(e.name);

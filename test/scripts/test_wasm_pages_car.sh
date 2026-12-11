@@ -60,4 +60,5 @@ if [ "$READY" != "1" ]; then
     exit 1
 fi
 
-./test/scripts/test_wasm_pages.sh --url "http://127.0.0.1:$GW_PORT/ipfs/$ROOT_CID/docs/wasm/"
+./test/scripts/test_wasm_pages.sh --url "http://127.0.0.1:$GW_PORT/ipfs/$ROOT_CID/docs/wasm/" \
+    --expect-version "$(cat "$WORK/pages-version.txt")"

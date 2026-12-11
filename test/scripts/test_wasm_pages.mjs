@@ -32,6 +32,7 @@ const opt = (name) => {
 let liveUrl = opt('--url');
 const manifestUrl = opt('--from-pages-manifest');
 const gateway = opt('--gateway');
+const expectVersion = opt('--expect-version') || VERSION;
 if (manifestUrl) {
   const res = await fetch(manifestUrl);
   assert.ok(res.ok, `fetch ${manifestUrl}: HTTP ${res.status}`);
@@ -104,9 +105,9 @@ try {
   await page.waitForFunction(
     (v) => document.getElementById('ver')?.textContent === `v${v}`,
     { timeout: 15000 },
-    VERSION,
+    expectVersion,
   );
-  console.log(`ok - browser instantiated cipfs-codec.wasm (v${VERSION})`);
+  console.log(`ok - browser instantiated cipfs-codec.wasm (v${expectVersion})`);
 
   await page.click('#encode');
   await page.waitForFunction(
