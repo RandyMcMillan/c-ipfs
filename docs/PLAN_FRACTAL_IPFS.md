@@ -1,6 +1,8 @@
 # PLAN_FRACTAL_IPFS — gnostr's fractal XOR-parity repair on the hybrid stack
 
-Status: research + design (2026-12-10).
+Status: Phase F1 shipped (`ipld/fractal.c`, `c-ipfs fractal packetize|reconstruct`,
+unit vectors, and the 5-leg MM/MR mangled-git matrix
+`test/scripts/test_fractal_parity_mm.sh`); Phase F2/F3 planned (2026-12-10).
 Reference implementation reviewed: `../gnostr/p2p/src/fractal/` (`mod.rs`,
 `fractal_ip_core.rs`, `fractal_ip_core_v2.rs`, `fractal_ip.rs`,
 `fractal_ip_v2.rs`) and `../gnostr/types/src/utils/protocol_slice_v2.rs`.
@@ -84,12 +86,15 @@ Canonical DAG-CBOR map (sorted keys per RFC 7049 §3.9):
   len(right))`; `length` records the unpadded span so odd splits and
   trailing bytes reconstruct exactly).
 - Reconstruction rules:
-  - all 3 present → verify each CID digest and verify `left XOR right ==
-    parity`; reject on mismatch;
-  - exactly 1 missing → fetch the other two, rebuild the missing bytes,
-    and verify the rebuilt block against its CID before use;
-  - 2 missing in the same sibling group → fall back to Bitswap/DHT/PIP
-    fetch for the missing CIDs (no false reconstruction).
+  - `left` and `right` present → assemble the parent from `left || right`
+    and verify its digest (parity is not required when both children
+    survive);
+  - exactly 1 of `{left, right, parity}` missing (or digest-rejected) →
+    XOR the other two (zero-padding the shorter child to
+    `max(len(left), len(right))`), verify the zero-padding tail and the
+    rebuilt block's digest over its unpadded logical length before use;
+  - 2 missing in the same sibling group with no surviving ancestor
+    parity path → fetch from Bitswap/DHT/PIP (no false reconstruction).
 
 ### 3.2 Hybrid announcement & repair flow
 
@@ -113,17 +118,47 @@ Canonical DAG-CBOR map (sorted keys per RFC 7049 §3.9):
 
 Dependencies in priority order (protocol correctness first):
 
-1. **Bitswap 1.2.0 presence semantics (next in queue):** honor
-   `WANT_TYPE_HAVE` and emit `DONT_HAVE` on misses — the explicit-absence
-   signal that both Bitswap clients and fractal repair need.
-2. **DHT K-buckets + reprovide:** keeps parity/provider records alive on
-   public networks.
-3. **Phase F1 (codec + unit tests):** `ipld/fractal.c` packetize /
-   reconstruct / verify with golden vectors (odd lengths, empty file,
-   single leaf, 1 MiB multi-level tree, corrupted parity, missing 1 vs 2
-   blocks) and `cipfs-codec.wasm` parity check.
+1. **Bitswap 1.2.0 presence semantics (shipped `60f8d41`):**
+   `WANT_TYPE_HAVE` is answered with `BlockPresence{HAVE/DONT_HAVE}`
+   (never payload), `sendDontHave=1` emits `DONT_HAVE` on misses, and an
+   inbound `HAVE` no longer drops a `WANT_TYPE_BLOCK` want.
+2. **DHT reprovide + bootstrap hygiene (shipped `bad1f55`):**
+   `ipfs_routing_kademlia_reprovide` only re-announces self-owned
+   provider records, `ipfs_routing_kademlia_bootstrap` delegates to
+   `ipfs_routing_online_bootstrap`, and the logger is NULL-safe before
+   init. (Full Kademlia K-bucket routing table remains open.)
+3. **Phase F1 (shipped):** `ipld/fractal.c` implements post-order
+   binary `xor2` packetization (`ipfs_fractal_packetize`), bottom-up
+   SHA-256-verified repair (`ipfs_fractal_repair`), strict `jsmn`
+   manifest v1 JSON (`ipfs_fractal_manifest_to_json` /
+   `ipfs_fractal_manifest_from_json`), and `c-ipfs fractal
+   packetize|reconstruct`. Defaults: 64 KiB leaves (`--leaf-size`,
+   64 B–16 MiB), `alg = "xor2"`, `version = 1`, `root_id = "r"`.
+   Golden/edge vectors cover sizes 0, 1, 63, 64, 65, 1003, 65536,
+   100003, 524288, JSON round-trip, 1-of-2 drop repair, bit-flip repair,
+   odd-split `stored_length` verification, and unrecoverable loss.
+   `test/scripts/test_fractal_parity_mm.sh` runs a 5-leg MM/MR mangled
+   git-bundle matrix (Darwin arm64, native Linux x86_64, cross-machine
+   HTTP gateway slices, Nostr kind 39079 slice exchange, and an
+   unrecoverable negative control), requiring `git fsck --strict` and
+   exact `HEAD` equality on every positive leg.
+
+   **Nested-parity resilience property:** in a balanced `xor2` tree,
+   `parent_parity = L XOR R`, so losing *both* children of one sibling
+   pair is still recoverable offline whenever the parent parity (or the
+   other subtree + parent parity) survives — repair rebuilds the missing
+   child bottom-up and verifies it against `stored_length`. A group is
+   unrecoverable offline only when fewer than 2 slices are available
+   across its covering sibling/ancestor groups (e.g. only 1 slice left
+   in the whole tree).
+
+   Manifest v1 JSON stores slices under `slices/` by `<id>.bin` (leaves
+   and parity only on disk; internal nodes carry SHA-256 + byte span).
+   Phase F2 will add the content-addressed DAG-CBOR manifest form
+   (§3.1) so slices are CIDv1 `raw` blocks inside Bitswap/CAR.
 4. **Phase F2 (CLI + CAR + gateway):** `c-ipfs add --fractal` / `cat`
-   transparent repair + CAR export of parity DAGs.
+   transparent repair, DAG-CBOR parity nodes, and CAR export of parity
+   DAGs + `cipfs-codec.wasm` parity check.
 5. **Phase F3 (Nostr PIP + ASMap placement + git fsck gate):** PIP parity
    slices, ASN-diverse placement in the relay swarm, and `git fsck
    --strict` verification for reconstructed repos.

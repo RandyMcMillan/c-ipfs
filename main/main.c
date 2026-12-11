@@ -15,6 +15,7 @@
 #include "ipfs/cmd/ipfs/id.h"
 #include "ipfs/cmd/ipfs/get.h"
 #include "ipfs/cmd/ipfs/dag.h"
+#include "ipfs/cmd/ipfs/fractal.h"
 #include "ipfs/cmd/ipfs/tui.h"
 #include "ipfs/cmd/ipfs/watch.h"
 #include "ipfs/cmd/ipfs/nostr.h"
@@ -42,6 +43,7 @@ static void print_help(FILE* out) {
 	fprintf(out, "  log <dir|cid> Walk the commit history (oneline)\n");
 	fprintf(out, "  checkout <cid|/ipns/name> <dir>  Recreate a committed tree\n");
 	fprintf(out, "  dag           CAR import/export; dag put/get (dag-cbor, kubo-parity)\n");
+	fprintf(out, "  fractal       XOR-parity packetize / mangled-data reconstruct\n");
 	/* "tui" verb disabled — see the dispatch in parse_args */
 	/* fprintf(out, "  tui           Live node dashboard\n"); */
 	fprintf(out, "  get <hash>    Download an IPFS object\n");
@@ -137,6 +139,7 @@ void strip_quotes(int argc, char** argv) {
 #define COMMIT 24
 #define LOG 25
 #define CHECKOUT 26
+#define FRACTAL 27
 
 /**
  * Find out if this command line argument is part of a switch
@@ -215,6 +218,11 @@ static int print_verb_help(const char* verb) {
 		{ "dag",
 "USAGE\n  c-ipfs dag import <file.car|->\n  c-ipfs dag export <cid>\n\n"
 "  CAR v1 import/export, kubo-compatible both directions.\n" },
+		{ "fractal",
+"USAGE\n  c-ipfs fractal packetize <input-file|-> --out-dir <dir> [--leaf-size <bytes>]\n"
+"  c-ipfs fractal reconstruct <manifest.json> --slices <dir> --out <output-file|->\n\n"
+"  Binary XOR-parity tree with SHA-256-verified manifest; rebuilds any\n"
+"  single missing or mangled slice per sibling pair locally.\n" },
 		{ "pubsub",
 "USAGE\n  c-ipfs pubsub pub <peer-multiaddr> <topic> <msg>\n"
 "  c-ipfs pubsub sub <peer-multiaddr> <topic> [secs]\n\n"
@@ -332,6 +340,9 @@ int parse_arguments(int argc, char** argv) {
 	}
 	if (strcmp("dag", argv[index]) == 0) {
 		return DAG;
+	}
+	if (strcmp("fractal", argv[index]) == 0) {
+		return FRACTAL;
 	}
 	/* 'tui' verb disabled (designer, 2026-12-09): the C tuibox dashboard
 	 * stays in the tree — FROZEN, unreachable from the CLI. The ratatui
@@ -480,6 +491,9 @@ int main(int argc, char** argv) {
 				break;
 			case (DAG):
 				retVal = ipfs_dag(argc, argv);
+				break;
+			case (FRACTAL):
+				retVal = ipfs_fractal(argc, argv);
 				break;
 			/*
 			case (TUI):

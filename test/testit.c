@@ -38,6 +38,7 @@
 #include "namesys/test_namesys.h"
 #include "pin/test_pin.h"
 #include "ipld/test_dag_cbor.h"
+#include "ipld/test_fractal.h"
 #include "pubsub/test_ipns_pubsub.h"
 #include "crypto/test_crypto_verify.h"
 #include "crypto/test_sha256_cross.h"
@@ -140,6 +141,8 @@ int build_test_collection() {
 	add_test("test_dag_cbor_value_roundtrip", test_dag_cbor_value_roundtrip, 1);
 	add_test("test_dag_cbor_decode_strict_and_bounds", test_dag_cbor_decode_strict_and_bounds, 1);
 	add_test("test_ipld_dag_json_roundtrip", test_ipld_dag_json_roundtrip, 1);
+	add_test("test_fractal_packetize_repair_vectors", test_fractal_packetize_repair_vectors, 1);
+	add_test("test_fractal_mangled_slice_and_unrecoverable_pair", test_fractal_mangled_slice_and_unrecoverable_pair, 1);
 	add_test("test_multibase_roundtrip_and_bounds", test_multibase_roundtrip_and_bounds, 1);
 	add_test("test_util_time_rfc3339_strict", test_util_time_rfc3339_strict, 1);
 	add_test("test_util_thread_pool_multi_pool_isolation", test_util_thread_pool_multi_pool_isolation, 1);
