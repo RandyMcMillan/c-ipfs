@@ -122,6 +122,14 @@ $(NOSTR_LIB):
 ../secp256k1/.libs/libsecp256k1.a:
 	$(MAKE) -C .. secp256k1
 
+ifdef HAS_LSQUIC
+$(LSQUIC_LIB):
+	$(MAKE) -C .. lsquic
+
+$(BORINGSSL_LIB):
+	$(MAKE) -C .. boringssl
+endif
+
 # Standalone v2-stack dialer used by Kubo interop tests (avoids testit.o main).
 test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_v2_kubo.o
 
