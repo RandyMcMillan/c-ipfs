@@ -25,10 +25,21 @@ PID_R=""; PID_A=""; PID_B=""
 
 fail() {
     echo "FAIL: $1" >&2
-    echo "--- R (relay) tail ---" >&2; grep -E "relay|RESERVE|CONNECT|stop" "$LOG_R" 2>/dev/null | tail -8 >&2 || true
-    echo "--- A (c-ipfs reserver) tail ---" >&2; grep -E "relay|autorelay|RESERVE|circuit|stop|v2_listen|Noise|Identify" "$LOG_A" 2>/dev/null | tail -15 >&2 || true
-    echo "--- B (kubo dialer) tail ---" >&2; tail -n 8 "$LOG_B" 2>/dev/null >&2 || true
+    echo "--- R (relay) log tail (raw) ---" >&2; tail -n 30 "$LOG_R" 2>/dev/null >&2 || true
+    echo "--- A (c-ipfs reserver) log tail (raw) ---" >&2; tail -n 40 "$LOG_A" 2>/dev/null >&2 || true
+    echo "--- B (kubo dialer) log tail (raw) ---" >&2; tail -n 15 "$LOG_B" 2>/dev/null >&2 || true
     exit 1
+}
+
+wait_swarm_port() { # port, label
+    local port="$1" label="$2" i
+    for i in $(seq 1 60); do
+        if python3 -c "import socket; s=socket.create_connection(('127.0.0.1', $port), 0.5); s.close()" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.25
+    done
+    fail "$label swarm port $port did not accept TCP within 15s"
 }
 
 cleanup() {
@@ -82,10 +93,12 @@ EOF
 
 IPFS_PATH="$ROOT_R" "$CIPFS" daemon >"$LOG_R" 2>&1 & PID_R=$!
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_R" 2>/dev/null && break; sleep 0.5; done
+wait_swarm_port 4405 "R"
 
 # A: c-ipfs reserver; autorelay reserves on R (from config) at startup.
 IPFS_PATH="$ROOT_A" DEBUG_relay=true "$CIPFS" daemon >"$LOG_A" 2>&1 & PID_A=$!
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_A" 2>/dev/null && break; sleep 0.5; done
+wait_swarm_port 4406 "A"
 
 IPFS_PATH="$ROOT_B" "$KUBO" daemon >"$LOG_B" 2>&1 & PID_B=$!
 for i in $(seq 1 90); do
