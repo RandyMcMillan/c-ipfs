@@ -210,5 +210,7 @@ echo "Fractal slice fetch           : ${FRACTAL_FETCH_MS} ms (${FETCHED_SLICES}/
 echo "Fractal local XOR repair      : ${FRACTAL_REPAIR_MS} ms (rebuilt ${SKIPPED_COUNT} withheld leaves (1/3), exact SHA-256)"
 echo "IPFS absent-CID wait (8s cap) : ${MISSING_IPFS_MS} ms (fails without another provider)"
 echo "Fractal missing-leaf recovery : ${FRACTAL_REPAIR_MS} ms (0 network round trips)"
+echo "Note: the c-ipfs gateway sends 'Connection: close' (core/api.c), so each of the"
+echo "64 file GETs vs ${FETCHED_SLICES} slice GETs pays a separate WAN TCP handshake."
 echo "==================================================================================="
 echo "ALL FRACTAL BENCHMARK CHECKS PASSED"

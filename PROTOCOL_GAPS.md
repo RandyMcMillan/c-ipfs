@@ -189,7 +189,7 @@
 
 ### 18. HTTP Gateway
 - **Status (2026-12-02):** `done (core)` — the daemon now binds a **dedicated gateway listener** on `Addresses.Gateway` (`core/gateway.c`, started from `core/daemon.c`): the previously in-process-only handler (`api_serve_gateway_internal`, core/api.c) serves `/ipfs/<cid>` and `/ipns/<name>` GET/HEAD with Range/206/416, content-type, CORS, and DNSLink on the classic gateway port. Verified live: plain GET, `Range: bytes=0-6` -> 206 + partial body, HEAD -> 200 with headers. Graceful skip when the port is taken or Gateway is unconfigured.
-- **Remaining polish:** directory listings (HTML index rendering), trustless-gateway headers (`?format=car` etc.), subdomain gateway style.
+- **Remaining polish:** directory listings (HTML index rendering), trustless-gateway headers (`?format=car` etc.), subdomain gateway style, **HTTP/1.1 keep-alive** (`api_serve_gateway_internal` in `core/api.c` hardcodes `Connection: close` on every response — measured on the BPro↔`syd1` Sydney WAN in `bench_fractal_vs_ipfs.sh`: 1,024 × 64 KiB slice GETs took 130.6s vs 18.0s for 64 × 512 KiB file GETs at equal 32 MiB, dominated by per-request TCP handshakes).
 - **Files:** `core/gateway.c` (listener), `core/api.c` (handler), `core/daemon.c` (wiring)
 - **Complexity:** Medium (core done)
 
