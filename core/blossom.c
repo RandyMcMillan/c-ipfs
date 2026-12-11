@@ -510,28 +510,12 @@ static int serve_blob(int fd, const struct IpfsNode* node, const char* sha_hex,
 			ipfs_cid_free(cid);
 			return 1;
 		}
-		/* pin-on-fetch (relay-swarm phase 5): local miss — ask the
-		 * bitswap network for the CIDv1-raw block (any blossom node
-		 * that accepted the upload stores it raw). A successful fetch
-		 * is written into the local blockstore: the consumer becomes
-		 * a replica, which is the whole decentralized-CDN behavior.
-		 * Offline nodes skip this (exchange stays NULL). */
-		if (node->exchange != NULL && node->exchange->GetBlock != NULL) {
-			struct Block* fb = NULL;
-			if (node->exchange->GetBlock(node->exchange, cid, &fb) && fb != NULL) {
-				size_t pinned = 0;
-				ipfs_blockstore_put(node->blockstore->blockstoreContext, fb, &pinned);
-				http_reply(fd, 200, "OK", ctype, (const char*)fb->data, fb->data_length,
-				           head_only);
-				ipfs_block_free(fb);
-				ipfs_cid_free(cid);
-				return 1;
-			}
-		}
-		ipfs_cid_free(cid);
 	}
 
-	/* unixfs path: export via the map's base58 cid, then stream the file */
+	/* unixfs path: export via the map's base58 cid, then stream the file.
+	 * Must precede pin-on-fetch: a chunked blob's sha256 is its dag-pb root,
+	 * not a raw leaf, so asking Bitswap for the CIDv1-raw form parks for the
+	 * full GetBlock timeout before ever reading our local chunks. */
 	if (map_e != NULL && map_e->cid[0]) {
 		char tmp[600];
 		snprintf(tmp, sizeof(tmp), "%s/nostr/serve-XXXXXX", node->repo->path);
@@ -574,6 +558,28 @@ static int serve_blob(int fd, const struct IpfsNode* node, const char* sha_hex,
 		}
 		unlink(tmp);
 		return 1;
+	}
+
+	/* pin-on-fetch (relay-swarm phase 5): unmapped local miss — ask the
+	 * bitswap network for the CIDv1-raw block (any blossom node
+	 * that accepted the upload stores it raw). A successful fetch
+	 * is written into the local blockstore: the consumer becomes
+	 * a replica, which is the whole decentralized-CDN behavior.
+	 * Offline nodes skip this (exchange stays NULL). */
+	if (cid != NULL) {
+		if (node->exchange != NULL && node->exchange->GetBlock != NULL) {
+			struct Block* fb = NULL;
+			if (node->exchange->GetBlock(node->exchange, cid, &fb) && fb != NULL) {
+				size_t pinned = 0;
+				ipfs_blockstore_put(node->blockstore->blockstoreContext, fb, &pinned);
+				http_reply(fd, 200, "OK", ctype, (const char*)fb->data, fb->data_length,
+				           head_only);
+				ipfs_block_free(fb);
+				ipfs_cid_free(cid);
+				return 1;
+			}
+		}
+		ipfs_cid_free(cid);
 	}
 	return 0;
 }
