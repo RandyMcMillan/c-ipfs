@@ -17,7 +17,7 @@
  * @returns a new struct BitswapEngine
  */
 struct BitswapEngine* ipfs_bitswap_engine_new() {
-	struct BitswapEngine* engine = (struct BitswapEngine*) malloc(sizeof(struct BitswapEngine));
+	struct BitswapEngine* engine = (struct BitswapEngine*)malloc(sizeof(struct BitswapEngine));
 	if (engine != NULL) {
 		engine->shutting_down = 0;
 	}
@@ -54,7 +54,7 @@ void* ipfs_bitswap_engine_wantlist_processor_start(void* ctx) {
 			} else if (item->attempts > 10) {
 				// we have tried too many times
 				for (size_t i = 0; i < item->sessionsRequesting->total; i++) {
-					struct WantListSession* curr_session = (struct WantListSession*) libp2p_utils_vector_get(item->sessionsRequesting, i);
+					struct WantListSession* curr_session = (struct WantListSession*)libp2p_utils_vector_get(item->sessionsRequesting, i);
 					if (curr_session->type != WANTLIST_SESSION_TYPE_ENGINE)
 						ipfs_bitswap_wantlist_queue_remove(context->localWantlist, item->cid, curr_session);
 				}
