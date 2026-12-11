@@ -556,10 +556,10 @@ mm-fractal: main
 	./test/scripts/test_fractal_parity_mm.sh
 
 mm-fractal-bin: main
-	RELEASE_TAG="$(or $(RELEASE_TAG),v0.6.0)" ./test/scripts/test_fractal_binary_mm.sh
+	RELEASE_TAG="$(or $(RELEASE_TAG),v0.6.1)" ./test/scripts/test_fractal_binary_mm.sh
 
 mm-fractal-car: main
-	RELEASE_TAG="$(or $(RELEASE_TAG),v0.6.0)" ./test/scripts/test_fractal_car_nostr.sh
+	RELEASE_TAG="$(or $(RELEASE_TAG),v0.6.1)" ./test/scripts/test_fractal_car_nostr.sh
 
 mm-bench-fractal: main
 	./test/scripts/bench_fractal_vs_ipfs.sh
