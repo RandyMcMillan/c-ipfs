@@ -13,7 +13,7 @@ export CURL_HOME=${CURL_HOME:-/nonexistent}
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"
 IPFS_BIN="${IPFS_BIN:-$ROOT/main/ipfs}"
-RELEASE_TAG="${RELEASE_TAG:-v0.6.2}"
+RELEASE_TAG="${RELEASE_TAG:-v0.6.3}"
 VER="${RELEASE_TAG#v}"
 REPO="${RELEASE_REPO:-RandyMcMillan/c-ipfs}"
 M1_SSH="${M1_SSH:-git@192.168.1.75}"
