@@ -75,6 +75,13 @@ if wait_for_log "$RA/daemon.log" "connected to LAN peer" 20 || wait_for_log "$RB
 else
     echo "--- A log tail:"; tail -5 "$RA/daemon.log"
     echo "--- B log tail:"; tail -5 "$RB/daemon.log"
+    # GitHub-hosted macOS runners have no multicast route (sendto 224.0.0.251
+    # fails with EHOSTUNREACH). Skip only when multicast itself is unroutable;
+    # on any multicast-capable host the discovery gate above stays strict.
+    if grep -q "query send failed: No route to host" "$RA/daemon.log" "$RB/daemon.log" 2>/dev/null; then
+        echo "SKIP: host has no multicast route (mDNS sendto returned EHOSTUNREACH)"
+        exit 0
+    fi
     fail "no mDNS discovery within 20s"
 fi
 for p in $PIDS; do kill -9 "$p" 2>/dev/null || true; done; PIDS=""

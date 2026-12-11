@@ -68,7 +68,7 @@ upload_one() { # $1=file -> echoes the sha256 on success
 import json
 d = json.load(open('/tmp/blossom_resp.json'))
 assert d['sha256'] == '$sha', 'descriptor sha mismatch'
-assert d['size'] == $(stat -f %z "$f"), 'descriptor size mismatch'
+assert d['size'] == $(wc -c < "$f" | tr -d '[:space:]'), 'descriptor size mismatch'
 " || return 1
     echo "$sha"
 }
