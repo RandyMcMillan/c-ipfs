@@ -38,11 +38,10 @@ trap cleanup EXIT
 
 now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
 
-echo "== generating deterministic 32 MiB folder (64 x 512 KiB files)"
-mkdir -p "$WORK/tree"
-python3 - "$WORK/tree" <<'PYEOF'
-import os, random, sys
-root = sys.argv[1]
+echo "== generating deterministic 32 MiB folder locally and on $DROPLET_SSH (no 64 MiB WAN upload)"
+cat > "$WORK/gen_tree.py" <<'PYEOF'
+import io, os, random, sys, tarfile
+root, tar_path = sys.argv[1], sys.argv[2]
 for d in range(8):
     sub = os.path.join(root, f'dir_{d:02d}')
     os.makedirs(sub, exist_ok=True)
@@ -50,13 +49,27 @@ for d in range(8):
         rng = random.Random(1000 + d * 16 + f)
         with open(os.path.join(sub, f'file_{f:02d}.bin'), 'wb') as out:
             out.write(rng.randbytes(512 * 1024))
+with tarfile.open(tar_path, 'w', format=tarfile.USTAR_FORMAT) as tf:
+    for d in range(8):
+        rel_dir = f'dir_{d:02d}'
+        di = tarfile.TarInfo(rel_dir)
+        di.type, di.mode, di.mtime = tarfile.DIRTYPE, 0o755, 0
+        tf.addfile(di)
+        for f in range(8):
+            name = f'file_{f:02d}.bin'
+            data = open(os.path.join(root, rel_dir, name), 'rb').read()
+            ti = tarfile.TarInfo(f'{rel_dir}/{name}')
+            ti.size, ti.mode, ti.mtime = len(data), 0o644, 0
+            tf.addfile(ti, io.BytesIO(data))
 PYEOF
-tar -cf "$WORK/tree.tar" -C "$WORK" tree
+python3 "$WORK/gen_tree.py" "$WORK/tree" "$WORK/tree.tar"
 WANT_TAR_SHA=$(shasum -a 256 "$WORK/tree.tar" | awk '{print $1}')
 
-echo "== staging folder on $DROPLET_SSH (add -r + Fractal packetize + raw block/put of surviving slices)"
+echo "== staging sources on $DROPLET_SSH (add -r + Fractal packetize + raw block/put of surviving slices)"
 ssh -o ConnectTimeout=8 "$DROPLET_SSH" "rm -rf '$REMOTE_DIR' && mkdir -p '$REMOTE_DIR/repo' '$REMOTE_DIR/src/include/ipfs/ipld' '$REMOTE_DIR/src/include/ipfs/repo/fsrepo' '$REMOTE_DIR/src/include/libp2p/crypto' '$REMOTE_DIR/pack/slices'"
-tar -cf - -C "$WORK" tree tree.tar | ssh -o ConnectTimeout=30 "$DROPLET_SSH" "tar -xf - -C '$REMOTE_DIR'"
+ssh -o ConnectTimeout=8 "$DROPLET_SSH" "cat > '$REMOTE_DIR/gen_tree.py'" < "$WORK/gen_tree.py"
+REMOTE_TAR_SHA=$(ssh -o ConnectTimeout=30 "$DROPLET_SSH" "python3 '$REMOTE_DIR/gen_tree.py' '$REMOTE_DIR/tree' '$REMOTE_DIR/tree.tar' && sha256sum '$REMOTE_DIR/tree.tar' | awk '{print \$1}'")
+[ "$REMOTE_TAR_SHA" = "$WANT_TAR_SHA" ] || { echo "FAIL: remote fixture sha256 $REMOTE_TAR_SHA != $WANT_TAR_SHA"; exit 1; }
 for pair in "test/scripts/fractal_remote.c:fractal_remote.c" \
             "ipld/fractal.c:fractal.c" "include/ipfs/ipld/fractal.h:include/ipfs/ipld/fractal.h" \
             "repo/fsrepo/jsmn.c:jsmn.c" "include/ipfs/repo/fsrepo/jsmn.h:include/ipfs/repo/fsrepo/jsmn.h" \
