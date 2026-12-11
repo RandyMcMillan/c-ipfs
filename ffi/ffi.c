@@ -1130,12 +1130,22 @@ char* ipfs_ffi_nostr_event_sign(const char* sk, const char* content, int kind) {
 	ipfs_nostr_event_init(ev);
 	ev->kind = kind;
 	memcpy(ev->pubkey, key.pubkey, 32);
-	if (content) {
-		strncpy(ev->content, content, sizeof(ev->content) - 1);
-		ev->content[sizeof(ev->content) - 1] = '\0';
+	if (content && !ipfs_nostr_event_set_content(ev, content)) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("content exceeds %d-byte limit", NOSTR_STORE_MAX_EVENT);
+		return NULL;
 	}
-	unsigned char commit_buf[32768];
-	if (!ipfs_nostr_event_commit(ev, commit_buf, sizeof(commit_buf))) {
+	unsigned char* commit_buf = malloc(NOSTR_STORE_MAX_EVENT + 1);
+	if (commit_buf == NULL) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("out of memory");
+		return NULL;
+	}
+	int committed = ipfs_nostr_event_commit(ev, commit_buf, NOSTR_STORE_MAX_EVENT + 1);
+	free(commit_buf);
+	if (!committed) {
 		free(ev);
 		ipfs_nostr_context_free(ctx);
 		set_error("event commit failed");
@@ -1196,9 +1206,11 @@ char* ipfs_ffi_nostr_note(const char* sk, const char* content, int kind, const c
 	ipfs_nostr_event_init(ev);
 	ev->kind = kind;
 	memcpy(ev->pubkey, key.pubkey, 32);
-	if (content) {
-		strncpy(ev->content, content, sizeof(ev->content) - 1);
-		ev->content[sizeof(ev->content) - 1] = '\0';
+	if (content && !ipfs_nostr_event_set_content(ev, content)) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("content exceeds %d-byte limit", NOSTR_STORE_MAX_EVENT);
+		return NULL;
 	}
 	if (tags_json && tags_json[0] == '[') {
 		jsmn_parser p;
@@ -1237,8 +1249,16 @@ char* ipfs_ffi_nostr_note(const char* sk, const char* content, int kind, const c
 			}
 		}
 	}
-	unsigned char commit_buf[32768];
-	if (!ipfs_nostr_event_commit(ev, commit_buf, sizeof(commit_buf))) {
+	unsigned char* commit_buf = malloc(NOSTR_STORE_MAX_EVENT + 1);
+	if (commit_buf == NULL) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("out of memory");
+		return NULL;
+	}
+	int committed = ipfs_nostr_event_commit(ev, commit_buf, NOSTR_STORE_MAX_EVENT + 1);
+	free(commit_buf);
+	if (!committed) {
 		free(ev);
 		ipfs_nostr_context_free(ctx);
 		set_error("event commit failed");

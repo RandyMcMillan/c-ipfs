@@ -347,6 +347,7 @@ int build_test_collection() {
 	add_test("test_nostr_client_rx_framing", test_nostr_client_rx_framing, 3);
 	add_test("test_nip01_neg_open_filtered", test_nip01_neg_open_filtered, 3);
 	add_test("test_nostr_store", test_nostr_store, 1);
+	add_test("test_nostr_event_large_content_roundtrip", test_nostr_event_large_content_roundtrip, 1);
 	add_test("test_transport_stream_struct_size", test_transport_stream_struct_size, 1);
 	add_test("test_transport_struct_size", test_transport_struct_size, 1);
 	add_test("test_transport_quic_create_without_lsquic", test_transport_quic_create_without_lsquic, 1);

@@ -135,7 +135,7 @@ int test_nostr_store(void) {
 	/* query by kind */
 	struct collect_ctx by_kind;
 	memset(&by_kind, 0, sizeof(by_kind));
-	int kinds[1] = { 1064 };
+	int kinds[1] = {1064};
 	struct NostrFilter fk;
 	memset(&fk, 0, sizeof(fk));
 	fk.kinds = kinds;
@@ -159,7 +159,7 @@ int test_nostr_store(void) {
 		char prefix[17];
 		memcpy(prefix, full_pub, 16);
 		prefix[16] = '\0';
-		const char* authors[1] = { prefix };
+		const char* authors[1] = {prefix};
 		struct NostrFilter fa;
 		memset(&fa, 0, sizeof(fa));
 		fa.authors = authors;
@@ -219,6 +219,97 @@ int test_nostr_store(void) {
 
 	char cmd[600];
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
-	if (system(cmd) != 0) { /* best-effort cleanup */ }
+	if (system(cmd) != 0) { /* best-effort cleanup */
+	}
 	return 1;
+}
+
+/* Content > 8 KiB (e.g. a 32 KiB base64 Fractal slice) must round-trip
+ * intact through set_content -> commit -> sign -> JSON -> store -> verify,
+ * and > NOSTR_STORE_MAX_EVENT must be rejected rather than truncated. */
+int test_nostr_event_large_content_roundtrip(void) {
+	void* ctx = ipfs_nostr_context_new();
+	struct NostrKey key;
+	struct NostrEvent* ev = NULL;
+	struct NostrStore* store = NULL;
+	char* big = NULL;
+	char* over = NULL;
+	char* json = NULL;
+	char dir[] = "/tmp/cipfs-nostr-big-XXXXXX";
+	int ok = 0;
+
+	if (ctx == NULL || !ipfs_nostr_key_generate(ctx, &key))
+		goto exit;
+	if (mkdtemp(dir) == NULL)
+		goto exit;
+	ev = (struct NostrEvent*)calloc(1, sizeof(*ev));
+	big = (char*)malloc(45001);
+	over = (char*)malloc(NOSTR_STORE_MAX_EVENT + 2);
+	json = (char*)malloc(131072);
+	if (ev == NULL || big == NULL || over == NULL || json == NULL)
+		goto exit;
+	for (size_t i = 0; i < 45000; i++)
+		big[i] = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="[i % 28];
+	big[45000] = '\0';
+	memset(over, 'x', NOSTR_STORE_MAX_EVENT + 1);
+	over[NOSTR_STORE_MAX_EVENT + 1] = '\0';
+
+	ipfs_nostr_event_init(ev);
+	ev->kind = 39079;
+	if (!ipfs_nostr_event_set_content(ev, big) || strlen(ev->content) != 45000) {
+		fprintf(stderr, "45KB set_content failed\n");
+		goto exit;
+	}
+	if (ipfs_nostr_event_set_content(ev, over) || ev->content[0] != '\0') {
+		fprintf(stderr, "oversize content was not rejected cleanly\n");
+		goto exit;
+	}
+	if (!ipfs_nostr_event_set_content(ev, big))
+		goto exit;
+	memcpy(ev->pubkey, key.pubkey, 32);
+	unsigned char* cbuf = (unsigned char*)malloc(NOSTR_STORE_MAX_EVENT + 1);
+	if (cbuf == NULL)
+		goto exit;
+	int committed = ipfs_nostr_event_commit(ev, cbuf, NOSTR_STORE_MAX_EVENT + 1);
+	free(cbuf);
+	if (!committed || !ipfs_nostr_event_sign(ctx, &key, ev) ||
+	    !ipfs_nostr_event_verify(ctx, ev) ||
+	    !ipfs_nostr_event_to_json(ev, json, 131072)) {
+		fprintf(stderr, "45KB commit/sign/verify/json failed\n");
+		goto exit;
+	}
+
+	store = ipfs_nostr_store_open(dir);
+	if (store == NULL || ipfs_nostr_store_put(store, json) != 1) {
+		fprintf(stderr, "45KB store_put failed\n");
+		goto exit;
+	}
+	char path[600];
+	snprintf(path, sizeof(path), "%s/nostr/events.jsonl", dir);
+	FILE* f = fopen(path, "rb");
+	if (f == NULL) {
+		fprintf(stderr, "cannot open %s\n", path);
+		goto exit;
+	}
+	fseek(f, 0, SEEK_END);
+	long flen = ftell(f);
+	fclose(f);
+	if (flen != (long)strlen(json) + 1) {
+		fprintf(stderr, "stored event truncated: %ld != %zu\n", flen, strlen(json) + 1);
+		goto exit;
+	}
+	ok = 1;
+exit:
+	if (store != NULL)
+		ipfs_nostr_store_free(store);
+	char rm[600];
+	snprintf(rm, sizeof(rm), "rm -rf %s", dir);
+	if (system(rm) != 0) { /* best-effort cleanup */
+	}
+	free(json);
+	free(over);
+	free(big);
+	free(ev);
+	ipfs_nostr_context_free(ctx);
+	return ok;
 }
