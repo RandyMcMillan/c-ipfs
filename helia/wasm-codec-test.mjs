@@ -219,4 +219,59 @@ for (const vec of asmapVectors) {
 assert.throws(() => codec.asmapDecodeRaw(new Uint8Array([0x02, 0x00])));
 console.log('ok - Bitcoin asmap.raw golden vectors (3/3) + malformed stream rejected');
 
+// Fractal XOR-parity WASM gate: packetize in WASM, cross-check every slice
+// digest + CIDv1(raw) against Node/multiformats, then mangle slices and
+// repair in a fresh WASM manifest parsed from JSON.
+for (const [size, leafSize] of [[0, 64], [129, 64], [200003, 4096]]) {
+  const input = new Uint8Array(size);
+  for (let i = 0; i < size; i++) input[i] = (i * 31 + (i >>> 7)) & 0xff;
+  const f = codec.fractalPacketize(input, leafSize);
+  const manifest = f.manifest();
+  assert.equal(manifest.alg, 'xor2');
+  assert.equal(manifest.total_length, size);
+  let leafCount = 0;
+  for (const s of manifest.slices) {
+    const bytes = f.getSlice(s.id);
+    if (s.parity === '') {
+      leafCount++;
+      assert.ok(bytes, `leaf ${s.id} stored in WASM`);
+      assert.equal(bytes.byteLength, s.stored_length);
+    }
+    if (bytes) {
+      assert.equal(hex(codec.sha256(bytes)), s.sha256, `WASM slice sha256 ${s.id}`);
+      assert.equal(hex(createHash('sha256').update(bytes).digest()), s.sha256, `Node slice sha256 ${s.id}`);
+      const cid = CID.create(1, 0x55, await mhSha256.digest(bytes));
+      assert.equal(hex(cid.multihash.digest), s.sha256, `CIDv1 raw digest ${s.id}`);
+    }
+  }
+  assert.deepEqual(f.repair(), input, 'unmangled WASM repair');
+
+  const g = codec.fractalFromJson(manifest);
+  let dropped = 0;
+  let flipped = 0;
+  for (const s of manifest.slices) {
+    if (s.left !== '') continue; // internal node: assembled from children
+    let bytes = f.getSlice(s.id);
+    if (s.kind === 0) {
+      if (dropped % 2 === 0) {
+        dropped++;
+        continue; // leave absent in g
+      }
+    } else if (flipped === 0 && bytes && bytes.byteLength > 0) {
+      bytes = bytes.slice();
+      bytes[0] ^= 0x80;
+      flipped++;
+    }
+    g.setSlice(s.id, bytes);
+  }
+  if (leafCount > 1) {
+    assert.ok(dropped > 0 && flipped === 1);
+    assert.deepEqual(g.repair(), input, `mangled WASM repair size=${size}`);
+  }
+  assert.throws(() => codec.fractalFromJson('{"version":99,"alg":"xor2"}'));
+  g.free();
+  f.free();
+}
+console.log('ok - Fractal WASM packetize/verify/mangled-repair + CIDv1 raw digests (3/3)');
+
 console.log('ALL WASM CODEC HELIA DIFFERENTIAL TESTS PASSED');

@@ -18,6 +18,7 @@ SRCS := \
 	$(ROOT)/multibase/multibase.c \
 	$(ROOT)/ipld/dag_cbor.c \
 	$(ROOT)/ipld/dag_json.c \
+	$(ROOT)/ipld/fractal.c \
 	$(ROOT)/unixfs/unixfs.c \
 	$(ROOT)/merkledag/node.c \
 	$(ROOT)/crypto/sha256.c \
@@ -65,7 +66,14 @@ EXPORTED_FUNCTIONS := \
 	_cipfs_asmap_remove_cidr \
 	_cipfs_asmap_lookup \
 	_cipfs_asmap_encode_raw \
-	_cipfs_asmap_decode_raw
+	_cipfs_asmap_decode_raw \
+	_cipfs_fractal_packetize \
+	_cipfs_fractal_from_json \
+	_cipfs_fractal_free \
+	_cipfs_fractal_to_json \
+	_cipfs_fractal_get_slice \
+	_cipfs_fractal_set_slice \
+	_cipfs_fractal_repair_bytes
 
 EXPORTS_JSON := $(shell printf '%s\n' $(EXPORTED_FUNCTIONS) | sed 's/.*/"&"/' | paste -sd, -)
 

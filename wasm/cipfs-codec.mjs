@@ -131,6 +131,71 @@ export async function createCipfsCodec(options = {}) {
     };
   }
 
+  function wrapFractal(handle) {
+    let freed = false;
+    const check = () => {
+      if (freed) throw new Error('c-ipfs codec: fractal handle already freed');
+    };
+    return {
+      manifest() {
+        check();
+        return JSON.parse(callOutString(mod, 'fractal.manifest', (outSlot, lenSlot) =>
+          mod._cipfs_fractal_to_json(handle, outSlot, lenSlot)));
+      },
+      manifestJson() {
+        check();
+        return callOutString(mod, 'fractal.manifestJson', (outSlot, lenSlot) =>
+          mod._cipfs_fractal_to_json(handle, outSlot, lenSlot));
+      },
+      getSlice(id) {
+        check();
+        const { ptr } = writeString(mod, id);
+        try {
+          const slots = alloc(mod, 8);
+          mod.u32[slots >>> 2] = 0;
+          mod.u32[(slots + 4) >>> 2] = 0;
+          try {
+            const rc = mod._cipfs_fractal_get_slice(handle, ptr, slots, slots + 4);
+            if (rc !== 1) return null;
+            const outPtr = mod.u32[slots >>> 2];
+            const outLen = mod.u32[(slots + 4) >>> 2];
+            try {
+              return mod.u8.slice(outPtr, outPtr + outLen);
+            } finally {
+              if (outPtr) mod._cipfs_wasm_free(outPtr);
+            }
+          } finally {
+            mod._cipfs_wasm_free(slots);
+          }
+        } finally {
+          mod._cipfs_wasm_free(ptr);
+        }
+      },
+      setSlice(id, bytes) {
+        check();
+        const s = writeString(mod, id);
+        const b = writeBytes(mod, bytes);
+        try {
+          if (mod._cipfs_fractal_set_slice(handle, s.ptr, b.ptr, b.len) !== 1) fail(`fractal.setSlice(${id})`);
+        } finally {
+          mod._cipfs_wasm_free(s.ptr);
+          mod._cipfs_wasm_free(b.ptr);
+        }
+      },
+      repair() {
+        check();
+        return callOut(mod, 'fractal.repair', (outSlot, lenSlot) =>
+          mod._cipfs_fractal_repair_bytes(handle, outSlot, lenSlot));
+      },
+      free() {
+        if (!freed) {
+          freed = true;
+          mod._cipfs_fractal_free(handle);
+        }
+      },
+    };
+  }
+
   const api = {
     version() {
       return mod.UTF8ToString(mod._cipfs_wasm_version());
@@ -390,6 +455,28 @@ export async function createCipfsCodec(options = {}) {
         const handle = mod._cipfs_asmap_decode_raw(ptr, len);
         if (!handle) fail('asmapDecodeRaw');
         return wrapAsmap(handle);
+      } finally {
+        mod._cipfs_wasm_free(ptr);
+      }
+    },
+
+    fractalPacketize(data, leafSize = 65536) {
+      const { ptr, len } = writeBytes(mod, data);
+      try {
+        const handle = mod._cipfs_fractal_packetize(ptr, len, leafSize >>> 0);
+        if (!handle) fail('fractalPacketize');
+        return wrapFractal(handle);
+      } finally {
+        mod._cipfs_wasm_free(ptr);
+      }
+    },
+
+    fractalFromJson(json) {
+      const { ptr } = writeString(mod, typeof json === 'string' ? json : JSON.stringify(json));
+      try {
+        const handle = mod._cipfs_fractal_from_json(ptr);
+        if (!handle) fail('fractalFromJson');
+        return wrapFractal(handle);
       } finally {
         mod._cipfs_wasm_free(ptr);
       }

@@ -129,6 +129,17 @@ try {
   );
   console.log('ok - browser ASMap longest-prefix lookup + asmap.raw golden vector');
 
+  await page.click('#fractalRun');
+  await page.waitForFunction(
+    () => document.getElementById('fractalOut')?.textContent.includes('OK: recovered'),
+    { timeout: 5000 },
+  );
+  const fractalText = await page.$eval('#fractalOut', (el) => el.textContent);
+  assert.ok(fractalText.includes('DROP'), 'fractal dropped a leaf');
+  assert.ok(fractalText.includes('FLIP'), 'fractal flipped a parity byte');
+  assert.ok(/OK: recovered \d+\/\d+ bytes exactly/.test(fractalText), 'fractal repaired exact byte count');
+  console.log('ok - browser Fractal XOR-parity mangle + repair');
+
   const payload = 'hello from headless Chromium -> cipfs-codec.wasm CAR drop!\n';
   const store = new Map();
   const fs = unixfs({

@@ -10,6 +10,7 @@
 #include "ipfs/crypto/sha256.h"
 #include "ipfs/ipld/dag_cbor.h"
 #include "ipfs/ipld/dag_json.h"
+#include "ipfs/ipld/fractal.h"
 #include "ipfs/merkledag/node.h"
 #include "ipfs/multibase/multibase.h"
 #include "ipfs/nostr/asmap.h"
@@ -940,4 +941,98 @@ void* cipfs_asmap_decode_raw(const uint8_t* data, size_t len) {
 	if (data == NULL || len == 0)
 		return NULL;
 	return ipfs_asmap_decode_raw(data, len);
+}
+
+/* ---- Fractal XOR-parity ---- */
+
+void* cipfs_fractal_packetize(const uint8_t* data, size_t len, size_t leaf_size) {
+	struct IpfsFractalManifest* m = NULL;
+	if (!ipfs_fractal_packetize(data, len, leaf_size, &m))
+		return NULL;
+	return m;
+}
+
+void* cipfs_fractal_from_json(const char* json) {
+	if (json == NULL)
+		return NULL;
+	struct IpfsFractalManifest* m = NULL;
+	if (!ipfs_fractal_manifest_from_json(json, &m))
+		return NULL;
+	return m;
+}
+
+void cipfs_fractal_free(void* m) {
+	ipfs_fractal_manifest_free(m);
+}
+
+int cipfs_fractal_to_json(void* m, char** out, size_t* out_len) {
+	if (m == NULL || out == NULL || out_len == NULL)
+		return 0;
+	*out = NULL;
+	*out_len = 0;
+	char* json = NULL;
+	if (!ipfs_fractal_manifest_to_json(m, &json) || json == NULL)
+		return 0;
+	*out = json;
+	*out_len = strlen(json);
+	return 1;
+}
+
+int cipfs_fractal_get_slice(void* m, const char* id, uint8_t** out, size_t* out_len) {
+	if (m == NULL || id == NULL || out == NULL || out_len == NULL)
+		return 0;
+	*out = NULL;
+	*out_len = 0;
+	struct IpfsFractalSlice* s = ipfs_fractal_find_slice(m, id);
+	if (s == NULL || !s->present || (s->stored_length > 0 && s->data == NULL))
+		return 0;
+	size_t n = s->stored_length;
+	uint8_t* copy = (uint8_t*)malloc(n > 0 ? n : 1);
+	if (copy == NULL)
+		return 0;
+	if (n > 0)
+		memcpy(copy, s->data, n);
+	*out = copy;
+	*out_len = n;
+	return 1;
+}
+
+int cipfs_fractal_set_slice(void* m, const char* id, const uint8_t* data, size_t len) {
+	if (m == NULL || id == NULL || (data == NULL && len > 0))
+		return 0;
+	struct IpfsFractalSlice* s = ipfs_fractal_find_slice(m, id);
+	if (s == NULL || (s->parity_id != NULL && s->parity_id[0] != '\0'))
+		return 0;
+	uint8_t* copy = (uint8_t*)malloc(len > 0 ? len : 1);
+	if (copy == NULL)
+		return 0;
+	if (len > 0)
+		memcpy(copy, data, len);
+	free(s->data);
+	s->data = copy;
+	s->data_len = len;
+	s->present = 1;
+	return 1;
+}
+
+int cipfs_fractal_repair_bytes(void* m, uint8_t** out, size_t* out_len) {
+	if (m == NULL || out == NULL || out_len == NULL)
+		return 0;
+	*out = NULL;
+	*out_len = 0;
+	struct IpfsFractalManifest* manifest = m;
+	if (!ipfs_fractal_repair(manifest))
+		return 0;
+	struct IpfsFractalSlice* root = ipfs_fractal_find_slice(manifest, manifest->root_id);
+	if (root == NULL || !root->present || (root->stored_length > 0 && root->data == NULL))
+		return 0;
+	size_t n = root->stored_length;
+	uint8_t* copy = (uint8_t*)malloc(n > 0 ? n : 1);
+	if (copy == NULL)
+		return 0;
+	if (n > 0)
+		memcpy(copy, root->data, n);
+	*out = copy;
+	*out_len = n;
+	return 1;
 }

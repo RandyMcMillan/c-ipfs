@@ -18,12 +18,16 @@ Exported surface (`cipfs-codec.mjs` + `cipfs-codec.d.ts`):
 - `dagJsonToCbor` / `cborToDagJson` / `cborDecode` (canonical RFC 7049 §3.9
   map ordering, tag-42 `{"/": "<cid>"}` links, `{"/": {"$bytes": "<b64>"}}`
   byte strings — shared with `ipfs dag put/get` via `ipld/dag_json.c`)
-- `dagPbLinks`, `unixfsInspect`, `unixfsFileBytes`
+- `dagPbLinks`, `unixfsInspect`, `unixfsFileBytes` (accept DAG-PB nodes or
+  bare `UnixFS.Data`, strictly decoded)
 - `openStore()` — in-memory block store with `put`, `importCar` (CAR v1
   reader with sha2-256 block verification), `cat` (UnixFS/DAG-PB chunked
   reassembly, digest-keyed across CIDv0 links and CIDv1 raw leaves), and `ls`
 - `asmapNew()` / `asmapDecodeRaw()` — 128-bit prefix trie + Bitcoin Core
   `asmap.raw` bit-packed codec
+- `fractalPacketize(data, leafSize?)` / `fractalFromJson(json)` — Fractal
+  XOR-parity tree (`docs/FRACTAL_PROTOCOL.md`): `manifest()`, `getSlice(id)`,
+  `setSlice(id, bytes)`, `repair()`, `free()`
 
 ### Build
 
@@ -62,8 +66,9 @@ const fileBytes = store.cat(roots[0]);
 `helia/wasm-codec-test.mjs` cross-checks the WASM outputs against
 `multiformats` (varint, CID, sha2), `@ipld/dag-cbor`, `@ipld/car`, and
 `@helia/unixfs` (including a 1.5 MiB chunked file + nested directory CAR),
-plus the three Bitcoin Core `asmap.py` golden vectors from
-`test/nostr/test_asmap.h`.
+the three Bitcoin Core `asmap.py` golden vectors from
+`test/nostr/test_asmap.h`, and Fractal XOR-parity packetize / mangled-slice
+repair across empty, odd-split, and multi-level trees.
 
 ```bash
 ./test/scripts/test_wasm_codec.sh

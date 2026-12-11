@@ -56,6 +56,39 @@ export interface CipfsCodec {
   openStore(): CipfsStore;
   asmapNew(): CipfsAsmap;
   asmapDecodeRaw(data: Uint8Array): CipfsAsmap;
+  fractalPacketize(data: Uint8Array, leafSize?: number): CipfsFractal;
+  fractalFromJson(json: string | object): CipfsFractal;
+}
+
+export interface FractalSliceEntry {
+  id: string;
+  /** 0 = leaf, 1 = parity; internal nodes have parity !== ''. */
+  kind: 0 | 1;
+  offset: number;
+  length: number;
+  stored_length: number;
+  sha256: string;
+  left: string;
+  right: string;
+  parity: string;
+}
+
+export interface FractalManifest {
+  version: number;
+  alg: string;
+  total_length: number;
+  leaf_size: number;
+  root_id: string;
+  slices: FractalSliceEntry[];
+}
+
+export interface CipfsFractal {
+  manifest(): FractalManifest;
+  manifestJson(): string;
+  getSlice(id: string): Uint8Array | null;
+  setSlice(id: string, bytes: Uint8Array): void;
+  repair(): Uint8Array;
+  free(): void;
 }
 
 export interface CipfsStore {

@@ -52,7 +52,7 @@
 <body>
 <main>
   <h1>c-ipfs WASM Codec Kit <span id="ver" class="muted"></span></h1>
-  <p class="sub">The verified c-ipfs C codecs compiled to WebAssembly (~95 KiB, no network required).
+  <p class="sub">The verified c-ipfs C codecs compiled to WebAssembly (~114 KiB, no network required).
     <a href="https://github.com/RandyMcMillan/c-ipfs/tree/master/wasm">Source &amp; docs</a></p>
 
   <section>
@@ -93,6 +93,22 @@
       <button id="dlAsmap">Download asmap.raw</button>
     </div>
     <pre id="asmapOut"></pre>
+  </section>
+
+  <section>
+    <h2>4. Fractal XOR-parity repair (2-of-3 slices)</h2>
+    <textarea id="fractalText" rows="3">Fractal packetizes bytes into a binary XOR-parity tree so any single lost or mangled slice per sibling pair rebuilds locally with zero refetches. Every slice and rebuilt parent is SHA-256 verified.</textarea>
+    <div class="row">
+      <label>Leaf size
+        <select id="fractalLeaf">
+          <option value="64" selected>64 B</option>
+          <option value="128">128 B</option>
+          <option value="256">256 B</option>
+        </select>
+      </label>
+      <button class="primary" id="fractalRun">Packetize, mangle &amp; repair</button>
+    </div>
+    <pre id="fractalOut"></pre>
   </section>
 </main>
 
@@ -204,6 +220,49 @@ $('dlAsmap').onclick = () => {
     URL.revokeObjectURL(url);
   } catch (err) {
     $('asmapOut').innerHTML = `<span class="err">${err.message}</span>`;
+  }
+};
+$('fractalRun').onclick = () => {
+  try {
+    const input = new TextEncoder().encode($('fractalText').value);
+    const leafSize = Number($('fractalLeaf').value);
+    const f = codec.fractalPacketize(input, leafSize);
+    const m = f.manifest();
+    const g = codec.fractalFromJson(m);
+    const leafCount = m.slices.filter((s) => s.left === '' && s.kind === 0).length;
+    const canMangle = leafCount >= 3;
+    let dropped = 0;
+    let flipped = 0;
+    const lines = [];
+    for (const s of m.slices) {
+      if (s.left !== '') {
+        lines.push(`node   ${s.id}  len=${s.length}  ${s.left} || ${s.right}  parity=${s.parity}`);
+        continue;
+      }
+      let bytes = f.getSlice(s.id);
+      if (canMangle && s.kind === 0 && dropped % 2 === 0) {
+        dropped++;
+        lines.push(`DROP   ${s.id}  (${bytes.byteLength} B leaf lost)`);
+        continue;
+      }
+      if (canMangle && s.id === `${m.root_id}.P` && bytes.byteLength > 0) {
+        bytes = bytes.slice();
+        bytes[0] ^= 0x80;
+        flipped++;
+        lines.push(`FLIP   ${s.id}  (root parity bit-flipped, sha256 rejects)`);
+      }
+      g.setSlice(s.id, bytes);
+    }
+    const repaired = g.repair();
+    const same = repaired.byteLength === input.byteLength && repaired.every((b, i) => b === input[i]);
+    lines.push('', same
+      ? `OK: recovered ${repaired.byteLength}/${input.byteLength} bytes exactly (root sha256 ${hex(codec.sha256(repaired))})`
+      : 'MISMATCH');
+    $('fractalOut').innerHTML = `<span class="${same ? 'ok' : 'err'}">${lines.join('\n')}</span>`;
+    g.free();
+    f.free();
+  } catch (err) {
+    $('fractalOut').innerHTML = `<span class="err">${err.message}</span>`;
   }
 };
 </script>
