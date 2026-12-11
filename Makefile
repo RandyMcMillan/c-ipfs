@@ -558,6 +558,15 @@ mm-fractal: main
 mm-fractal-bin: main
 	RELEASE_TAG="$(or $(RELEASE_TAG),v0.5.1)" ./test/scripts/test_fractal_binary_mm.sh
 
+mm-fractal-car: main
+	RELEASE_TAG="$(or $(RELEASE_TAG),v0.5.1)" ./test/scripts/test_fractal_car_nostr.sh
+
+mm-bench-fractal: main
+	./test/scripts/bench_fractal_vs_ipfs.sh
+
+test-watch-fractal: main
+	./test/scripts/test_ipfswatch_fractal.sh
+
 # Nostr relay crawler + ASMap (docs/PLAN_NOSTR_CRAWLER.md):
 #   make crawl CRAWL_ARGS='--report'   run the relay crawler (uses IPFS_PATH)
 #   make asmap [ASMAP_ARGS='...']      build the relay ASMap (Bitcoin raw codec)
@@ -642,7 +651,7 @@ help:
 	@echo "  make clean-<name>       Clean a specific submodule or module"
 
 .PHONY: all clean clean-all rebuild selfhost install uninstall prepare help test test-build test-run build-test-module clean-build-test-module rust rust-test
-.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap format format-check lint hooks hooks-uninstall wasm-build wasm-serve
+.PHONY: helia helia-serve test-helia nat-test mm-comms mm-git mm-watch mm-matrix crawl asmap format format-check lint hooks hooks-uninstall wasm-build wasm-serve mm-fractal mm-fractal-bin mm-fractal-car mm-bench-fractal test-watch-fractal
 .PHONY: act-build act-kubo-interop act-helia act-helia-interop act-kubo-relay-interop act-nat-triangle act-job act-list
 .PHONY: $(SUBMODULES) $(MODULES) $(SCRIPTS)
 .PHONY: $(addprefix clean-,$(SUBMODULES)) $(addprefix clean-,$(MODULES)) $(addprefix clean-,$(SCRIPTS))

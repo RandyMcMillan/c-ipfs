@@ -2,6 +2,7 @@
  * Build: cc -O2 -std=gnu99 -Iinclude -I. fractal.c jsmn.c sha256.c mbedtls_sha256.c fractal_remote.c -o fractal-remote
  */
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,12 +35,67 @@ static int read_file(const char* p, unsigned char** out, size_t* n) {
 	return 1;
 }
 
+static int write_file(const char* p, const unsigned char* data, size_t n) {
+	FILE* f = fopen(p, "wb");
+	if (!f)
+		return 0;
+	size_t wr = n ? fwrite(data, 1, n, f) : 0;
+	fclose(f);
+	return wr == n;
+}
+
+static int do_packetize(const char* input, const char* out_dir, uint64_t leaf_size) {
+	unsigned char* b = NULL;
+	size_t n = 0;
+	if (!read_file(input, &b, &n))
+		return 2;
+	struct IpfsFractalManifest* m = NULL;
+	if (!ipfs_fractal_packetize(b, n, (size_t)leaf_size, &m)) {
+		free(b);
+		return 1;
+	}
+	free(b);
+	char p[1024];
+	mkdir(out_dir, 0700);
+	snprintf(p, sizeof(p), "%s/slices", out_dir);
+	mkdir(p, 0700);
+	snprintf(p, sizeof(p), "%s/manifest.json", out_dir);
+	char* j = NULL;
+	if (!ipfs_fractal_manifest_to_json(m, &j)) {
+		ipfs_fractal_manifest_free(m);
+		return 1;
+	}
+	int ok = write_file(p, (const unsigned char*)j, strlen(j));
+	free(j);
+	size_t base_count = 0;
+	for (size_t i = 0; ok && i < m->slice_count; i++) {
+		struct IpfsFractalSlice* s = &m->slices[i];
+		if ((s->parity_id != NULL && s->parity_id[0] != '\0') || s->stored_length > leaf_size)
+			continue;
+		if (strchr(s->id, '/') || strchr(s->id, '\\')) {
+			ok = 0;
+			break;
+		}
+		snprintf(p, sizeof(p), "%s/slices/%s.bin", out_dir, s->id);
+		ok = write_file(p, s->data, s->stored_length);
+		base_count++;
+	}
+	printf("{\"packetized\":%s,\"bytes\":%zu,\"slices\":%zu,\"base_slices\":%zu}\n",
+	       ok ? "true" : "false", n, m->slice_count, base_count);
+	ipfs_fractal_manifest_free(m);
+	return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
+	if (argc == 7 && strcmp(argv[1], "packetize") == 0 &&
+	    strcmp(argv[3], "--out-dir") == 0 && strcmp(argv[5], "--leaf-size") == 0)
+		return do_packetize(argv[2], argv[4], (uint64_t)strtoull(argv[6], NULL, 10));
 	int verbose = 0;
 	if (argc == 8 && strcmp(argv[7], "--verbose") == 0)
 		verbose = 1;
 	if ((argc != 7 && argc != 8) || strcmp(argv[1], "reconstruct") != 0) {
 		fprintf(stderr, "usage: %s reconstruct <manifest> --slices <dir> --out <out> [--verbose]\n", argv[0]);
+		fprintf(stderr, "       %s packetize <input> --out-dir <dir> --leaf-size <n>\n", argv[0]);
 		return 2;
 	}
 	unsigned char* j = NULL;
@@ -83,10 +139,11 @@ int main(int argc, char** argv) {
 		ipfs_fractal_manifest_free(m);
 		return 2;
 	}
-	size_t wr = root->stored_length ? fwrite(root->data, 1, root->stored_length, out) : 0;
+	size_t want = root->stored_length;
+	size_t wr = want ? fwrite(root->data, 1, want, out) : 0;
 	fclose(out);
 	printf("{\"repaired\":true,\"loaded\":%zu,\"bytes\":%llu}\n",
-	       loaded, (unsigned long long)root->stored_length);
+	       loaded, (unsigned long long)want);
 	ipfs_fractal_manifest_free(m);
-	return wr == root->stored_length ? 0 : 2;
+	return wr == want ? 0 : 2;
 }

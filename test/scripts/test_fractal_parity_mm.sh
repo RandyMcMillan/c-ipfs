@@ -28,7 +28,7 @@ WORK="$(mktemp -d /tmp/cipfs-fractal-mm.XXXXXX)"
 REMOTE_DIR="/tmp/cipfs-fractal-mm-$$"
 
 cleanup() {
-    ssh -o ConnectTimeout=8 "$DROPLET_SSH" "for pid in \$(pgrep -x c-ipfs); do if tr '\\0' '\\n' < /proc/\$pid/environ 2>/dev/null | grep -q '^IPFS_PATH=$REMOTE_DIR'; then kill \$pid; fi; done; rm -rf '$REMOTE_DIR'" >/dev/null 2>&1 || true
+    ssh -o ConnectTimeout=8 "$DROPLET_SSH" "if [ -f '$REMOTE_DIR/daemon.pid' ]; then kill \$(cat '$REMOTE_DIR/daemon.pid') 2>/dev/null; fi; rm -rf '$REMOTE_DIR'" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -161,6 +161,7 @@ c.setdefault('Discovery', {}).setdefault('MDNS', {})['Enabled'] = False
 json.dump(c, open(p, 'w'), indent=2)
 PYEOF
 nohup '$REMOTE_CIPFS' daemon > '$REMOTE_DIR/daemon.log' 2>&1 &
+echo \$! > '$REMOTE_DIR/daemon.pid'
 ready=0
 for _ in \$(seq 1 20); do
     if curl -fsS -m 2 -X POST \"http://127.0.0.1:$API_PORT/api/v0/id\" >/dev/null 2>&1; then ready=1; break; fi

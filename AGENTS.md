@@ -205,6 +205,18 @@ make mm-fractal
 make mm-fractal-bin RELEASE_TAG=v0.5.1
 ```
 
+```bash
+make mm-fractal-car RELEASE_TAG=v0.5.1
+```
+
+```bash
+make mm-bench-fractal
+```
+
+```bash
+make test-watch-fractal
+```
+
 Note M1's `.bashrc` prints banner noise on non-interactive SSH and breaks
 `scp` — stream files via ssh instead:
 

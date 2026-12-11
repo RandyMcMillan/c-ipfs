@@ -152,10 +152,16 @@ Fractal rides the existing NIP-IPFS / PIP event kinds
   its libp2p PeerID and dialable multiaddrs for Bitswap slice fetches.
 - **Kind 39078 (PIP manifest):** carries the manifest JSON (or its CID)
   when the receiver is reachable only through Nostr relays.
-- **Kind 39079 (PIP slice):** carries a base64 slice payload with tags
-  `["slice", "<id>"]` and `["sha256", "<hex>"]`. Relays that index NIP-50
-  `search` (including our `c-ipfs` relay's raw-line match) can be queried
-  by slice id; any 2-of-3 frames per group suffice to rebuild the third.
+- **Kind 39079 (PIP slice):** carries a base64 **base slice** payload with
+  tags `["slice", "<id>"]` and `["sha256", "<hex>"]`. Only base slices —
+  entries with `left == ""` and `stored_length <= leaf_size` (leaves and
+  leaf-level parity frames) — are syndicated. Internal nodes and
+  higher-level parity frames are rebuilt bottom-up by the post-order
+  repair pass (§4) and MUST NOT be published as kind 39079 events (they
+  exceed Nostr content limits and carry no additional information).
+  Relays that index NIP-50 `search` (including our `c-ipfs` relay's
+  raw-line match) can be queried by slice id; any 2-of-3 frames per group
+  suffice to rebuild the third.
 
 ## 8. WASM (`cipfs-codec.wasm`)
 
@@ -213,6 +219,26 @@ counts and the root SHA-256 are always printed.
   all 684 mangled slices over M1's IPFS HTTP gateway, repair, verify exact
   SHA-256 + `codesign --verify`, and execute `c-ipfs version` natively on
   Intel x86_64.
+- `test/scripts/test_fractal_car_nostr.sh` (`make mm-fractal-car`): exports
+  the deployed `docs/wasm/` DAG as a CAR (5 blocks, 156,961 bytes), sends
+  kind 39078 (manifest) + kind 39079 (16 KiB base64 slices, under the
+  60,000-byte `NOSTR_STORE_MAX_EVENT`) through `ws://209.38.92.146:7777`,
+  and on M1 fetches ONLY from Nostr, Schnorr-verifies every event, omits 1
+  leaf to force XOR repair, checks exact CAR SHA-256, `dag import`s into a
+  fresh repo, and verifies `cat <root>/index.html`.
+- `test/scripts/test_ipfswatch_fractal.sh` (`make test-watch-fractal`):
+  `ipfswatch --once` adds a packetized 200,003-byte payload (128 files) to
+  an isolated daemon; local slices are wiped, all 127 slices + manifest are
+  recovered via IPFS `/api/v0/cat`, one slice is corrupted and another
+  dropped, and reconstruction still matches the original bytes.
+- `test/scripts/bench_fractal_vs_ipfs.sh` (`make mm-bench-fractal`): WAN
+  benchmark (BPro ↔ `syd1`) on a deterministic 32 MiB nested folder
+  comparing IPFS `add -r` + gateway fetch against Fractal packetize +
+  minimal repairing-set fetch (1/3 leaves withheld; `(sibling + parity)` for
+  damaged pairs, `(left + right)` for intact pairs, stored via
+  `/api/v0/block/put` — equal 32 MiB WAN bytes, since XOR parity buys
+  availability rather than compression) + 0-RTT local XOR repair, plus an
+  absent-CID wait comparison.
 - `test/scripts/test_wasm_codec.sh`: WASM packetize, slice SHA-256 vs
   Node/multiformats, CIDv1 `raw` digest equality, mangled WASM repair, and
   malformed-manifest rejection.
