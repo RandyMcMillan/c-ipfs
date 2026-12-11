@@ -219,6 +219,28 @@ static int map_find(const struct IpfsNode* node, const char* sha256, const char*
 	return hit;
 }
 
+/* A BUD-06 delete tombstones the digest: never pin-on-fetch it back from
+ * the swarm, and answer GET/HEAD 404 immediately instead of parking for
+ * the full Bitswap GetBlock timeout. A later re-upload clears the tombstone. */
+static int map_is_deleted(const struct IpfsNode* node, const char* sha256) {
+	char path[600];
+	map_path(node, path, sizeof(path));
+	FILE* f = fopen(path, "rb");
+	if (f == NULL)
+		return 0;
+	char needle[80];
+	snprintf(needle, sizeof(needle), "\"sha256\":\"%s\"", sha256);
+	char line[1024];
+	int deleted = 0;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (strstr(line, needle) == NULL)
+			continue;
+		deleted = strstr(line, "\"deleted\":true") != NULL;
+	}
+	fclose(f);
+	return deleted;
+}
+
 static int map_append(const struct IpfsNode* node, const struct blossom_entry* e, int deleted) {
 	char dir[560];
 	snprintf(dir, sizeof(dir), "%s/nostr", node->repo->path);
@@ -571,8 +593,9 @@ static int serve_blob(int fd, const struct IpfsNode* node, const char* sha_hex,
 	 * that accepted the upload stores it raw). A successful fetch
 	 * is written into the local blockstore: the consumer becomes
 	 * a replica, which is the whole decentralized-CDN behavior.
-	 * Offline nodes skip this (exchange stays NULL). */
-	if (cid != NULL) {
+	 * Offline nodes skip this (exchange stays NULL). HEAD is a local
+	 * existence probe and never blocks on a network fetch. */
+	if (cid != NULL && !head_only) {
 		if (node->exchange != NULL && node->exchange->GetBlock != NULL) {
 			struct Block* fb = NULL;
 			if (node->exchange->GetBlock(node->exchange, cid, &fb) && fb != NULL) {
@@ -1271,6 +1294,10 @@ int ipfs_blossom_try_handle(int fd, const char* method, const char* target,
 	if (is_get || is_head) {
 		struct blossom_entry e;
 		int have_map = map_find(node, p, NULL, &e);
+		if (!have_map && map_is_deleted(node, p)) {
+			http_error(fd, 404, "Not Found", "blob deleted");
+			return 1;
+		}
 		if (serve_blob(fd, node, p, have_map ? &e : NULL, is_head))
 			return 1;
 		http_error(fd, 404, "Not Found", "no such blob");
