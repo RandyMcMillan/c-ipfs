@@ -142,7 +142,46 @@ The shim also owns all C-memory transitions so Swift code never calls
     libwebsockets for `ios-arm64` + simulator (lsquic/QUIC likely off;
     TCP/Noise/Yamux + WSS sufficient).
 
-## 6. Standing constraints
+## 6. Reference: `gnostr/xcode` and `gnostr/scripts/xcode-*.sh`
+
+Reviewed `../gnostr/xcode/` (2026-12-10): the directory currently holds only
+an empty `.gitkeep`, while `../gnostr/scripts/xcode-build.sh` and
+`../gnostr/scripts/xcode-signing-error.sh` document the Xcode projects and
+signing pitfalls the `gnostr` effort planned around (`xcode-gnostr-relay`,
+`xcode-gnostr-p2p`, `AppWithTool`, `swift-universal`, `git-mac-ios`). Those
+`.xcodeproj` trees are not present in the working tree, so there is no
+existing Swift binding code to import — but their build/signing scripts
+carry four lessons we adopt directly:
+
+1. **Isolate `-derivedDataPath` per project/configuration/action.** Use
+   `swift/.build/xcode/<slice>/<Debug|Release>/<build|test>` (mirroring
+   `xcode-build.sh`'s `$DERIVED_DATA_ROOT/$project/$CONFIGURATION/$action`)
+   so concurrent macOS/iOS CI legs never clobber shared DerivedData or
+   pick up stale module caches.
+2. **Separate build destinations from test destinations.** Build with
+   `generic/platform=macOS` and `generic/platform=iOS Simulator`; run
+   tests against a concrete simulator UDID discovered at runtime via
+   `xcrun simctl list devices available -j` (prefer an iPhone runtime,
+   fall back to any available iOS simulator). Never copy
+   `xcode-build.sh`'s hardcoded `platform=macOS,id=00008103-…` test
+   destination — that UDID only exists on one workstation.
+3. **Pre-build native slice script + split Mac/iOS test schemes.** Keep
+   XCFramework assembly in a standalone script (`swift/scripts/build-xcframework.sh`,
+   the analogue of `xcode/*/build.sh`) invoked before `xcodebuild`, and
+   give macOS and iOS their own test schemes/targets (`CipfsMacOSTests`,
+   `CipfsIOSTests`) so `swift test` and `xcodebuild test` share fixtures.
+4. **Keychain preflight before signing.** Before `codesign` /
+   `xcodebuild` archive steps, run `security find-identity -v -p codesigning`
+   and `security set-keychain-settings -t 3600 -u "$KEYCHAIN_PATH"` so a
+   locked keychain cannot abort a long notarization/archive build
+   (`docs/SIGNING.md` owns the CI Developer ID identity; do not hardcode
+   `gnostr`'s development cert SHA or team ID).
+
+If a macOS GUI/helper app is added later (`AppWithTool` pattern), keep the
+privileged/network daemon boundary behind the existing loopback-only HTTP
+API rather than embedding a writable node inside a privileged helper.
+
+## 7. Standing constraints
 
 - No new runtime dependencies in `libipfs.a` for Swift's benefit — Swift
   wraps the existing `ipfs_ffi_*` contract (`include/ipfs/ffi/ffi.h`).
