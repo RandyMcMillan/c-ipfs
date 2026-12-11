@@ -192,7 +192,7 @@ static int fractal_cli_reconstruct(const char* manifest_path, const char* slices
 			s->data_len = slen;
 			s->present = 1;
 			loaded++;
-			if (verbose)
+			if (verbose && (m->slice_count <= 32 || loaded <= 16))
 				fprintf(stderr, "fractal:   loaded %-14s %zu bytes from %s\n", s->id, slen, spath);
 		}
 	}

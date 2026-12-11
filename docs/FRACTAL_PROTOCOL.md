@@ -183,9 +183,12 @@ SHA-256 verifies):
 ```
 
 `--verbose` (`-v`) prints the tree shape, per-slice load/verify results,
-rejected digests, every XOR rebuild (`missing = a ^ b`), every parent
-assembly (`node = left || right`), and the final root digest to stderr;
-stdout remains machine-readable JSON.
+rejected digests, XOR rebuilds (`missing = a ^ b`), parent assemblies
+(`node = left || right`), repair totals, and the final root digest to
+stderr; stdout remains machine-readable JSON. On manifests with more than
+32 slices (multi-MB payloads), the tree dump shows the top 3 levels and
+per-event logs are capped (8 rejections, 16 load/repair events) while full
+counts and the root SHA-256 are always printed.
 
 ## 10. Verification gates
 
@@ -201,6 +204,15 @@ stdout remains machine-readable JSON.
   gateway slice recovery, Nostr kind 39079 slice exchange over
   `ws://209.38.92.146:7777`, and unrecoverable negative control), requiring
   `git clone` + `git fsck --strict` + exact `HEAD` on every positive leg.
+- `test/scripts/test_fractal_binary_mm.sh` (`make mm-fractal-bin`): fetches
+  the signed + notarized macOS x86_64 `c-ipfs` release on BPro (arm64),
+  packetizes it (9,550,672 bytes → 6,142 slices), drops 683 leaves + flips
+  1 parity, stages/serves them from M1 (arm64, `git@192.168.1.75`), repairs
+  and runs the x86_64 binary under Rosetta 2 on M1, then has an Intel Mac
+  (x86_64, `git@192.168.1.72`) compile `fractal_remote.c` natively, fetch
+  all 684 mangled slices over M1's IPFS HTTP gateway, repair, verify exact
+  SHA-256 + `codesign --verify`, and execute `c-ipfs version` natively on
+  Intel x86_64.
 - `test/scripts/test_wasm_codec.sh`: WASM packetize, slice SHA-256 vs
   Node/multiformats, CIDv1 `raw` digest equality, mangled WASM repair, and
   malformed-manifest rejection.

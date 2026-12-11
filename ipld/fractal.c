@@ -93,6 +93,8 @@ void ipfs_fractal_set_verbose(struct IpfsFractalManifest* m, int verbose) {
 			if (*p == '.')
 				depth++;
 		}
+		if (depth > 2 && m->slice_count > 32)
+			continue;
 		const char* kind = (s->parity_id != NULL && s->parity_id[0] != '\0') ? "node" :
 		                                                                       (s->kind == IPFS_FRACTAL_PARITY ? "parity" : "leaf");
 		if (strcmp(kind, "node") == 0) {
@@ -105,7 +107,12 @@ void ipfs_fractal_set_verbose(struct IpfsFractalManifest* m, int verbose) {
 			        (unsigned long long)s->length, (unsigned long long)s->stored_length, hex,
 			        s->present ? "" : " (absent)");
 		}
+		if (depth > 2 && i + 1 == m->slice_count)
+			fprintf(stderr, "fractal: ... (deep slices omitted; %zu total)\n", m->slice_count);
 	}
+	if (m->slice_count > 32)
+		fprintf(stderr, "fractal: ... (showing top 3 tree levels of %zu slices; repair events capped at 16)\n",
+		        m->slice_count);
 }
 
 static int fractal_append_slice(struct IpfsFractalManifest* m, struct IpfsFractalSlice* s) {
@@ -283,16 +290,20 @@ int ipfs_fractal_packetize(const uint8_t* data, size_t len, size_t leaf_size,
 	return 1;
 }
 
-static int fractal_verify_or_drop(struct IpfsFractalSlice* s, int verbose) {
+static int fractal_verify_or_drop(struct IpfsFractalSlice* s, int verbose, size_t* log_budget) {
 	if (!s->present) {
-		if (verbose)
+		if (verbose && *log_budget > 0) {
+			(*log_budget)--;
 			fprintf(stderr, "fractal:   %-14s absent\n", s->id);
+		}
 		return 0;
 	}
 	if (s->data_len != s->stored_length || (s->stored_length > 0 && s->data == NULL)) {
-		if (verbose)
+		if (verbose && *log_budget > 0) {
+			(*log_budget)--;
 			fprintf(stderr, "fractal:   %-14s REJECT length %zu != stored %llu\n",
 			        s->id, s->data_len, (unsigned long long)s->stored_length);
+		}
 		free(s->data);
 		s->data = NULL;
 		s->data_len = 0;
@@ -302,7 +313,8 @@ static int fractal_verify_or_drop(struct IpfsFractalSlice* s, int verbose) {
 	uint8_t digest[32];
 	libp2p_crypto_hashing_sha256(s->stored_length > 0 ? s->data : (const uint8_t*)"", s->stored_length, digest);
 	if (memcmp(digest, s->sha256, 32) != 0) {
-		if (verbose) {
+		if (verbose && *log_budget > 0) {
+			(*log_budget)--;
 			char got[65], want[65];
 			fractal_hex32(digest, got);
 			fractal_hex32(s->sha256, want);
@@ -323,12 +335,19 @@ int ipfs_fractal_repair(struct IpfsFractalManifest* m) {
 	if (m->verbose)
 		fprintf(stderr, "fractal: repair verifying %zu slices\n", m->slice_count);
 	size_t verified_in = 0;
+	size_t absent_or_rejected = 0;
+	size_t reject_budget = m->slice_count > 32 ? 8 : m->slice_count;
+	size_t event_budget = m->slice_count > 32 ? 16 : m->slice_count * 2;
+	size_t rebuilt_n = 0, assembled_n = 0;
 	for (size_t i = 0; i < m->slice_count; i++) {
-		if (fractal_verify_or_drop(&m->slices[i], m->verbose))
+		if (fractal_verify_or_drop(&m->slices[i], m->verbose, &reject_budget))
 			verified_in++;
+		else
+			absent_or_rejected++;
 	}
 	if (m->verbose)
-		fprintf(stderr, "fractal: %zu/%zu slices verified; starting XOR repair\n", verified_in, m->slice_count);
+		fprintf(stderr, "fractal: %zu/%zu slices verified (%zu absent/rejected); starting XOR repair\n",
+		        verified_in, m->slice_count, absent_or_rejected);
 
 	int progress = 1;
 	while (progress) {
@@ -388,7 +407,9 @@ int ipfs_fractal_repair(struct IpfsFractalManifest* m) {
 					}
 				}
 				if (tail_ok && memcmp(digest, missing->sha256, 32) == 0) {
-					if (m->verbose) {
+					rebuilt_n++;
+					if (m->verbose && event_budget > 0) {
+						event_budget--;
 						char hex[65];
 						fractal_hex32(digest, hex);
 						fprintf(stderr, "fractal:   rebuilt   %-14s = %s ^ %s (%llu bytes, span %zu) sha256=%s\n",
@@ -400,9 +421,11 @@ int ipfs_fractal_repair(struct IpfsFractalManifest* m) {
 					missing->present = 1;
 					progress = 1;
 				} else {
-					if (m->verbose)
+					if (m->verbose && event_budget > 0) {
+						event_budget--;
 						fprintf(stderr, "fractal:   rebuild FAILED %s = %s ^ %s (digest/tail mismatch)\n",
 						        missing->id, a->id, b->id);
+					}
 					free(rebuilt);
 				}
 			}
@@ -422,7 +445,9 @@ int ipfs_fractal_repair(struct IpfsFractalManifest* m) {
 				uint8_t digest[32];
 				libp2p_crypto_hashing_sha256(full, node->stored_length, digest);
 				if (memcmp(digest, node->sha256, 32) == 0) {
-					if (m->verbose) {
+					assembled_n++;
+					if (m->verbose && event_budget > 0) {
+						event_budget--;
 						char hex[65];
 						fractal_hex32(digest, hex);
 						fprintf(stderr, "fractal:   assembled  %-14s = %s || %s (%llu bytes) sha256=%s\n",
@@ -434,9 +459,11 @@ int ipfs_fractal_repair(struct IpfsFractalManifest* m) {
 					node->present = 1;
 					progress = 1;
 				} else {
-					if (m->verbose)
+					if (m->verbose && event_budget > 0) {
+						event_budget--;
 						fprintf(stderr, "fractal:   assemble FAILED %s = %s || %s (digest mismatch)\n",
 						        node->id, l->id, r->id);
+					}
 					free(full);
 				}
 			}
@@ -445,6 +472,8 @@ int ipfs_fractal_repair(struct IpfsFractalManifest* m) {
 	struct IpfsFractalSlice* root = ipfs_fractal_find_slice(m, m->root_id);
 	int ok = root != NULL && root->present;
 	if (m->verbose) {
+		fprintf(stderr, "fractal: repair totals: %zu absent/rejected, %zu rebuilt, %zu assembled\n",
+		        absent_or_rejected, rebuilt_n, assembled_n);
 		if (ok) {
 			char hex[65];
 			fractal_hex32(root->sha256, hex);
