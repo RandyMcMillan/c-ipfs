@@ -285,3 +285,62 @@ exit:
 		ipfs_block_free(missing);
 	return retVal;
 }
+
+int test_bitswap_serve_have_then_block_transition(void) {
+	int retVal = 0;
+	struct PeerRequest* req = NULL;
+	struct BitswapContext bs_ctx;
+	struct IpfsNode node;
+	struct Blockstore store;
+	struct Cid* want_cid = NULL;
+
+	mock_held_block = ipfs_block_new_raw((const unsigned char*)"have-then-block-payload", 23);
+	BS_CHECK(mock_held_block != NULL);
+
+	memset(&store, 0, sizeof(store));
+	store.Get = mock_blockstore_get;
+	memset(&node, 0, sizeof(node));
+	node.blockstore = &store;
+	memset(&bs_ctx, 0, sizeof(bs_ctx));
+	bs_ctx.ipfsNode = &node;
+
+	req = ipfs_bitswap_peer_request_new();
+	BS_CHECK(req != NULL);
+
+	/* Kubo 0.43.0 probes with WANT_TYPE_HAVE before requesting payload. */
+	want_cid = ipfs_cid_copy(mock_held_block->cid);
+	BS_CHECK(want_cid != NULL);
+	BS_CHECK(ipfs_bitswap_network_adjust_cid_queue_ex(req->cids_they_want, want_cid, 0, WANT_TYPE_HAVE, 0) == 1);
+	want_cid = NULL; /* total grew 0->1: queue owns it */
+	BS_CHECK(ipfs_bitswap_peer_request_cids_waiting(req->cids_they_want) == 1);
+	ipfs_bitswap_peer_request_get_blocks_they_want(&bs_ctx, req);
+	BS_CHECK(req->presences_we_want_to_send->total == 1 && req->blocks_we_want_to_send->total == 0);
+	BS_CHECK(ipfs_bitswap_peer_request_cids_waiting(req->cids_they_want) == 0);
+	while (req->presences_we_want_to_send->total > 0) {
+		struct BitswapBlockPresence* sent = (struct BitswapBlockPresence*)libp2p_utils_vector_get(req->presences_we_want_to_send, 0);
+		libp2p_utils_vector_delete(req->presences_we_want_to_send, 0);
+		ipfs_bitswap_block_presence_free(sent);
+	}
+
+	/* Same CID upgraded to WANT_TYPE_BLOCK must re-arm the fulfilled entry. */
+	want_cid = ipfs_cid_copy(mock_held_block->cid);
+	BS_CHECK(want_cid != NULL);
+	BS_CHECK(ipfs_bitswap_network_adjust_cid_queue_ex(req->cids_they_want, want_cid, 0, WANT_TYPE_BLOCK, 1) == 1);
+	ipfs_cid_free(want_cid); /* total stayed 1: caller still owns it */
+	want_cid = NULL;
+	BS_CHECK(ipfs_bitswap_peer_request_cids_waiting(req->cids_they_want) == 1);
+	ipfs_bitswap_peer_request_get_blocks_they_want(&bs_ctx, req);
+	BS_CHECK(req->blocks_we_want_to_send->total == 1 && req->presences_we_want_to_send->total == 0);
+
+	retVal = 1;
+exit:
+	if (want_cid)
+		ipfs_cid_free(want_cid);
+	if (req)
+		ipfs_bitswap_peer_request_free(req);
+	if (mock_held_block) {
+		ipfs_block_free(mock_held_block);
+		mock_held_block = NULL;
+	}
+	return retVal;
+}

@@ -58,6 +58,11 @@ struct CidEntry* ipfs_bitswap_peer_request_cid_entry_new();
 int ipfs_bitswap_cid_entry_free(struct CidEntry* entry);
 
 /**
+ * Determine if any queued CidEntry is still waiting to be filled
+ */
+int ipfs_bitswap_peer_request_cids_waiting(struct Libp2pVector* cidEntries);
+
+/**
  * Resolve queued remote wants into payload blocks and 1.2.0 block presences
  */
 int ipfs_bitswap_peer_request_get_blocks_they_want(const struct BitswapContext* context, struct PeerRequest* request);

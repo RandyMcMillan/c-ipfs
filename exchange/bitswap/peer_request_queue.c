@@ -489,6 +489,15 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
 			ipfs_bitswap_message_add_wantlist_items(msg, request->cids_we_want);
 			// send message
 			if (ipfs_bitswap_network_send_message(context, request->peer, msg)) {
+				/* Served HAVE/BLOCK entries stay cancel=1 until a new want
+				 * re-arms them; drop them once the answer is on the wire. */
+				for (int i = request->cids_they_want->total - 1; i >= 0; i--) {
+					struct CidEntry* served = (struct CidEntry*)libp2p_utils_vector_get(request->cids_they_want, i);
+					if (served != NULL && served->cancel) {
+						libp2p_utils_vector_delete(request->cids_they_want, i);
+						ipfs_bitswap_cid_entry_free(served);
+					}
+				}
 				ipfs_bitswap_message_free(msg);
 				return 1;
 			}

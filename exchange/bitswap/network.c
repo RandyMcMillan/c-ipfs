@@ -387,6 +387,12 @@ int ipfs_bitswap_network_adjust_cid_queue_ex(struct Libp2pVector* collection, st
 				libp2p_utils_vector_delete(collection, i);
 				ipfs_bitswap_cid_entry_free(current);
 			} else {
+				/* A new want for an already-listed CID (e.g. kubo's
+				 * HAVE -> BLOCK upgrade) must re-arm an entry whose
+				 * previous want was fulfilled and marked cancel=1. */
+				current->cancel = 0;
+				current->cancel_has_been_sent = 0;
+				current->request_has_been_sent = 0;
 				current->want_type = want_type;
 				current->send_dont_have = send_dont_have;
 			}
