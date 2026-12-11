@@ -316,6 +316,29 @@ gnostr-pool deployment) and the gated kubo interop paths are unaffected.
   `test_helia_interop.sh` Test 6) — ping x3, a 25-stream sequential FIN
   storm, and 10 concurrent raw ping streams must all pass.
 
+### Autorelay session-loss re-reserve (Helia 30s idle close -> 204 NO_RESERVATION)
+
+- **Was:** `test_helia_interop.sh` Test 2–4 passed (RESERVE + 25s persistence +
+  ping), then Test 5 (`swarm connect <relay>/p2p-circuit/p2p/<A>`) failed with
+  Helia `STATUS_NO_RESERVATION (204)` when B dialed at ~42s.
+- **Root cause (found 2026-12-11):** Helia closed the reserved connection at
+  ~30s (`reader exiting for session ...; dropping cached session`). The
+  autorelay refresh loop only slept 30s per tick and skipped any relay whose
+  reservation was younger than 90s (`AUTORELAY_REFRESH_AFTER_SECONDS`), so A
+  never re-dialed/re-reserved between 30s and 90s.
+- **Fix:** `ipfs_relay_autorelay_thread` (`core/relay.c`) now checks
+  `autorelay_session_alive()` (`ipfs_v2_dial_session_find` +
+  `libp2p_yamux_session_is_closed`) every tick (default 5s,
+  `IPFS_AUTORELAY_TICK_SECS` overrides) and immediately re-reserves when the
+  cached relay session is gone or the 90s TTL is due.
+- **JS peer-store v3 note (`helia/compat-suite.js`):** `@libp2p/peer-store`
+  v12 (`to-peer-pb.js`) deletes `Peer.publicKey` for non-RSA peers because the
+  key is embedded in `peer.id.publicKey`; the identify public-key check reads
+  `peer.id?.publicKey ?? peer.publicKey` (fails for Kubo too otherwise).
+- **Regression gate:** `STRICT=1 ./test/scripts/test_helia_interop.sh` —
+  Test 5 (circuit-dial via Helia + DCUtR direct upgrade) and Test 6
+  (`compat-suite.js`) pass.
+
 ## Test matrix
 
 | Pair | Script | CI |
