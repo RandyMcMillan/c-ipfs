@@ -21,7 +21,7 @@ LOG=/tmp/blossom_gate_daemon.log
 fail() { echo "FAIL: $1"; [ -n "${DAEMON_PID:-}" ] && kill -9 "$DAEMON_PID" 2>/dev/null; exit 1; }
 
 echo "== building test_nostr_event_gen =="
-make -C test test_nostr_event_gen >/dev/null 2>&1 || fail "build event gen"
+make -C test HAS_LSQUIC="${HAS_LSQUIC:-true}" test_nostr_event_gen >/dev/null 2>&1 || fail "build event gen"
 
 # stale daemons hold ports across runs (env vars are not in cmdlines, so
 # pkill -f IPFS_PATH=... never matches — kill by port instead)

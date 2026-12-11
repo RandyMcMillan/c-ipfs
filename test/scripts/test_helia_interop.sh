@@ -70,7 +70,7 @@ fi
 # it is not part of the default test build, and a stale binary silently
 # predates v2 fixes (make relinks only when the v2 objects are newer).
 echo "== building $V2_PROBE =="
-make -C test test_v2_kubo >/dev/null || fail "build test_v2_kubo"
+make -C test HAS_LSQUIC="${HAS_LSQUIC:-true}" test_v2_kubo >/dev/null || fail "build test_v2_kubo"
 
 echo "== starting Helia (NO_BOOTSTRAP=1, tcp:$H_TCP http:$H_HTTP) =="
 for p in $H_TCP $H_WS $H_HTTP; do

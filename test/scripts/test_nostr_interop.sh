@@ -34,7 +34,7 @@ if [ ! -d "$HELIA_DIR/node_modules" ]; then
 fi
 
 echo "== building $PROBE =="
-make -C test test_nostr_interop_probe >/dev/null || fail "build test_nostr_interop_probe"
+make -C test HAS_LSQUIC="${HAS_LSQUIC:-true}" test_nostr_interop_probe >/dev/null || fail "build test_nostr_interop_probe"
 
 json_get() { python3 -c "import sys,json;print(json.load(sys.stdin)['$1'])"; }
 

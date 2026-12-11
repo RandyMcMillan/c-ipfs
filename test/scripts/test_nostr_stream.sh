@@ -21,7 +21,7 @@ LOG_A=/tmp/nostr_stream_gate_a.log
 fail() { echo "FAIL: $1"; [ -n "${DAEMON_PID:-}" ] && kill -9 "$DAEMON_PID" 2>/dev/null; exit 1; }
 
 echo "== building gates =="
-make -C test test_nostr_stream_client test_nostr_event_gen >/dev/null 2>&1 || fail "build gates"
+make -C test HAS_LSQUIC="${HAS_LSQUIC:-true}" test_nostr_stream_client test_nostr_event_gen >/dev/null 2>&1 || fail "build gates"
 
 EVENT1="$(test/test_nostr_event_gen)" || fail "event1 gen"
 EVENT2="$(test/test_nostr_event_gen)" || fail "event2 gen"

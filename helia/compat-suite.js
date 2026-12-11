@@ -77,7 +77,9 @@ try {
   const protos = peer.protocols ?? []
   const missing = want.filter(p => !protos.includes(p))
   check('identify protocols', missing.length === 0, missing.length ? 'missing: ' + missing.join(',') : `${protos.length} protocols`)
-  check('identify public key', peer.publicKey != null)
+  // @libp2p/peer-store v12 strips Peer.publicKey for non-RSA peers (the key
+  // is embedded in peer.id.publicKey); RSA peers still carry Peer.publicKey.
+  check('identify public key', (peer.id?.publicKey ?? peer.publicKey) != null)
 
   // 2. ping x3
   let pongs = 0
