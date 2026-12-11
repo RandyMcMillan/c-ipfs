@@ -202,11 +202,11 @@ make mm-fractal
 ```
 
 ```bash
-make mm-fractal-bin RELEASE_TAG=v0.5.1
+make mm-fractal-bin RELEASE_TAG=v0.6.0
 ```
 
 ```bash
-make mm-fractal-car RELEASE_TAG=v0.5.1
+make mm-fractal-car RELEASE_TAG=v0.6.0
 ```
 
 ```bash
