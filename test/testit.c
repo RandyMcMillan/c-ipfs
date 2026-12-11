@@ -198,6 +198,7 @@ int build_test_collection() {
 	add_test("test_api_gateway_format_raw", test_api_gateway_format_raw, 1);
 	add_test("test_api_gateway_head", test_api_gateway_head, 1);
 	add_test("test_api_gateway_dnslink", test_api_gateway_dnslink, 1);
+	add_test("test_api_gateway_keepalive", test_api_gateway_keepalive, 1);
 	add_test("test_api_kubo_rpc_id", test_api_kubo_rpc_id, 3);
 	add_test("test_api_kubo_rpc_version", test_api_kubo_rpc_version, 3);
 	add_test("test_api_kubo_rpc_pubsub_multipart", test_api_kubo_rpc_pubsub_multipart, 3);

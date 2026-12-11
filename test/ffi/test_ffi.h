@@ -6,6 +6,8 @@
 #include <string.h>
 #include <netdb.h>
 #include <resolv.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 
 #include "ipfs/ffi/ffi.h"
 #include "ipfs/transport/dnsaddr_resolver.h"
@@ -566,6 +568,8 @@ static int ffi_http_get(uint16_t port, const char* path, char* out, size_t out_l
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0)
 		return 0;
+	struct timeval tv = {.tv_sec = 5, .tv_usec = 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	struct sockaddr_in addr;
 	memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
@@ -575,8 +579,10 @@ static int ffi_http_get(uint16_t port, const char* path, char* out, size_t out_l
 		close(fd);
 		return 0;
 	}
+	/* This helper reads until EOF rather than parsing Content-Length, so
+	 * ask for close explicitly (HTTP/1.1 defaults to keep-alive). */
 	char req[512];
-	int rn = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", path);
+	int rn = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", path);
 	if (write(fd, req, (size_t)rn) != rn) {
 		close(fd);
 		return 0;

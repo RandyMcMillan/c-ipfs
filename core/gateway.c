@@ -61,105 +61,212 @@ static void* gateway_connection_thread(void* arg) {
 	return NULL;
 }
 
+#define GATEWAY_IDLE_TIMEOUT_SECS 30
+#define GATEWAY_MAX_REQS_PER_CONN 1000
+
+static int gateway_header_has_token(const char* head, const char* name, const char* token) {
+	size_t nl = strlen(name);
+	size_t tl = strlen(token);
+	const char* p = head;
+	while ((p = strchr(p, '\n')) != NULL) {
+		p++;
+		if (*p == '\r' || *p == '\n' || *p == 0)
+			break;
+		if (strncasecmp(p, name, nl) == 0 && p[nl] == ':') {
+			const char* v = p + nl + 1;
+			const char* end = strchr(v, '\r');
+			if (end == NULL)
+				end = v + strlen(v);
+			for (const char* q = v; q + tl <= end; q++) {
+				if (strncasecmp(q, token, tl) == 0)
+					return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+static long long gateway_content_length(const char* head) {
+	const char* name = "Content-Length";
+	size_t nl = strlen(name);
+	const char* p = head;
+	while ((p = strchr(p, '\n')) != NULL) {
+		p++;
+		if (*p == '\r' || *p == '\n' || *p == 0)
+			break;
+		if (strncasecmp(p, name, nl) == 0 && p[nl] == ':')
+			return strtoll(p + nl + 1, NULL, 10);
+	}
+	return -1;
+}
+
+static void gateway_write_simple(int fd, const char* status, const char* ctype,
+                                 const char* body, size_t body_len, int keep_alive) {
+	char hdr[512];
+	int n = snprintf(hdr, sizeof(hdr),
+	                 "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
+	                 "Connection: %s\r\n\r\n",
+	                 status, ctype, body_len, keep_alive ? "keep-alive" : "close");
+	if (n > 0)
+		(void)!write(fd, hdr, (size_t)n);
+	if (body_len > 0)
+		(void)!write(fd, body, body_len);
+}
+
 static void* gateway_connection_thread_inner(void* arg) {
 	struct gateway_conn_param* params = (struct gateway_conn_param*)arg;
 	int fd = params->socket;
 	struct IpfsNode* node = params->this_node;
+	struct gateway_instance* inst = params->inst;
 	free(params);
 
 	char head[GATEWAY_MAX_HEAD + 1];
-	size_t got = 0;
-	/* Read until end of headers (\r\n\r\n) or the cap. Browsers and curl
-	 * send the whole head in one segment on LAN; loop for slow clients. */
-	while (got < GATEWAY_MAX_HEAD) {
-		ssize_t r = recv(fd, head + got, GATEWAY_MAX_HEAD - got, 0);
-		if (r <= 0)
-			break;
-		got += (size_t)r;
-		head[got] = 0;
-		if (strstr(head, "\r\n\r\n") != NULL || strstr(head, "\n\n") != NULL)
-			break;
-	}
-	if (got == 0) {
-		close(fd);
-		return NULL;
-	}
-	head[got] = 0;
+	size_t buffered = 0;
+	int reqs = 0;
+	head[0] = 0;
 
-	/* Request line: METHOD SP PATH SP HTTP/... */
-	char method[8] = "";
-	char target[4096] = "";
-	if (sscanf(head, "%7s %4095s", method, target) != 2) {
-		const char* bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
-		(void)!write(fd, bad, strlen(bad));
-		close(fd);
-		return NULL;
-	}
-	int is_head = (strcmp(method, "HEAD") == 0);
-
-	/* Blossom routes (#39): PUT /upload, GET|HEAD|DELETE /<sha256>,
-	 * GET /list/<pubkey>. Handles its own body reads + responses. */
-	{
-		char btarget[4096];
-		snprintf(btarget, sizeof(btarget), "%s", target);
-		char* q = strchr(btarget, '?');
-		if (q != NULL)
-			*q = 0;
-		const char* hdr_end = strstr(head, "\r\n\r\n");
-		long body_start = hdr_end != NULL ? (long)(hdr_end - head) + 4 : -1;
-		if (ipfs_blossom_try_handle(fd, method, btarget, target, head, body_start, got, node)) {
-			close(fd);
-			return NULL;
+	for (;;) {
+		char* hdr_end = strstr(head, "\r\n\r\n");
+		size_t sep_len = 4;
+		if (hdr_end == NULL) {
+			hdr_end = strstr(head, "\n\n");
+			sep_len = 2;
 		}
-	}
-
-	if (strcmp(method, "GET") != 0 && !is_head) {
-		const char* na = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\n\r\n";
-		(void)!write(fd, na, strlen(na));
-		close(fd);
-		return NULL;
-	}
-
-	/* Registered static prefixes (#49: the pool's dashboard/registry model —
-	 * start_gateway + add_static, no writable API). A matched prefix claims
-	 * the namespace: misses inside it 404 here, never fall through to /ipfs. */
-	if (ipfs_gateway_try_static(fd, is_head, target, node)) {
-		close(fd);
-		return NULL;
-	}
-
-	/* Range header (case-insensitive scan of the head). */
-	char range[256] = "";
-	{
-		const char* p = head;
-		while ((p = strchr(p, '\n')) != NULL) {
-			p++;
-			if (*p == '\r' || *p == '\n' || *p == 0)
-				break;
-			if (strncasecmp(p, "Range:", 6) == 0) {
-				p += 6;
-				while (*p == ' ' || *p == '\t')
-					p++;
-				size_t n = 0;
-				while (p[n] != 0 && p[n] != '\r' && p[n] != '\n' && n < sizeof(range) - 1) {
-					range[n] = p[n];
-					n++;
-				}
-				range[n] = 0;
-				break;
+		time_t deadline = time(NULL) + GATEWAY_IDLE_TIMEOUT_SECS;
+		while (hdr_end == NULL) {
+			/* Poll in short slices so ipfs_gateway_stop() wakes idle
+			 * keep-alive connections promptly. */
+			if (inst->shutting_down || reqs >= GATEWAY_MAX_REQS_PER_CONN ||
+			    buffered >= GATEWAY_MAX_HEAD || time(NULL) >= deadline)
+				goto done;
+			struct pollfd pfd = {.fd = fd, .events = POLLIN};
+			int pr = poll(&pfd, 1, 250);
+			if (pr < 0) {
+				if (errno == EINTR)
+					continue;
+				goto done;
+			}
+			if (pr == 0)
+				continue;
+			if (pfd.revents & (POLLERR | POLLNVAL))
+				goto done;
+			ssize_t r = recv(fd, head + buffered, GATEWAY_MAX_HEAD - buffered, 0);
+			if (r <= 0) {
+				if (r < 0 && errno == EINTR)
+					continue;
+				goto done;
+			}
+			buffered += (size_t)r;
+			head[buffered] = 0;
+			hdr_end = strstr(head, "\r\n\r\n");
+			sep_len = 4;
+			if (hdr_end == NULL) {
+				hdr_end = strstr(head, "\n\n");
+				sep_len = 2;
 			}
 		}
+
+		size_t head_len = (size_t)(hdr_end - head) + sep_len;
+		char method[8] = "";
+		char target[4096] = "";
+		char http_ver[16] = "";
+		if (sscanf(head, "%7s %4095s %15s", method, target, http_ver) != 3) {
+			gateway_write_simple(fd, "400 Bad Request", "text/plain", "", 0, 0);
+			goto done;
+		}
+		int is_head = (strcmp(method, "HEAD") == 0);
+
+		int keep_alive = (reqs + 1 < GATEWAY_MAX_REQS_PER_CONN) && !inst->shutting_down;
+		if (keep_alive) {
+			if (strcmp(http_ver, "HTTP/1.1") == 0)
+				keep_alive = !gateway_header_has_token(head, "Connection", "close");
+			else
+				keep_alive = gateway_header_has_token(head, "Connection", "keep-alive") &&
+				             !gateway_header_has_token(head, "Connection", "close");
+			if (gateway_header_has_token(head, "Transfer-Encoding", "chunked"))
+				keep_alive = 0;
+		}
+
+		long long cl = gateway_content_length(head);
+		if (cl < 0)
+			cl = 0;
+		int bodyless = (strcmp(method, "GET") == 0 || is_head || strcmp(method, "DELETE") == 0);
+		if (bodyless && cl > 0)
+			keep_alive = 0;
+		/* PUT/POST: keep alive only when the whole body is already in our
+		 * buffer, so bytes consumed from fd can never desync the next request. */
+		if (!bodyless && (cl <= 0 || cl > BLOSSOM_MAX_UPLOAD ||
+		                  buffered < head_len + (size_t)cl))
+			keep_alive = 0;
+
+		size_t consumed = head_len;
+
+		/* Blossom routes (#39): PUT /upload, GET|HEAD|DELETE /<sha256>,
+		 * GET /list/<pubkey>. Handles its own body reads + responses. */
+		{
+			char btarget[4096];
+			snprintf(btarget, sizeof(btarget), "%s", target);
+			char* q = strchr(btarget, '?');
+			if (q != NULL)
+				*q = 0;
+			if (ipfs_blossom_try_handle(fd, method, btarget, target, head, (long)head_len, buffered, node)) {
+				if (!bodyless)
+					consumed = head_len + (size_t)cl;
+				goto next_request;
+			}
+		}
+
+		if (strcmp(method, "GET") != 0 && !is_head) {
+			gateway_write_simple(fd, "405 Method Not Allowed", "text/plain", "", 0, keep_alive);
+			goto next_request;
+		}
+
+		/* Registered static prefixes (#49): a matched prefix claims the
+		 * namespace: misses inside it 404 here, never fall through to /ipfs. */
+		if (ipfs_gateway_try_static_ex(fd, is_head, target, keep_alive, node))
+			goto next_request;
+
+		/* Range header (case-insensitive scan of the head). */
+		char range[256] = "";
+		{
+			const char* p = head;
+			while ((p = strchr(p, '\n')) != NULL) {
+				p++;
+				if (*p == '\r' || *p == '\n' || *p == 0)
+					break;
+				if (strncasecmp(p, "Range:", 6) == 0) {
+					p += 6;
+					while (*p == ' ' || *p == '\t')
+						p++;
+					size_t n = 0;
+					while (p[n] != 0 && p[n] != '\r' && p[n] != '\n' && n < sizeof(range) - 1) {
+						range[n] = p[n];
+						n++;
+					}
+					range[n] = 0;
+					break;
+				}
+			}
+		}
+
+		/* Split path?query. */
+		char* query = strchr(target, '?');
+		if (query != NULL)
+			*query++ = 0;
+
+		if (!ipfs_core_api_serve_gateway_ex2(fd, target, query, range[0] ? range : NULL, is_head, keep_alive, node))
+			gateway_write_simple(fd, "404 Not Found", "text/plain", "not found", 9, keep_alive);
+
+	next_request:
+		if (!keep_alive || consumed > buffered)
+			goto done;
+		reqs++;
+		buffered -= consumed;
+		memmove(head, head + consumed, buffered);
+		head[buffered] = 0;
 	}
 
-	/* Split path?query. */
-	char* query = strchr(target, '?');
-	if (query != NULL)
-		*query++ = 0;
-
-	if (!ipfs_core_api_serve_gateway_ex(fd, target, query, range[0] ? range : NULL, is_head, node)) {
-		const char* nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found";
-		(void)!write(fd, nf, strlen(nf));
-	}
+done:
 	close(fd);
 	return NULL;
 }
@@ -250,6 +357,11 @@ static const char* gateway_static_content_type(const char* path) {
 /* serve target from a registered static prefix; returns 1 when the prefix
  * matched (response written — 200 or 404), 0 when no prefix claims it */
 int ipfs_gateway_try_static(int fd, int is_head, const char* target, struct IpfsNode* node) {
+	return ipfs_gateway_try_static_ex(fd, is_head, target, 0, node);
+}
+
+int ipfs_gateway_try_static_ex(int fd, int is_head, const char* target, int keep_alive, struct IpfsNode* node) {
+	const char* conn_hdr = keep_alive ? "keep-alive" : "close";
 	const char* rel = NULL;
 	char dir[512];
 	dir[0] = 0;
@@ -276,8 +388,9 @@ int ipfs_gateway_try_static(int fd, int is_head, const char* target, struct Ipfs
 	else
 		snprintf(path, sizeof(path), "%s/%s", dir, rel);
 	if (strstr(rel, "..") != NULL) {
-		const char* bad = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
-		(void)!write(fd, bad, strlen(bad));
+		char bad[128];
+		int bl = snprintf(bad, sizeof(bad), "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: %s\r\n\r\n", conn_hdr);
+		(void)!write(fd, bad, (size_t)bl);
 		return 1;
 	}
 
@@ -286,14 +399,15 @@ int ipfs_gateway_try_static(int fd, int is_head, const char* target, struct Ipfs
 	if (f < 0 || fstat(f, &st) != 0 || !S_ISREG(st.st_mode)) {
 		if (f >= 0)
 			close(f);
-		const char* nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found";
-		(void)!write(fd, nf, strlen(nf));
+		char nf[160];
+		int nl = snprintf(nf, sizeof(nf), "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: %s\r\n\r\nnot found", conn_hdr);
+		(void)!write(fd, nf, (size_t)nl);
 		return 1;
 	}
 	char hdr[512];
 	int hl = snprintf(hdr, sizeof(hdr),
-	                  "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-	                  gateway_static_content_type(path), (long long)st.st_size);
+	                  "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %lld\r\nAccess-Control-Allow-Origin: *\r\nConnection: %s\r\n\r\n",
+	                  gateway_static_content_type(path), (long long)st.st_size, conn_hdr);
 	if (hl > 0)
 		(void)!write(fd, hdr, (size_t)hl);
 	if (!is_head) {

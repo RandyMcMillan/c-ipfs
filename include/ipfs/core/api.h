@@ -106,4 +106,5 @@ void *api_listen_thread (void *ptr);
 int api_start (struct IpfsNode* local_node, int max_conns, int timeout);
 int ipfs_core_api_serve_gateway(int fd, const char* path, struct IpfsNode* local_node);
 int ipfs_core_api_serve_gateway_ex(int fd, const char* path, const char* query, const char* range, int is_head, struct IpfsNode* local_node);
+int ipfs_core_api_serve_gateway_ex2(int fd, const char* path, const char* query, const char* range, int is_head, int keep_alive, struct IpfsNode* local_node);
 int api_stop (struct IpfsNode* local_node);

@@ -34,5 +34,6 @@ int ipfs_gateway_add_static(struct IpfsNode* node, const char* prefix, const cha
 /* Serve target from a registered static prefix; 1 = prefix claimed (a
  * response was written, 200 or 404), 0 = no prefix matched. */
 int ipfs_gateway_try_static(int fd, int is_head, const char* target, struct IpfsNode* node);
+int ipfs_gateway_try_static_ex(int fd, int is_head, const char* target, int keep_alive, struct IpfsNode* node);
 
 #endif /* IPFS_CORE_GATEWAY_H */

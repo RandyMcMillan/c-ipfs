@@ -17,6 +17,8 @@
 
 struct IpfsNode;
 
+#define BLOSSOM_MAX_UPLOAD (64L * 1024L * 1024L)
+
 /**
  * Try to serve a Blossom request on an accepted gateway connection.
  * @param fd socket (response is written here; caller closes)

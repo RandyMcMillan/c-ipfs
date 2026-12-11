@@ -350,14 +350,18 @@ struct ApiConnectionParam {
  * @returns 1 on success, 0 on failure
  */
 
-static int api_serve_gateway_internal(int fd, const char* path, const char* query, const char* range, const char* accept, int is_head, struct IpfsNode* local_node);
+static int api_serve_gateway_internal(int fd, const char* path, const char* query, const char* range, const char* accept, int is_head, int keep_alive, struct IpfsNode* local_node);
 
 int ipfs_core_api_serve_gateway(int fd, const char* path, struct IpfsNode* local_node) {
-	return api_serve_gateway_internal(fd, path, NULL, NULL, NULL, 0, local_node);
+	return api_serve_gateway_internal(fd, path, NULL, NULL, NULL, 0, 0, local_node);
 }
 
 int ipfs_core_api_serve_gateway_ex(int fd, const char* path, const char* query, const char* range, int is_head, struct IpfsNode* local_node) {
-	return api_serve_gateway_internal(fd, path, query, range, NULL, is_head, local_node);
+	return api_serve_gateway_internal(fd, path, query, range, NULL, is_head, 0, local_node);
+}
+
+int ipfs_core_api_serve_gateway_ex2(int fd, const char* path, const char* query, const char* range, int is_head, int keep_alive, struct IpfsNode* local_node) {
+	return api_serve_gateway_internal(fd, path, query, range, NULL, is_head, keep_alive, local_node);
 }
 
 static const char* gateway_query_value(const char* query, const char* key) {
@@ -376,8 +380,9 @@ static const char* gateway_query_value(const char* query, const char* key) {
 	return NULL;
 }
 
-static int api_serve_gateway_internal(int fd, const char* path, const char* query, const char* range, const char* accept, int is_head, struct IpfsNode* local_node) {
+static int api_serve_gateway_internal(int fd, const char* path, const char* query, const char* range, const char* accept, int is_head, int keep_alive, struct IpfsNode* local_node) {
 	const char* request_path = path ? path : "";
+	const char* conn_hdr = keep_alive ? "keep-alive" : "close";
 	char* resolved = NULL;
 
 	if (strncmp(request_path, "/ipfs/", 6) != 0 && strncmp(request_path, "/ipns/", 6) != 0)
@@ -500,9 +505,9 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 			         "Content-Length: %zu\r\n"
 			         "Accept-Ranges: bytes\r\n"
 			         "Access-Control-Allow-Origin: *\r\n"
-			         "Connection: close\r\n"
+			         "Connection: %s\r\n"
 			         "\r\n",
-			         raw_block->data_length);
+			         raw_block->data_length, conn_hdr);
 			write_str(fd, header);
 			if (!is_head && raw_block->data_length > 0)
 				write(fd, raw_block->data, raw_block->data_length);
@@ -596,9 +601,9 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 			         "Content-Length: %zu\r\n"
 			         "Accept-Ranges: bytes\r\n"
 			         "Access-Control-Allow-Origin: *\r\n"
-			         "Connection: close\r\n"
+			         "Connection: %s\r\n"
 			         "\r\n",
-			         raw_block->data_length);
+			         raw_block->data_length, conn_hdr);
 			write_str(fd, header);
 			if (!is_head && raw_block->data_length > 0)
 				write(fd, raw_block->data, raw_block->data_length);
@@ -625,9 +630,9 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 				         "Content-Type: text/html; charset=utf-8\r\n"
 				         "Content-Length: 0\r\n"
 				         "Access-Control-Allow-Origin: *\r\n"
-				         "Connection: close\r\n"
+				         "Connection: %s\r\n"
 				         "\r\n",
-				         location);
+				         location, conn_hdr);
 				write_str(fd, header);
 				ipfs_cid_free(final_cid);
 				ipfs_hashtable_node_free(node);
@@ -869,9 +874,9 @@ static int api_serve_gateway_internal(int fd, const char* path, const char* quer
 	         "X-Ipfs-Roots: %s\r\n"
 	         "X-Content-Type-Options: nosniff\r\n"
 	         "Access-Control-Allow-Origin: *\r\n"
-	         "Connection: close\r\n"
+	         "Connection: %s\r\n"
 	         "\r\n",
-	         status, content_type, response_size, range_header, etag, x_ipfs_path, final_b58);
+	         status, content_type, response_size, range_header, etag, x_ipfs_path, final_b58, conn_hdr);
 	write_str(fd, header);
 	if (!is_head && response_size > 0)
 		write(fd, content + range_start, response_size);
@@ -1145,7 +1150,7 @@ void* api_connection_thread(void* ptr) {
 					range = NULL;
 				char* accept = str_tok(req.buf + req.header, "Accept:");
 				const char* query = req.query ? req.buf + req.query : NULL;
-				if (!api_serve_gateway_internal(s, req.buf + req.path, query, range, accept, 0, params->this_node)) {
+				if (!api_serve_gateway_internal(s, req.buf + req.path, query, range, accept, 0, 0, params->this_node)) {
 					write_cstr(s, HTTP_404);
 				}
 			} else if (!cstrstart(req.buf + req.path, API_V0_START)) {
@@ -1156,7 +1161,7 @@ void* api_connection_thread(void* ptr) {
 			if (cstrstart(req.buf + req.path, "/ipfs/")) {
 				const char* query = req.query ? req.buf + req.query : NULL;
 				char* accept = str_tok(req.buf + req.header, "Accept:");
-				if (!api_serve_gateway_internal(s, req.buf + req.path, query, NULL, accept, 1, params->this_node)) {
+				if (!api_serve_gateway_internal(s, req.buf + req.path, query, NULL, accept, 1, 0, params->this_node)) {
 					write_cstr(s, HTTP_404);
 				}
 			} else {

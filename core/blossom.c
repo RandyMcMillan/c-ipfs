@@ -30,7 +30,6 @@
 /* blobs up to one raw block go straight into the blockstore (their CIDv1 is
  * the digest itself); larger blobs go through the unixfs importer */
 #define BLOSSOM_RAW_MAX 262144
-#define BLOSSOM_MAX_UPLOAD (64L * 1024L * 1024L)
 #define BLOSSOM_DIGEST_HEX 64
 
 /* ---------- small http helpers ---------- */

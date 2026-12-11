@@ -711,3 +711,180 @@ int test_api_gateway_dnslink(void) {
 	ipfs_dnslink_lookup_txt = saved_lookup;
 	return ok;
 }
+
+#include <arpa/inet.h>
+#include <sys/time.h>
+#include <time.h>
+#include "ipfs/core/gateway.h"
+
+static int ka_read_exact(int fd, char* buf, size_t want) {
+	size_t got = 0;
+	while (got < want) {
+		ssize_t n = read(fd, buf + got, want - got);
+		if (n <= 0)
+			return 0;
+		got += (size_t)n;
+	}
+	buf[got] = 0;
+	return 1;
+}
+
+static int ka_read_headers(int fd, char* buf, size_t cap) {
+	size_t got = 0;
+	while (got < cap - 1) {
+		ssize_t n = read(fd, buf + got, 1);
+		if (n <= 0)
+			return 0;
+		got += (size_t)n;
+		buf[got] = 0;
+		if (got >= 4 && strcmp(buf + got - 4, "\r\n\r\n") == 0)
+			return 1;
+	}
+	return 0;
+}
+
+int test_api_gateway_keepalive(void) {
+	const char* ipfs_path = "./tmp/test_api_gateway_keepalive";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
+	const char* src = "./tmp/test_api_gateway_keepalive_src.txt";
+	FILE* f = fopen(src, "w");
+	if (!f)
+		return 0;
+	fputs("gateway-content", f);
+	fclose(f);
+
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	if (peer_id)
+		free(peer_id);
+
+	struct IpfsNode* local_node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &local_node))
+		return 0;
+	size_t bytes_written = 0;
+	struct HashtableNode* node = NULL;
+	ipfs_import_file(NULL, src, &node, local_node, &bytes_written, 0);
+	if (!node) {
+		ipfs_node_free(local_node);
+		return 0;
+	}
+	char hash[256] = "";
+	ipfs_cid_hash_to_base58(node->hash, node->hash_size, (unsigned char*)hash, 256);
+	ipfs_hashtable_node_free(node);
+
+	if (!ipfs_gateway_start(local_node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(local_node);
+		return 0;
+	}
+	char bound[128] = "";
+	char ip[64] = "";
+	unsigned int port = 0;
+	if (!ipfs_gateway_bound_addr(local_node, bound, sizeof(bound)) ||
+	    sscanf(bound, "/ip4/%63[^/]/tcp/%u", ip, &port) != 2) {
+		ipfs_gateway_stop(local_node);
+		ipfs_node_free(local_node);
+		return 0;
+	}
+
+	int ok = 0;
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		goto out_stop;
+	struct timeval tv = {.tv_sec = 5, .tv_usec = 0};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons((uint16_t)port);
+	inet_pton(AF_INET, ip, &sa.sin_addr);
+	if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) != 0) {
+		close(fd);
+		goto out_stop;
+	}
+
+	char req[1024];
+	char hdr[2048];
+	char body[256];
+	snprintf(req, sizeof(req), "GET /ipfs/%s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", hash);
+	if (write(fd, req, strlen(req)) != (ssize_t)strlen(req) ||
+	    !ka_read_headers(fd, hdr, sizeof(hdr)) ||
+	    !strstr(hdr, "HTTP/1.1 200 OK") || !strstr(hdr, "Connection: keep-alive") ||
+	    !ka_read_exact(fd, body, 15) || strcmp(body, "gateway-content") != 0)
+		goto out_fd;
+
+	snprintf(req, sizeof(req), "GET /ipfs/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-6\r\n\r\n", hash);
+	if (write(fd, req, strlen(req)) != (ssize_t)strlen(req) ||
+	    !ka_read_headers(fd, hdr, sizeof(hdr)) ||
+	    !strstr(hdr, "HTTP/1.1 206 Partial Content") || !strstr(hdr, "Connection: keep-alive") ||
+	    !ka_read_exact(fd, body, 7) || strcmp(body, "gateway") != 0)
+		goto out_fd;
+
+	/* Pipelined HEAD (keep-alive) + HTTP/1.0 GET (close) in one write. */
+	snprintf(req, sizeof(req),
+	         "HEAD /ipfs/%s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+	         "GET /ipfs/%s HTTP/1.0\r\nConnection: close\r\n\r\n",
+	         hash, hash);
+	if (write(fd, req, strlen(req)) != (ssize_t)strlen(req) ||
+	    !ka_read_headers(fd, hdr, sizeof(hdr)) ||
+	    !strstr(hdr, "HTTP/1.1 200 OK") || !strstr(hdr, "Connection: keep-alive") ||
+	    !ka_read_headers(fd, hdr, sizeof(hdr)) ||
+	    !strstr(hdr, "HTTP/1.1 200 OK") || !strstr(hdr, "Connection: close") ||
+	    !ka_read_exact(fd, body, 15) || strcmp(body, "gateway-content") != 0)
+		goto out_fd;
+	if (read(fd, body, 1) != 0)
+		goto out_fd;
+	close(fd);
+
+	/* HTTP/1.0 without keep-alive defaults to close. */
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		goto out_stop;
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) != 0) {
+		close(fd);
+		goto out_stop;
+	}
+	snprintf(req, sizeof(req), "GET /ipfs/%s HTTP/1.0\r\n\r\n", hash);
+	if (write(fd, req, strlen(req)) != (ssize_t)strlen(req) ||
+	    !ka_read_headers(fd, hdr, sizeof(hdr)) ||
+	    !strstr(hdr, "Connection: close") ||
+	    !ka_read_exact(fd, body, 15) || strcmp(body, "gateway-content") != 0 ||
+	    read(fd, body, 1) != 0)
+		goto out_fd;
+	close(fd);
+
+	/* An idle keep-alive connection must not stall ipfs_gateway_stop(). */
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		goto out_stop;
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) != 0) {
+		close(fd);
+		goto out_stop;
+	}
+	snprintf(req, sizeof(req), "GET /ipfs/%s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", hash);
+	if (write(fd, req, strlen(req)) != (ssize_t)strlen(req) ||
+	    !ka_read_headers(fd, hdr, sizeof(hdr)) ||
+	    !ka_read_exact(fd, body, 15))
+		goto out_fd;
+	close(fd);
+	ok = 1;
+
+out_fd:
+	if (!ok)
+		close(fd);
+out_stop:
+	{
+		time_t t0 = time(NULL);
+		ipfs_gateway_stop(local_node);
+		if (time(NULL) - t0 > 3)
+			ok = 0;
+	}
+	ipfs_node_free(local_node);
+	return ok;
+}
