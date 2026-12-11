@@ -10,6 +10,8 @@ runs:
   steps:
     - name: Download + place latest release binary
       shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -e
         case "$(uname -s)-$(uname -m)" in
@@ -19,11 +21,18 @@ runs:
           Darwin-x86_64) PLATFORM=darwin_amd64 ;;
           *) echo "::error::unsupported platform $(uname -s)-$(uname -m)"; exit 1 ;;
         esac
+        # Authenticate when a token is present: parallel matrix legs share a
+        # runner egress IP, and the unauthenticated 60 req/hr limit returns
+        # HTTP 403 (kubo-interop run 48821383537).
+        AUTH_ARGS=()
+        if [ -n "${GH_TOKEN:-}" ]; then
+          AUTH_ARGS=(-H "Authorization: Bearer $GH_TOKEN")
+        fi
         # Pick the highest semantic-version release that actually carries
         # this platform's tarball. /releases/latest sorts by publish time,
         # so re-publishing an older tag (e.g. v0.4.21) or an in-flight
         # release with no assets yet must not shadow the newest release.
-        TAG=$(curl -fsSL --max-time 15 "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases?per_page=30" | python3 -c "
+        TAG=$(curl -fsSL --max-time 15 "${AUTH_ARGS[@]}" "https://api.github.com/repos/RandyMcMillan/c-ipfs/releases?per_page=30" | python3 -c "
         import json, re, sys
         platform = '$PLATFORM'
         best, best_key = '', None
