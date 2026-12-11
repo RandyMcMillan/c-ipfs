@@ -147,6 +147,12 @@ jobs:
 
       - uses: ./.github/actions/install-build-deps
 
+      # macos-latest runner images no longer preinstall Go (run 48821383537).
+      - name: Set up Go (noise responder fixture)
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: test/fixtures/noise_responder/go.mod
+
       # weekly/dispatch drift check: test the SHIPPED product, not a build
       - uses: ./.github/actions/install-cipfs-release
 
