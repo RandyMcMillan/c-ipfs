@@ -155,11 +155,31 @@ int read_chunked(int fd, struct s_request* req, char* already, size_t already_si
 	return 1;
 }
 
+/* Returns Content-Length from the header block, or (size_t)-1 when absent
+ * (e.g. raw streams that signal end-of-body by closing the connection). */
+static size_t request_content_length(const struct s_request* req) {
+	if (req->buf == NULL || req->header < 0 || req->body <= req->header)
+		return (size_t)-1;
+	const char* end = req->buf + req->body;
+	for (const char* h = req->buf + req->header; h < end && *h != '\0';) {
+		if (strncasecmp(h, "Content-Length:", 15) == 0)
+			return (size_t)strtoul(h + 15, NULL, 10);
+		const char* nl = strchr(h, '\n');
+		if (nl == NULL || nl >= end)
+			break;
+		h = nl + 1;
+	}
+	return (size_t)-1;
+}
+
 int read_all(int fd, struct s_request* req, char* already, size_t alread_size) {
 	char buf[MAX_READ], *p;
 	size_t size = 0;
+	size_t expected = request_content_length(req);
 
 	if (alread_size > 0) {
+		if (expected != (size_t)-1 && alread_size > expected)
+			alread_size = expected;
 		p = realloc(req->buf, req->size + alread_size);
 		if (!p) {
 			return 0;
@@ -169,7 +189,10 @@ int read_all(int fd, struct s_request* req, char* already, size_t alread_size) {
 		memcpy(req->buf + req->body + req->body_size, already, alread_size);
 		req->body_size += alread_size;
 	}
-	for (;;) {
+	/* Stop as soon as Content-Length bytes are in hand: a keep-alive client
+	 * (curl, reqwest, kubo) does not close the socket after the body, so
+	 * waiting for EOF parked every multi-segment POST for 5s in select. */
+	while (expected == (size_t)-1 || req->body_size < expected) {
 		if (socket_read_select4(fd, 5) <= 0) {
 			break;
 		}
@@ -177,6 +200,8 @@ int read_all(int fd, struct s_request* req, char* already, size_t alread_size) {
 		if (size <= 0) {
 			break;
 		}
+		if (expected != (size_t)-1 && size > expected - req->body_size)
+			size = expected - req->body_size;
 		p = realloc(req->buf, req->size + size);
 		if (!p) {
 			return 0;
@@ -186,7 +211,7 @@ int read_all(int fd, struct s_request* req, char* already, size_t alread_size) {
 		memcpy(req->buf + req->body + req->body_size, buf, size);
 		req->body_size += size;
 	}
-	return 1;
+	return expected == (size_t)-1 || req->body_size >= expected;
 }
 
 /**
@@ -1072,22 +1097,8 @@ void* api_connection_thread(void* ptr) {
 		/* A bare POST (no Content-Length, not chunked) has NO body: reading
 		 * anyway parked every such request in a 5s select before the
 		 * handler ever ran — the whole API answered in 5.01s flat. */
-		size_t body_expected = 0;
-		{
-			const char* cl = NULL;
-			for (const char* h = req.buf + req.header; h && *h && h < req.buf + req.body;) {
-				if (strncasecmp(h, "Content-Length:", 15) == 0) {
-					cl = h + 15;
-					break;
-				}
-				const char* nl = strchr(h, '\n');
-				if (nl == NULL || nl >= req.buf + req.body)
-					break;
-				h = nl + 1;
-			}
-			if (cl != NULL)
-				body_expected = (size_t)strtoul(cl, NULL, 10);
-		}
+		size_t cl_len = request_content_length(&req);
+		size_t body_expected = (cl_len == (size_t)-1) ? 0 : cl_len;
 		size_t body_buffered = (size_t)(r - (body - buf));
 		if (read_func == read_chunked || body_expected > body_buffered) {
 			if (!read_func(s, &req, body, body_buffered)) {

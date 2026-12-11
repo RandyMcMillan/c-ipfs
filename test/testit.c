@@ -201,10 +201,11 @@ int build_test_collection() {
 	add_test("test_api_kubo_rpc_pubsub_stream_ndjson", test_api_kubo_rpc_pubsub_stream_ndjson, 3);
 	add_test("test_api_kubo_rpc_config_show_proof", test_api_kubo_rpc_config_show_proof, 0);
 	add_test("test_api_kubo_rpc_config_show_redacted", test_api_kubo_rpc_config_show_redacted, 0);
-	add_test("test_core_api_id", test_core_api_id, 0);                         // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_version", test_core_api_version, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_block_get", test_core_api_block_get, 0);           // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
-	add_test("test_core_api_block_put", test_core_api_block_put, 0);           // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_id", test_core_api_id, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_version", test_core_api_version, 0);     // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_block_get", test_core_api_block_get, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_core_api_block_put", test_core_api_block_put, 0); // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
+	add_test("test_api_read_all_content_length", test_api_read_all_content_length, 1);
 	add_test("test_core_api_cat", test_core_api_cat, 0);                       // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request
 	add_test("test_core_api_dht_findprovs", test_core_api_dht_findprovs, 0);   // DHT network query blocks indefinitely without live peers
 	add_test("test_core_api_pin_add", test_core_api_pin_add, 0);               // CI heap-corruption crash (segfault / glibc malloc assertion) during repo init + HTTP request

@@ -1,6 +1,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,8 +50,8 @@ int test_core_api_startup_shutdown() {
 	}
 
 	retVal = 1;
-	// cleanup
-	exit:
+// cleanup
+exit:
 	ipfs_daemon_stop();
 	pthread_join(daemon_thread, NULL);
 	if (peer_id != NULL)
@@ -94,7 +96,7 @@ int test_core_api_stop_closes_listener() {
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (node != NULL)
 		ipfs_node_free(node);
 	if (peer_id != NULL)
@@ -117,7 +119,7 @@ int test_core_api_object_cat() {
 	char* config_file2 = "config.test2.wo_journal";
 	struct FSRepo* fs_repo = NULL;
 	char hash[256] = "";
-	char* args[] = {"ipfs", "--config", ipfs_path2, "cat", hash };
+	char* args[] = {"ipfs", "--config", ipfs_path2, "cat", hash};
 	struct CliArguments* arguments = NULL;
 
 	// logging
@@ -158,12 +160,12 @@ int test_core_api_object_cat() {
 	ipfs_repo_fsrepo_free(fs_repo);
 
 	// add a file to the first repo
-	uint8_t *bytes = (unsigned char*)"hello, world!\n";
+	uint8_t* bytes = (unsigned char*)"hello, world!\n";
 	char* filename = "./tmp/test1.txt";
 	create_file(filename, bytes, strlen((char*)bytes));
 	struct HashtableNode* node;
 	size_t bytes_written;
-	struct IpfsNode *local_node = NULL;
+	struct IpfsNode* local_node = NULL;
 	ipfs_node_offline_new(ipfs_path1, &local_node);
 	ipfs_import_file(NULL, filename, &node, local_node, &bytes_written, 0);
 	memset(hash, 0, 256);
@@ -189,7 +191,7 @@ int test_core_api_object_cat() {
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (thread_started1)
 		pthread_join(daemon_thread1, NULL);
@@ -210,7 +212,7 @@ int test_core_api_object_cat_binary() {
 	char* config_file1 = "config.test1.wo_journal";
 	struct FSRepo* fs_repo = NULL;
 	char hash[256] = "";
-	char* args[] = {"ipfs", "--config", ipfs_path1, "cat", hash };
+	char* args[] = {"ipfs", "--config", ipfs_path1, "cat", hash};
 	struct CliArguments* arguments = NULL;
 
 	// logging
@@ -246,13 +248,13 @@ int test_core_api_object_cat_binary() {
 
 	// add a file to the repo
 	uint8_t bytes[256];
-	for(int i = 0; i < 256; i++)
+	for (int i = 0; i < 256; i++)
 		bytes[i] = i;
 	char* filename = "test1.txt";
 	create_file(filename, bytes, 256);
 	struct HashtableNode* node;
 	size_t bytes_written;
-	struct IpfsNode *local_node = NULL;
+	struct IpfsNode* local_node = NULL;
 	ipfs_node_offline_new(ipfs_path1, &local_node);
 	ipfs_import_file(NULL, filename, &node, local_node, &bytes_written, 0);
 	memset(hash, 0, 256);
@@ -274,7 +276,7 @@ int test_core_api_object_cat_binary() {
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (thread_started1)
 		pthread_join(daemon_thread1, NULL);
@@ -293,7 +295,7 @@ int test_core_api_object_cat_large_binary() {
 	char* config_file1 = "config.test1.wo_journal";
 	struct FSRepo* fs_repo = NULL;
 	char hash[256] = "";
-	char* args[] = {"ipfs", "--config", ipfs_path1, "cat", hash };
+	char* args[] = {"ipfs", "--config", ipfs_path1, "cat", hash};
 	struct CliArguments* arguments = NULL;
 
 	// logging
@@ -329,13 +331,13 @@ int test_core_api_object_cat_large_binary() {
 
 	// add a file to the repo
 	uint8_t bytes[300000];
-	for(int i = 0; i < 300000; i++)
+	for (int i = 0; i < 300000; i++)
 		bytes[i] = i % 255;
 	char* filename = "test1.txt";
 	create_file(filename, bytes, 300000);
 	struct HashtableNode* node;
 	size_t bytes_written;
-	struct IpfsNode *local_node = NULL;
+	struct IpfsNode* local_node = NULL;
 	ipfs_node_offline_new(ipfs_path1, &local_node);
 	ipfs_import_file(NULL, filename, &node, local_node, &bytes_written, 0);
 	memset(hash, 0, 256);
@@ -353,7 +355,7 @@ int test_core_api_object_cat_large_binary() {
 	arguments = cli_arguments_new(5, args);
 	char* filename2 = "test2.txt";
 	unlink(filename2);
-	FILE* fd = fopen(filename2, "w" );
+	FILE* fd = fopen(filename2, "w");
 	if (ipfs_exporter_object_cat(arguments, fd) == 0) {
 		libp2p_logger_error("test_api", "ipfs_exporter_object_cat returned false.\n");
 		fclose(fd);
@@ -362,7 +364,7 @@ int test_core_api_object_cat_large_binary() {
 	fclose(fd);
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (thread_started1)
 		pthread_join(daemon_thread1, NULL);
@@ -384,8 +386,8 @@ int test_core_api_name_resolve() {
 	struct FSRepo* fs_repo = NULL;
 	char hash[256] = "";
 	char peer_id1[256] = "";
-	char* publish_args[] = {"ipfs", "--config", ipfs_path1, "name", "publish", hash };
-	char* resolve_args[] = {"ipfs", "--config", ipfs_path2, "name", "resolve", peer_id1 };
+	char* publish_args[] = {"ipfs", "--config", ipfs_path1, "name", "publish", hash};
+	char* resolve_args[] = {"ipfs", "--config", ipfs_path2, "name", "resolve", peer_id1};
 	struct CliArguments* args = NULL;
 
 	//libp2p_logger_add_class("api");
@@ -408,12 +410,12 @@ int test_core_api_name_resolve() {
 	ipfs_repo_fsrepo_free(fs_repo);
 
 	// add a file to the first repo
-	uint8_t *bytes = (unsigned char*)"hello, world!\n";
+	uint8_t* bytes = (unsigned char*)"hello, world!\n";
 	char* filename = "test1.txt";
 	create_file(filename, bytes, strlen((char*)bytes));
 	struct HashtableNode* node;
 	size_t bytes_written;
-	struct IpfsNode *local_node = NULL;
+	struct IpfsNode* local_node = NULL;
 	ipfs_node_offline_new(ipfs_path1, &local_node);
 	ipfs_import_file(NULL, filename, &node, local_node, &bytes_written, 0);
 	memset(hash, 0, 256);
@@ -446,7 +448,7 @@ int test_core_api_name_resolve() {
 	sleep(5);
 
 	retVal = 1;
-	exit:
+exit:
 	cli_arguments_free(args);
 	ipfs_daemon_stop();
 	if (thread_started1)
@@ -454,7 +456,6 @@ int test_core_api_name_resolve() {
 	if (thread_started2)
 		pthread_join(daemon_thread2, NULL);
 	return retVal;
-
 }
 
 /**
@@ -485,12 +486,12 @@ int test_core_api_name_resolve_1() {
 	ipfs_repo_fsrepo_free(fs_repo);
 
 	// add a file to the first repo
-	uint8_t *bytes = (unsigned char*)"hello, world!\n";
+	uint8_t* bytes = (unsigned char*)"hello, world!\n";
 	char* filename = "test1.txt";
 	create_file(filename, bytes, strlen((char*)bytes));
 	struct HashtableNode* node;
 	size_t bytes_written;
-	struct IpfsNode *local_node = NULL;
+	struct IpfsNode* local_node = NULL;
 	ipfs_node_offline_new(ipfs_path1, &local_node);
 	ipfs_import_file(NULL, filename, &node, local_node, &bytes_written, 0);
 	memset(hash, 0, 256);
@@ -507,7 +508,7 @@ int test_core_api_name_resolve_1() {
 	sleep(45);
 
 	retVal = 1;
-	exit:
+exit:
 	cli_arguments_free(args);
 	ipfs_daemon_stop();
 	if (thread_started1)
@@ -526,7 +527,7 @@ int test_core_api_name_resolve_2() {
 	char* config_file2 = "config.test2.wo_journal";
 	struct FSRepo* fs_repo = NULL;
 	char peer_id1[256] = "/ipns/QmZVoAZGFfinB7MQQiDzB84kWaDPQ95GLuXdemJFM2r9b4";
-	char* resolve_args[] = {"ipfs", "--config", ipfs_path2, "name", "resolve", peer_id1 };
+	char* resolve_args[] = {"ipfs", "--config", ipfs_path2, "name", "resolve", peer_id1};
 	struct CliArguments* args = NULL;
 
 	libp2p_logger_add_class("test_api");
@@ -558,7 +559,7 @@ int test_core_api_name_resolve_2() {
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	cli_arguments_free(args);
 	ipfs_daemon_stop();
 	if (thread_started2)
@@ -567,10 +568,9 @@ int test_core_api_name_resolve_2() {
 }
 
 // publish a name to server 1
-int test_core_api_name_resolve_3()
-{
+int test_core_api_name_resolve_3() {
 	char* hash = "QmcbMZW8hcd46AfUsJUxQYTanHYDpeUq3pBuX5nihPEKD9";
-	char* publish_args[] = {"ipfs", "--config", "./tmp/ipfs_1", "name", "publish", hash };
+	char* publish_args[] = {"ipfs", "--config", "./tmp/ipfs_1", "name", "publish", hash};
 	struct CliArguments* args = NULL;
 
 	libp2p_logger_add_class("api");
@@ -583,7 +583,6 @@ int test_core_api_name_resolve_3()
 	cli_arguments_free(args);
 	args = NULL;
 	return retVal;
-
 }
 
 int test_core_api_id() {
@@ -598,7 +597,8 @@ int test_core_api_id() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("id");
 
 	struct HttpResponse* resp = NULL;
@@ -608,11 +608,11 @@ int test_core_api_id() {
 	}
 
 	if (strstr((char*)resp->bytes, "\"ID\":\"") != NULL &&
-		strstr((char*)resp->bytes, local_node->identity->peer->id) != NULL &&
-		strstr((char*)resp->bytes, "\"PublicKey\":\"") != NULL &&
-		strstr((char*)resp->bytes, "\"Addresses\":[") != NULL &&
-		strstr((char*)resp->bytes, "\"AgentVersion\":\"c-ipfs/") != NULL &&
-		strstr((char*)resp->bytes, "\"ProtocolVersion\":\"ipfs/0.1.0\"") != NULL) {
+	    strstr((char*)resp->bytes, local_node->identity->peer->id) != NULL &&
+	    strstr((char*)resp->bytes, "\"PublicKey\":\"") != NULL &&
+	    strstr((char*)resp->bytes, "\"Addresses\":[") != NULL &&
+	    strstr((char*)resp->bytes, "\"AgentVersion\":\"c-ipfs/") != NULL &&
+	    strstr((char*)resp->bytes, "\"ProtocolVersion\":\"ipfs/0.1.0\"") != NULL) {
 		retVal = 1;
 	}
 
@@ -620,7 +620,8 @@ int test_core_api_id() {
 	ipfs_core_http_request_free(req);
 exit:
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -636,7 +637,8 @@ int test_core_api_version() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("version");
 
 	struct HttpResponse* resp = NULL;
@@ -653,7 +655,8 @@ int test_core_api_version() {
 	ipfs_core_http_request_free(req);
 exit:
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -673,7 +676,8 @@ int test_core_api_block_get() {
 	// Create and store a raw block
 	const char* data = "hello block";
 	block = ipfs_block_new_raw((const unsigned char*)data, strlen(data));
-	if (!block) goto exit;
+	if (!block)
+		goto exit;
 
 	size_t written = 0;
 	if (!ipfs_blockstore_put(local_node->blockstore->blockstoreContext, block, &written))
@@ -686,7 +690,8 @@ int test_core_api_block_get() {
 
 	// Build HTTP request for block/get
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("block");
 	req->sub_command = strdup("get");
 	libp2p_utils_vector_add(req->arguments, strdup(hash_str));
@@ -704,9 +709,11 @@ int test_core_api_block_get() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (block) ipfs_block_free(block);
+	if (block)
+		ipfs_block_free(block);
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -737,7 +744,8 @@ int test_core_api_cat() {
 
 	// Build HTTP request for cat
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("cat");
 	libp2p_utils_vector_add(req->arguments, strdup(hash_str));
 
@@ -754,9 +762,11 @@ int test_core_api_cat() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (node) ipfs_hashtable_node_free(node);
+	if (node)
+		ipfs_hashtable_node_free(node);
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -775,7 +785,8 @@ int test_core_api_block_put() {
 
 	// Build HTTP request for block/put
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("block");
 	req->sub_command = strdup("put");
 	req->data = (uint8_t*)malloc(strlen(block_data));
@@ -800,8 +811,136 @@ int test_core_api_block_put() {
 	ipfs_core_http_request_free(req);
 exit:
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
+}
+
+struct read_all_writer_args {
+	int fd;
+	const char* payload;
+	int ok;
+};
+
+static void* read_all_writer_thread(void* arg) {
+	struct read_all_writer_args* wa = (struct read_all_writer_args*)arg;
+	usleep(10000);
+	wa->ok = write(wa->fd, wa->payload + 100, 30000) == 30000 &&
+	         write(wa->fd, wa->payload + 30100, 35436) == 35436;
+	return NULL;
+}
+
+/* Regression: read_all must stop at Content-Length on a keep-alive socket
+ * (no EOF) instead of parking 5s in socket_read_select4 per POST body. */
+int test_api_read_all_content_length(void) {
+	extern int read_all(int fd, struct s_request* req, char* already, size_t alread_size);
+	int sv[2] = {-1, -1};
+	struct s_request req;
+	char* payload = NULL;
+	char* hdr = NULL;
+	int ok = 0;
+
+	payload = malloc(65536);
+	hdr = malloc(512);
+	if (!payload || !hdr)
+		goto exit;
+	for (size_t i = 0; i < 65536; i++)
+		payload[i] = (char)(i * 31 + 7);
+
+	/* Case 1: 100 bytes buffered with headers + 2 streamed segments on a
+	 * socket whose write side stays OPEN. Must finish in < 1s with all
+	 * 65,536 bytes (a small AF_UNIX sndbuf would deadlock a pre-write). */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		goto exit;
+	int hn = snprintf(hdr, 512,
+	                  "POST /api/v0/block/put HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 65536\r\n\r\n");
+	memset(&req, 0, sizeof(req));
+	req.header = 0;
+	req.body = hn;
+	req.size = (size_t)hn + 1;
+	req.buf = malloc(req.size);
+	if (!req.buf)
+		goto exit;
+	memcpy(req.buf, hdr, req.size);
+	struct read_all_writer_args wa = {sv[0], payload, 0};
+	pthread_t wt;
+	if (pthread_create(&wt, NULL, read_all_writer_thread, &wa) != 0)
+		goto exit;
+	struct timespec t0, t1;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	int r1 = read_all(sv[1], &req, payload, 100);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	pthread_join(wt, NULL);
+	if (!wa.ok)
+		goto exit;
+	double elapsed = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+	if (!r1 || req.body_size != 65536 ||
+	    memcmp(req.buf + req.body, payload, 65536) != 0 || elapsed >= 1.0) {
+		fprintf(stderr, "read_all keep-alive: r=%d body_size=%zu elapsed=%.3fs\n",
+		        r1, req.body_size, elapsed);
+		goto exit;
+	}
+	free(req.buf);
+	req.buf = NULL;
+	close(sv[0]);
+	close(sv[1]);
+	sv[0] = sv[1] = -1;
+
+	/* Case 2: already-buffered bytes beyond Content-Length are capped. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		goto exit;
+	hn = snprintf(hdr, 512,
+	              "POST /api/v0/block/put HTTP/1.1\r\nContent-Length: 5\r\n\r\n");
+	memset(&req, 0, sizeof(req));
+	req.header = 0;
+	req.body = hn;
+	req.size = (size_t)hn + 1;
+	req.buf = malloc(req.size);
+	if (!req.buf)
+		goto exit;
+	memcpy(req.buf, hdr, req.size);
+	if (!read_all(sv[1], &req, "helloEXTRA", 10) || req.body_size != 5 ||
+	    memcmp(req.buf + req.body, "hello", 5) != 0) {
+		fprintf(stderr, "read_all overshoot: body_size=%zu\n", req.body_size);
+		goto exit;
+	}
+	free(req.buf);
+	req.buf = NULL;
+	close(sv[0]);
+	close(sv[1]);
+	sv[0] = sv[1] = -1;
+
+	/* Case 3: EOF before Content-Length is reached must fail, not truncate. */
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		goto exit;
+	hn = snprintf(hdr, 512,
+	              "POST /api/v0/block/put HTTP/1.1\r\nContent-Length: 50\r\n\r\n");
+	memset(&req, 0, sizeof(req));
+	req.header = 0;
+	req.body = hn;
+	req.size = (size_t)hn + 1;
+	req.buf = malloc(req.size);
+	if (!req.buf)
+		goto exit;
+	memcpy(req.buf, hdr, req.size);
+	if (write(sv[0], "short", 5) != 5)
+		goto exit;
+	close(sv[0]);
+	sv[0] = -1;
+	if (read_all(sv[1], &req, NULL, 0) != 0) {
+		fprintf(stderr, "read_all accepted truncated body (%zu < 50)\n", req.body_size);
+		goto exit;
+	}
+	ok = 1;
+exit:
+	if (sv[0] >= 0)
+		close(sv[0]);
+	if (sv[1] >= 0)
+		close(sv[1]);
+	free(req.buf);
+	free(hdr);
+	free(payload);
+	return ok;
 }
 
 int test_core_api_dht_findprovs() {
@@ -828,7 +967,8 @@ int test_core_api_dht_findprovs() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("dht");
 	req->sub_command = strdup("findprovs");
 	// Use a dummy hash (QmUNLLsPACCz1vLxQVkX7LXxXzr6bTc8dKXpu3Q27bJ2t9 is empty directory)
@@ -851,7 +991,8 @@ exit:
 	ipfs_daemon_stop();
 	if (thread_started)
 		pthread_join(daemon_thread, NULL);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -881,7 +1022,8 @@ int test_core_api_pin_add() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("pin");
 	req->sub_command = strdup("add");
 	libp2p_utils_vector_add(req->arguments, strdup(hash_str));
@@ -899,9 +1041,11 @@ int test_core_api_pin_add() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (node) ipfs_hashtable_node_free(node);
+	if (node)
+		ipfs_hashtable_node_free(node);
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -934,7 +1078,8 @@ int test_core_api_pin_ls() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("pin");
 	req->sub_command = strdup("ls");
 
@@ -951,9 +1096,11 @@ int test_core_api_pin_ls() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (node) ipfs_hashtable_node_free(node);
+	if (node)
+		ipfs_hashtable_node_free(node);
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -969,7 +1116,8 @@ int test_core_api_repo_gc() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("repo");
 	req->sub_command = strdup("gc");
 
@@ -987,7 +1135,8 @@ int test_core_api_repo_gc() {
 	ipfs_core_http_request_free(req);
 exit:
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -1005,7 +1154,8 @@ int test_core_api_add() {
 	const char* content = "hello add world\n";
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("add");
 	req->data = (uint8_t*)malloc(strlen(content));
 	if (!req->data) {
@@ -1029,7 +1179,8 @@ int test_core_api_add() {
 	ipfs_core_http_request_free(req);
 exit:
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -1059,7 +1210,8 @@ int test_core_api_dag_get() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("dag");
 	req->sub_command = strdup("get");
 	libp2p_utils_vector_add(req->arguments, strdup(hash_str));
@@ -1077,9 +1229,11 @@ int test_core_api_dag_get() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (node) ipfs_hashtable_node_free(node);
+	if (node)
+		ipfs_hashtable_node_free(node);
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -1102,7 +1256,8 @@ int test_core_api_dag_put() {
 
 	size_t protobuf_size = ipfs_hashtable_node_protobuf_encode_size(node);
 	unsigned char* protobuf = (unsigned char*)malloc(protobuf_size);
-	if (!protobuf) goto exit;
+	if (!protobuf)
+		goto exit;
 	size_t bytes_encoded = 0;
 	if (!ipfs_hashtable_node_protobuf_encode(node, protobuf, protobuf_size, &bytes_encoded)) {
 		free(protobuf);
@@ -1134,9 +1289,11 @@ int test_core_api_dag_put() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (node) ipfs_hashtable_node_free(node);
+	if (node)
+		ipfs_hashtable_node_free(node);
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -1178,7 +1335,8 @@ int test_core_api_get() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("get");
 	libp2p_utils_vector_add(req->arguments, strdup(hash_str));
 
@@ -1195,12 +1353,14 @@ int test_core_api_get() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (node) ipfs_hashtable_node_free(node);
+	if (node)
+		ipfs_hashtable_node_free(node);
 	ipfs_node_free(local_node);
 	ipfs_daemon_stop();
 	if (thread_started)
 		pthread_join(daemon_thread, NULL);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
 
@@ -1245,7 +1405,8 @@ int test_core_api_ls() {
 		goto exit;
 
 	struct HttpRequest* req = ipfs_core_http_request_new();
-	if (!req) goto exit;
+	if (!req)
+		goto exit;
 	req->command = strdup("ls");
 	libp2p_utils_vector_add(req->arguments, strdup(hash_str));
 
@@ -1262,9 +1423,12 @@ int test_core_api_ls() {
 	ipfs_core_http_response_free(resp);
 	ipfs_core_http_request_free(req);
 exit:
-	if (child) ipfs_hashtable_node_free(child);
-	if (node) ipfs_hashtable_node_free(node);
+	if (child)
+		ipfs_hashtable_node_free(child);
+	if (node)
+		ipfs_hashtable_node_free(node);
 	ipfs_node_free(local_node);
-	if (peer_id) free(peer_id);
+	if (peer_id)
+		free(peer_id);
 	return retVal;
 }
