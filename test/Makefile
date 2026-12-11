@@ -19,6 +19,7 @@ CXX_STDLIB = -lstdc++
 endif
 
 ifdef HAS_LSQUIC
+TLS_LIB_DEPS = $(LSQUIC_LIB) $(BORINGSSL_LIB)
 CFLAGS += -DHAS_LSQUIC -I../lsquic/include -I../boringssl/include
 TEST_SSL_LIBS = $(BORINGSSL_LIB) -lz $(CXX_STDLIB)
 LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz -lcurl -lz ../secp256k1/.libs/libsecp256k1.a $(CXX_STDLIB)
@@ -107,7 +108,7 @@ $(V2_OBJS):
 %.o: %.c $(DEPS) | $(NOSTR_LIB)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
+test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS) $(TLS_LIB_DEPS)
 	$(CC) -o $@ $(OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 $(NOSTR_LIB):
@@ -133,19 +134,19 @@ endif
 # Standalone v2-stack dialer used by Kubo interop tests (avoids testit.o main).
 test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_v2_kubo.o
 
-test_v2_kubo: $(test_v2_kubo_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
+test_v2_kubo: $(test_v2_kubo_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS) $(TLS_LIB_DEPS)
 	$(CC) -o $@ $(test_v2_kubo_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 # Relay v2 hop client: verifies a c-ipfs daemon's hop RESERVE handler.
 test_relay_client_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_relay_client.o
 
-test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
+test_relay_client: $(test_relay_client_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS) $(TLS_LIB_DEPS)
 	$(CC) -o $@ $(test_relay_client_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 # /nostr/1.0.0 stream gate client (#37a); driven by test/scripts/test_nostr_stream.sh
 test_nostr_stream_client_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_nostr_stream_client.o
 
-test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
+test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS) $(TLS_LIB_DEPS)
 	$(CC) -o $@ $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 # c-libnostr standalone smoke test (separate binary; legacy symbols were
