@@ -113,6 +113,15 @@ test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS)
 $(NOSTR_LIB):
 	$(MAKE) -C .. c-libnostr
 
+../c-libp2p/libp2p.a:
+	$(MAKE) -C .. c-libp2p
+
+../lmdb/libraries/liblmdb/liblmdb.a:
+	$(MAKE) -C .. lmdb
+
+../secp256k1/.libs/libsecp256k1.a:
+	$(MAKE) -C .. secp256k1
+
 # Standalone v2-stack dialer used by Kubo interop tests (avoids testit.o main).
 test_v2_kubo_OBJS = $(filter-out testit.o test_helper.o identify/test_identify_v2.o,$(OBJS)) test_v2_kubo.o
 
