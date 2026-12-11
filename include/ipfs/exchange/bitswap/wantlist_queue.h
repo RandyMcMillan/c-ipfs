@@ -11,7 +11,9 @@
 #include "ipfs/exchange/bitswap/bitswap.h"
 #include "ipfs/exchange/bitswap/future.h"
 
-enum WantListSessionType { WANTLIST_SESSION_TYPE_LOCAL, WANTLIST_SESSION_TYPE_REMOTE, WANTLIST_SESSION_TYPE_ENGINE };
+enum WantListSessionType { WANTLIST_SESSION_TYPE_LOCAL,
+                           WANTLIST_SESSION_TYPE_REMOTE,
+                           WANTLIST_SESSION_TYPE_ENGINE };
 
 struct WantListSession {
 	enum WantListSessionType type;
@@ -26,8 +28,8 @@ struct WantListQueueEntry {
 	struct Block* block;
 	int asked_network;
 	int attempts;
-	int processing;   // engine is currently working on this entry
-	int should_free;  // a session removed while processing; free when done
+	int processing;  // engine is currently working on this entry
+	int should_free; // a session removed while processing; free when done
 	struct WantListQueueEntry* next;
 	pthread_mutex_t block_mutex;
 	pthread_cond_t block_cond;
@@ -134,4 +136,3 @@ struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_pop(struct WantListQueue*
  * @param entry the entry previously returned by pop
  */
 void ipfs_bitswap_wantlist_queue_done_processing(struct WantListQueue* wantlist, struct WantListQueueEntry* entry);
-

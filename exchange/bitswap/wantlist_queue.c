@@ -17,7 +17,7 @@
  * @returns true(1) on success, false(0) otherwise
  */
 int ipfs_bitswap_wantlist_queue_entry_decrement(struct WantListQueueEntry* entry, const struct WantListSession* session) {
-	for(size_t i = 0; i < entry->sessionsRequesting->total; i++) {
+	for (size_t i = 0; i < entry->sessionsRequesting->total; i++) {
 		const struct WantListSession* current = (const struct WantListSession*)libp2p_utils_vector_get(entry->sessionsRequesting, i);
 		if (ipfs_bitswap_wantlist_session_compare(session, current) == 0) {
 			libp2p_utils_vector_delete(entry->sessionsRequesting, i);
@@ -33,7 +33,7 @@ int ipfs_bitswap_wantlist_queue_entry_decrement(struct WantListQueueEntry* entry
  * @returns a new WantList
  */
 struct WantListQueue* ipfs_bitswap_wantlist_queue_new() {
-	struct WantListQueue* wantlist = (struct WantListQueue*) malloc(sizeof(struct WantListQueue));
+	struct WantListQueue* wantlist = (struct WantListQueue*)malloc(sizeof(struct WantListQueue));
 	if (wantlist != NULL) {
 		pthread_mutex_init(&wantlist->wantlist_mutex, NULL);
 		wantlist->head = NULL;
@@ -233,7 +233,7 @@ void ipfs_bitswap_wantlist_queue_done_processing(struct WantListQueue* wantlist,
  * @returns a new WantListQueueEntry
  */
 struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_entry_new() {
-	struct WantListQueueEntry* entry = (struct WantListQueueEntry*) malloc(sizeof(struct WantListQueueEntry));
+	struct WantListQueueEntry* entry = (struct WantListQueueEntry*)malloc(sizeof(struct WantListQueueEntry));
 	if (entry != NULL) {
 		entry->sessionsRequesting = libp2p_utils_vector_new(1);
 		if (entry->sessionsRequesting == NULL) {
@@ -313,7 +313,7 @@ int ipfs_bitswap_wantlist_session_compare(const struct WantListSession* a, const
  * @returns the newly allocated WantListSession
  */
 struct WantListSession* ipfs_bitswap_wantlist_session_new() {
-	struct WantListSession* ret = (struct WantListSession*) malloc(sizeof(struct WantListSession));
+	struct WantListSession* ret = (struct WantListSession*)malloc(sizeof(struct WantListSession));
 	if (ret != NULL) {
 		ret->context = NULL;
 		ret->type = WANTLIST_SESSION_TYPE_LOCAL;
@@ -327,10 +327,9 @@ struct WantListSession* ipfs_bitswap_wantlist_session_new() {
  * @param sessions a vector of WantlistSession
  * @returns true(1) if any of the sessions are local, false otherwise
  */
-int ipfs_bitswap_wantlist_local_request(struct Libp2pVector* sessions)
-{
-	for(int i = 0; i < sessions->total; i++) {
-		struct WantListSession* curr = (struct WantListSession*) libp2p_utils_vector_get(sessions, i);
+int ipfs_bitswap_wantlist_local_request(struct Libp2pVector* sessions) {
+	for (int i = 0; i < sessions->total; i++) {
+		struct WantListSession* curr = (struct WantListSession*)libp2p_utils_vector_get(sessions, i);
 		if (curr != NULL && curr->type == WANTLIST_SESSION_TYPE_LOCAL)
 			return 1;
 	}
@@ -388,9 +387,7 @@ int ipfs_bitswap_wantlist_get_block_remote(struct BitswapContext* context, struc
 		struct PeerEntry* peerEntry = (struct PeerEntry*)current_entry->item;
 		/* Peers that dropped their connection are retried when they still have
 		 * an address; ipfs_bitswap_network_send_message reconnects on demand. */
-		if (peerEntry != NULL && peerEntry->peer != NULL && !peerEntry->peer->is_local
-			&& (peerEntry->peer->connection_type == CONNECTION_TYPE_CONNECTED
-				|| (peerEntry->peer->addr_head != NULL && peerEntry->peer->addr_head->item != NULL))) {
+		if (peerEntry != NULL && peerEntry->peer != NULL && !peerEntry->peer->is_local && (peerEntry->peer->connection_type == CONNECTION_TYPE_CONNECTED || (peerEntry->peer->addr_head != NULL && peerEntry->peer->addr_head->item != NULL))) {
 			int ok = ipfs_bitswap_wantlist_send_cid_to_peer(context, peerEntry->peer, cid);
 			DBG_SCOPE("bitswap_wantlist", "send want to peer=%s ok=%d\n", libp2p_peer_id_to_string(peerEntry->peer), ok);
 			if (ok)
@@ -408,11 +405,10 @@ int ipfs_bitswap_wantlist_get_block_remote(struct BitswapContext* context, struc
 		DBG_SCOPE("bitswap_wantlist", "dht discovery: routing=%p FindProviders=%p\n",
 		          (void*)context->ipfsNode->routing,
 		          context->ipfsNode->routing ? (void*)context->ipfsNode->routing->FindProviders : NULL);
-		if (context->ipfsNode->routing != NULL && context->ipfsNode->routing->FindProviders != NULL
-		    && context->ipfsNode->routing->FindProviders(context->ipfsNode->routing, cid->hash, cid->hash_length, &providers)) {
+		if (context->ipfsNode->routing != NULL && context->ipfsNode->routing->FindProviders != NULL && context->ipfsNode->routing->FindProviders(context->ipfsNode->routing, cid->hash, cid->hash_length, &providers)) {
 			DBG_SCOPE("bitswap_wantlist", "dht discovery: %d providers\n", providers ? providers->total : 0);
-			for(int i = 0; i < providers->total; i++) {
-				struct Libp2pPeer* current = (struct Libp2pPeer*) libp2p_utils_vector_get(providers, i);
+			for (int i = 0; i < providers->total; i++) {
+				struct Libp2pPeer* current = (struct Libp2pPeer*)libp2p_utils_vector_get(providers, i);
 				if (current != NULL) {
 					if (ipfs_bitswap_wantlist_send_cid_to_peer(context, current, cid))
 						sent = 1;
@@ -456,19 +452,18 @@ int ipfs_bitswap_wantlist_process_entry(struct BitswapContext* context, struct W
 	if (entry->block != NULL) {
 		// okay we have the block.
 		// fulfill the requests
-		for(size_t i = 0; i < entry->sessionsRequesting->total; i++) {
-			struct WantListSession* session = (struct WantListSession*) libp2p_utils_vector_get(entry->sessionsRequesting, i);
+		for (size_t i = 0; i < entry->sessionsRequesting->total; i++) {
+			struct WantListSession* session = (struct WantListSession*)libp2p_utils_vector_get(entry->sessionsRequesting, i);
 			if (session->type == WANTLIST_SESSION_TYPE_LOCAL) {
 				// Resolve async future if one was attached to this entry
 				if (entry->future != NULL) {
 					bitswap_future_resolve(entry->future, entry->block);
 				}
 			} else {
-				struct Libp2pPeer* peer = (struct Libp2pPeer*) session->context;
+				struct Libp2pPeer* peer = (struct Libp2pPeer*)session->context;
 				ipfs_bitswap_peer_request_queue_fill(context->peerRequestQueue, peer, entry->block);
 			}
 		}
-
 	}
 	return 0;
 }

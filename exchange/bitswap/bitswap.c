@@ -36,12 +36,12 @@ int ipfs_bitswap_can_handle(const struct StreamMessage* msg) {
 	if (msg == NULL || msg->data == NULL || msg->data_size == 0)
 		return 0;
 	char* result = strnstr((char*)msg->data, "/ipfs/bitswap", msg->data_size);
-	if(result == NULL || result != (char*)msg->data) {
+	if (result == NULL || result != (char*)msg->data) {
 		// Temporary debug: log non-matching messages that might be raw Bitswap protobufs.
 		if (msg->data_size > 0 && msg->data[0] != '/' && msg->data_size < 128) {
 			char hex[256];
 			hex[0] = '\0';
-			for (size_t i = 0; i < msg->data_size && i < sizeof(hex)/3 - 1; i++) {
+			for (size_t i = 0; i < msg->data_size && i < sizeof(hex) / 3 - 1; i++) {
 				char tmp[4];
 				snprintf(tmp, sizeof(tmp), "%02x ", msg->data[i]);
 				strncat(hex, tmp, sizeof(hex) - strlen(hex) - 1);
@@ -141,7 +141,7 @@ int ipfs_bitswap_handle_message(const struct StreamMessage* msg, struct Stream* 
 }
 
 struct Libp2pProtocolHandler* ipfs_bitswap_build_protocol_handler(const struct IpfsNode* local_node) {
-	struct Libp2pProtocolHandler* handler = (struct Libp2pProtocolHandler*) malloc(sizeof(struct Libp2pProtocolHandler));
+	struct Libp2pProtocolHandler* handler = (struct Libp2pProtocolHandler*)malloc(sizeof(struct Libp2pProtocolHandler));
 	if (handler != NULL) {
 		handler->context = (void*)local_node;
 		handler->CanHandle = ipfs_bitswap_can_handle;
@@ -157,9 +157,9 @@ struct Libp2pProtocolHandler* ipfs_bitswap_build_protocol_handler(const struct I
  * @returns an allocated Exchange structure
  */
 struct Exchange* ipfs_bitswap_new(struct IpfsNode* ipfs_node) {
-	struct Exchange* exchange = (struct Exchange*) malloc(sizeof(struct Exchange));
+	struct Exchange* exchange = (struct Exchange*)malloc(sizeof(struct Exchange));
 	if (exchange != NULL) {
-		struct BitswapContext* bitswapContext = (struct BitswapContext*) malloc(sizeof(struct BitswapContext));
+		struct BitswapContext* bitswapContext = (struct BitswapContext*)malloc(sizeof(struct BitswapContext));
 		if (bitswapContext == NULL) {
 			free(exchange);
 			return NULL;
@@ -177,7 +177,7 @@ struct Exchange* ipfs_bitswap_new(struct IpfsNode* ipfs_node) {
 		memset(bitswapContext->arrivals, 0, sizeof(bitswapContext->arrivals));
 		pthread_mutex_init(&bitswapContext->arrivals_mutex, NULL);
 
-		exchange->exchangeContext = (void*) bitswapContext;
+		exchange->exchangeContext = (void*)bitswapContext;
 		exchange->IsOnline = ipfs_bitswap_is_online;
 		exchange->Close = ipfs_bitswap_close;
 		exchange->HasBlock = ipfs_bitswap_has_block;
@@ -200,7 +200,7 @@ struct Exchange* ipfs_bitswap_new(struct IpfsNode* ipfs_node) {
 int ipfs_bitswap_free(struct Exchange* exchange) {
 	if (exchange != NULL) {
 		if (exchange->exchangeContext != NULL) {
-			struct BitswapContext* bitswapContext = (struct BitswapContext*) exchange->exchangeContext;
+			struct BitswapContext* bitswapContext = (struct BitswapContext*)exchange->exchangeContext;
 			if (bitswapContext != NULL)
 				ipfs_bitswap_engine_stop(bitswapContext);
 			if (bitswapContext->localWantlist != NULL) {
@@ -334,7 +334,7 @@ int ipfs_bitswap_get_block(struct Exchange* exchange, struct Cid* cid, struct Bl
 		}
 		int waitSecs = 1;
 		int timeTaken = 0;
-		struct WantListSession *wantlist_session = ipfs_bitswap_wantlist_session_new();
+		struct WantListSession* wantlist_session = ipfs_bitswap_wantlist_session_new();
 		wantlist_session->type = WANTLIST_SESSION_TYPE_LOCAL;
 		wantlist_session->context = (void*)bitswapContext->ipfsNode;
 		struct WantListQueueEntry* want_entry = ipfs_bitswap_want_manager_add(bitswapContext, cid, wantlist_session);
