@@ -86,9 +86,17 @@ struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_add(struct WantListQueue*
 		if (entry == NULL) {
 			// create a new one
 			entry = ipfs_bitswap_wantlist_queue_entry_new();
+			if (entry == NULL) {
+				pthread_mutex_unlock(&wantlist->wantlist_mutex);
+				return NULL;
+			}
 			entry->cid = ipfs_cid_copy(cid);
+			if (entry->cid == NULL) {
+				ipfs_bitswap_wantlist_queue_entry_free(entry);
+				pthread_mutex_unlock(&wantlist->wantlist_mutex);
+				return NULL;
+			}
 			entry->priority = 1;
-			libp2p_utils_vector_add(entry->sessionsRequesting, session);
 			entry->next = wantlist->head;
 			wantlist->head = entry;
 			wantlist->size++;
@@ -166,7 +174,7 @@ struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_find(struct WantListQueue
 struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_pop(struct WantListQueue* wantlist) {
 	struct WantListQueueEntry* entry = NULL;
 
-	if (wantlist == NULL || wantlist->head == NULL)
+	if (wantlist == NULL)
 		return entry;
 
 	pthread_mutex_lock(&wantlist->wantlist_mutex);
@@ -191,6 +199,33 @@ struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_pop(struct WantListQueue*
 	}
 	pthread_mutex_unlock(&wantlist->wantlist_mutex);
 	return entry;
+}
+
+void ipfs_bitswap_wantlist_queue_done_processing(struct WantListQueue* wantlist, struct WantListQueueEntry* entry) {
+	if (wantlist == NULL || entry == NULL)
+		return;
+
+	pthread_mutex_lock(&wantlist->wantlist_mutex);
+	entry->processing = 0;
+	if (entry->sessionsRequesting != NULL) {
+		struct WantListSession engine_session;
+		engine_session.type = WANTLIST_SESSION_TYPE_ENGINE;
+		engine_session.context = NULL;
+		ipfs_bitswap_wantlist_queue_entry_decrement(entry, &engine_session);
+	}
+	if (entry->sessionsRequesting == NULL || entry->sessionsRequesting->total == 0) {
+		struct WantListQueueEntry** curr = &wantlist->head;
+		while (*curr != NULL) {
+			if (*curr == entry) {
+				*curr = entry->next;
+				wantlist->size--;
+				break;
+			}
+			curr = &(*curr)->next;
+		}
+		ipfs_bitswap_wantlist_queue_entry_free(entry);
+	}
+	pthread_mutex_unlock(&wantlist->wantlist_mutex);
 }
 
 /***

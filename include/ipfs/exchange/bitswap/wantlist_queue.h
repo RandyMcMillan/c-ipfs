@@ -126,3 +126,12 @@ int ipfs_bitswap_wantlist_process_entry(struct BitswapContext* context, struct W
  */
 struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_pop(struct WantListQueue* wantlist);
 
+/***
+ * Finish engine processing of a popped entry: clear processing, drop the
+ * engine's session reference, and unlink + free the entry if no sessions
+ * remain (including any that asked to be freed while processing).
+ * @param wantlist the list
+ * @param entry the entry previously returned by pop
+ */
+void ipfs_bitswap_wantlist_queue_done_processing(struct WantListQueue* wantlist, struct WantListQueueEntry* entry);
+

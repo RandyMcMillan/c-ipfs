@@ -250,7 +250,9 @@ int ipfs_bitswap_has_block(struct Exchange* exchange, struct Block* block) {
 	context->ipfsNode->blockstore->Put(context->ipfsNode->blockstore->blockstoreContext, block, &bytes_written);
 	// add it to the datastore
 	ipfs_datastore_helper_add_block_to_datastore(block, context->ipfsNode->repo->config->datastore);
-	// update requests
+	// update requests (hold wantlist_mutex so the entry cannot be freed
+	// between find and taking block_mutex; lock order is wantlist -> block)
+	ipfs_bitswap_wantlist_queue_lock(context->localWantlist);
 	struct WantListQueueEntry* queueEntry = ipfs_bitswap_wantlist_queue_find(context->localWantlist, block->cid);
 	DBG_SCOPE("bitswap_wantlist", "has_block: block v%d codec=%d hlen=%zu %02x%02x%02x%02x want_match=%s\n",
 	          block->cid ? block->cid->version : -1, block->cid ? block->cid->codec : -1,
@@ -269,6 +271,7 @@ int ipfs_bitswap_has_block(struct Exchange* exchange, struct Block* block) {
 		}
 		pthread_mutex_unlock(&queueEntry->block_mutex);
 	}
+	ipfs_bitswap_wantlist_queue_unlock(context->localWantlist);
 	// Announce to connected peers that we now have the block (Bitswap 1.2.0 HAVE)
 	struct BitswapMessage* announce = ipfs_bitswap_message_new();
 	if (announce != NULL) {

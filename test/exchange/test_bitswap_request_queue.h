@@ -344,3 +344,53 @@ exit:
 	}
 	return retVal;
 }
+
+#include "ipfs/exchange/bitswap/wantlist_queue.h"
+
+int test_wantlist_queue_done_processing_lifecycle(void) {
+	int retVal = 0;
+	struct WantListQueue* wl = NULL;
+	struct Cid* cid = NULL;
+
+	wl = ipfs_bitswap_wantlist_queue_new();
+	BS_CHECK(wl != NULL);
+	cid = ipfs_cid_new(0, (const unsigned char*)"01234567890123456789012345678901", 32, CID_DAG_PROTOBUF);
+	BS_CHECK(cid != NULL);
+
+	struct WantListSession local = { WANTLIST_SESSION_TYPE_LOCAL, NULL };
+	struct WantListQueueEntry* e = ipfs_bitswap_wantlist_queue_add(wl, cid, &local);
+	BS_CHECK(e != NULL && wl->size == 1 && e->sessionsRequesting->total == 1);
+
+	/* Failed send: done_processing must re-arm the entry so pop retries it. */
+	struct WantListQueueEntry* p1 = ipfs_bitswap_wantlist_queue_pop(wl);
+	BS_CHECK(p1 == e && e->processing == 1 && e->sessionsRequesting->total == 2);
+	ipfs_bitswap_wantlist_queue_done_processing(wl, e);
+	BS_CHECK(e->processing == 0 && e->sessionsRequesting->total == 1 && wl->size == 1);
+	struct WantListQueueEntry* p2 = ipfs_bitswap_wantlist_queue_pop(wl);
+	BS_CHECK(p2 == e && e->processing == 1);
+
+	/* Waiter gives up mid-processing: ENGINE still holds a ref until
+	 * done_processing, which drops it, sees total == 0, and reaps. */
+	BS_CHECK(ipfs_bitswap_wantlist_queue_remove(wl, cid, &local) == 1);
+	BS_CHECK(e->sessionsRequesting->total == 1 && wl->size == 1);
+	ipfs_bitswap_wantlist_queue_done_processing(wl, e);
+	BS_CHECK(wl->size == 0 && wl->head == NULL);
+	BS_CHECK(ipfs_bitswap_wantlist_queue_find(wl, cid) == NULL);
+
+	/* Normal path: remove after done_processing frees immediately. */
+	e = ipfs_bitswap_wantlist_queue_add(wl, cid, &local);
+	BS_CHECK(e != NULL && wl->size == 1);
+	BS_CHECK(ipfs_bitswap_wantlist_queue_pop(wl) == e);
+	ipfs_bitswap_wantlist_queue_done_processing(wl, e);
+	BS_CHECK(wl->size == 1);
+	BS_CHECK(ipfs_bitswap_wantlist_queue_remove(wl, cid, &local) == 1);
+	BS_CHECK(wl->size == 0 && wl->head == NULL);
+
+	retVal = 1;
+exit:
+	if (wl)
+		ipfs_bitswap_wantlist_queue_free(wl);
+	if (cid)
+		ipfs_cid_free(cid);
+	return retVal;
+}

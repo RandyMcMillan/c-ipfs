@@ -40,9 +40,6 @@ int ipfs_bitswap_engine_free(struct BitswapEngine* engine) {
  */
 void* ipfs_bitswap_engine_wantlist_processor_start(void* ctx) {
 	struct BitswapContext* context = (struct BitswapContext*)ctx;
-	struct WantListSession engine_session;
-	engine_session.type = WANTLIST_SESSION_TYPE_ENGINE;
-	engine_session.context = NULL;
 
 	// the loop
 	while (!context->bitswap_engine->shutting_down) {
@@ -52,17 +49,22 @@ void* ipfs_bitswap_engine_wantlist_processor_start(void* ctx) {
 				// corrupted entry; drop it without freeing the broken pointer
 				item->processing = 0;
 			} else if (item->attempts > 10) {
-				// we have tried too many times
-				for (size_t i = 0; i < item->sessionsRequesting->total; i++) {
-					struct WantListSession* curr_session = (struct WantListSession*)libp2p_utils_vector_get(item->sessionsRequesting, i);
-					if (curr_session->type != WANTLIST_SESSION_TYPE_ENGINE)
+				/* Exhausted retries: wake local waiters (block stays NULL)
+				 * before dropping their sessions, iterating backwards so
+				 * vector_delete does not skip entries. */
+				pthread_mutex_lock(&item->block_mutex);
+				pthread_cond_broadcast(&item->block_cond);
+				pthread_mutex_unlock(&item->block_mutex);
+				for (size_t i = item->sessionsRequesting->total; i > 0; i--) {
+					struct WantListSession* curr_session = (struct WantListSession*)libp2p_utils_vector_get(item->sessionsRequesting, i - 1);
+					if (curr_session != NULL && curr_session->type != WANTLIST_SESSION_TYPE_ENGINE)
 						ipfs_bitswap_wantlist_queue_remove(context->localWantlist, item->cid, curr_session);
 				}
-				ipfs_bitswap_wantlist_queue_remove(context->localWantlist, item->cid, &engine_session);
+				ipfs_bitswap_wantlist_queue_done_processing(context->localWantlist, item);
 			} else {
 				// if there is something on the queue process it.
 				ipfs_bitswap_wantlist_process_entry(context, item);
-				ipfs_bitswap_wantlist_queue_remove(context->localWantlist, item->cid, &engine_session);
+				ipfs_bitswap_wantlist_queue_done_processing(context->localWantlist, item);
 			}
 		} else {
 			// if there is nothing on the queue, wait...
