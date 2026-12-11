@@ -12,16 +12,16 @@ endif
 # lsquic + BoringSSL (optional; experimental due to OpenSSL symbol conflicts)
 LSQUIC_LIB = ../lsquic/build-c-ipfs/src/liblsquic/liblsquic.a
 BORINGSSL_LIB = ../boringssl/build-c-ipfs/libssl.a ../boringssl/build-c-ipfs/libcrypto.a
+ifeq ($(shell uname -s),Darwin)
+CXX_STDLIB = -lc++
+else
+CXX_STDLIB = -lstdc++
+endif
 
 ifdef HAS_LSQUIC
 CFLAGS += -DHAS_LSQUIC -I../lsquic/include -I../boringssl/include
-TEST_SSL_LIBS = $(BORINGSSL_LIB) -lz
-LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz -lcurl -lz ../secp256k1/.libs/libsecp256k1.a
-ifeq ($(shell uname -s),Darwin)
-LFLAGS += -lc++
-else
-LFLAGS += -lstdc++
-endif
+TEST_SSL_LIBS = $(BORINGSSL_LIB) -lz $(CXX_STDLIB)
+LFLAGS += $(LSQUIC_LIB) $(BORINGSSL_LIB) -lz -lcurl -lz ../secp256k1/.libs/libsecp256k1.a $(CXX_STDLIB)
 else
 ifeq ($(shell uname -s),Darwin)
 CFLAGS += -I/opt/homebrew/opt/openssl@3/include
