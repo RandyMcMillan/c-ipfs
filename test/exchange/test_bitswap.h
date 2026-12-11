@@ -16,15 +16,15 @@
 #include "ipfs/importer/importer.h"
 
 uint8_t* generate_bytes(size_t size) {
-	uint8_t* buffer = (uint8_t*) malloc(size);
-	for(size_t i = 0; i < size; i++) {
+	uint8_t* buffer = (uint8_t*)malloc(size);
+	for (size_t i = 0; i < size; i++) {
 		buffer[i] = i % 255;
 	}
 	return buffer;
 }
 
 int compare_generated_bytes(uint8_t* buffer, size_t size) {
-	for(size_t i = 0; i < size; i++) {
+	for (size_t i = 0; i < size; i++) {
 		if (buffer[i] != (i % 255)) {
 			fprintf(stderr, "compare_generated_bytes: Mismatch in position %lu", i);
 			return 0;
@@ -86,10 +86,9 @@ int test_bitswap_new_free() {
 	}
 
 	retVal = 1;
-	exit:
+exit:
 
-	if (message != NULL)
-	{
+	if (message != NULL) {
 		ipfs_bitswap_message_free(message);
 	}
 
@@ -140,8 +139,8 @@ int test_bitswap_message_120() {
 	entry1->block_size = 32;
 	entry1->priority = 10;
 	entry1->cancel = 0;
-	entry1->want_type = WANT_TYPE_HAVE;     // 1.2.0
-	entry1->send_dont_have = 1;              // 1.2.0
+	entry1->want_type = WANT_TYPE_HAVE; // 1.2.0
+	entry1->send_dont_have = 1;         // 1.2.0
 	libp2p_utils_vector_add(message->wantlist->entries, entry1);
 
 	struct WantlistEntry* entry2 = ipfs_bitswap_wantlist_entry_new();
@@ -149,8 +148,8 @@ int test_bitswap_message_120() {
 	entry2->block_size = 32;
 	entry2->priority = 5;
 	entry2->cancel = 1;
-	entry2->want_type = WANT_TYPE_BLOCK;    // 1.2.0
-	entry2->send_dont_have = 0;              // 1.2.0
+	entry2->want_type = WANT_TYPE_BLOCK; // 1.2.0
+	entry2->send_dont_have = 0;          // 1.2.0
 	libp2p_utils_vector_add(message->wantlist->entries, entry2);
 
 	// BlockPresences (1.2.0)
@@ -172,7 +171,7 @@ int test_bitswap_message_120() {
 
 	// Encode
 	size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
-	uint8_t* buf = (uint8_t*) malloc(buf_size);
+	uint8_t* buf = (uint8_t*)malloc(buf_size);
 	if (buf == NULL)
 		goto exit;
 	size_t bytes_written = 0;
@@ -187,8 +186,8 @@ int test_bitswap_message_120() {
 	// Verify wantlist
 	if (decoded->wantlist == NULL || decoded->wantlist->entries == NULL || decoded->wantlist->entries->total != 2)
 		goto exit;
-	struct WantlistEntry* de1 = (struct WantlistEntry*) libp2p_utils_vector_get(decoded->wantlist->entries, 0);
-	struct WantlistEntry* de2 = (struct WantlistEntry*) libp2p_utils_vector_get(decoded->wantlist->entries, 1);
+	struct WantlistEntry* de1 = (struct WantlistEntry*)libp2p_utils_vector_get(decoded->wantlist->entries, 0);
+	struct WantlistEntry* de2 = (struct WantlistEntry*)libp2p_utils_vector_get(decoded->wantlist->entries, 1);
 	if (de1->want_type != WANT_TYPE_HAVE || de1->send_dont_have != 1)
 		goto exit;
 	if (de2->want_type != WANT_TYPE_BLOCK || de2->send_dont_have != 0 || de2->cancel != 1)
@@ -197,8 +196,8 @@ int test_bitswap_message_120() {
 	// Verify block presences
 	if (decoded->block_presences == NULL || decoded->block_presences->total != 2)
 		goto exit;
-	struct BitswapBlockPresence* dbp1 = (struct BitswapBlockPresence*) libp2p_utils_vector_get(decoded->block_presences, 0);
-	struct BitswapBlockPresence* dbp2 = (struct BitswapBlockPresence*) libp2p_utils_vector_get(decoded->block_presences, 1);
+	struct BitswapBlockPresence* dbp1 = (struct BitswapBlockPresence*)libp2p_utils_vector_get(decoded->block_presences, 0);
+	struct BitswapBlockPresence* dbp2 = (struct BitswapBlockPresence*)libp2p_utils_vector_get(decoded->block_presences, 1);
 	if (dbp1->type != BLOCK_PRESENCE_HAVE || dbp1->cid_size != 32)
 		goto exit;
 	if (dbp2->type != BLOCK_PRESENCE_DONT_HAVE || dbp2->cid_size != 32)
@@ -210,8 +209,10 @@ int test_bitswap_message_120() {
 
 	retVal = 1;
 exit:
-	if (buf != NULL) free(buf);
-	if (decoded != NULL) ipfs_bitswap_message_free(decoded);
+	if (buf != NULL)
+		free(buf);
+	if (decoded != NULL)
+		ipfs_bitswap_message_free(decoded);
 	ipfs_bitswap_message_free(message);
 	return retVal;
 }
@@ -255,7 +256,7 @@ int test_bitswap_wantlist_wire_defaults() {
 	libp2p_utils_vector_add(message->wantlist->entries, entry);
 
 	size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
-	buf = (uint8_t*) malloc(buf_size);
+	buf = (uint8_t*)malloc(buf_size);
 	if (buf == NULL)
 		goto exit;
 
@@ -275,7 +276,7 @@ int test_bitswap_wantlist_wire_defaults() {
 	if (decoded->wantlist->entries->total != 1)
 		goto exit;
 
-	struct WantlistEntry* decoded_entry = (struct WantlistEntry*) libp2p_utils_vector_get(decoded->wantlist->entries, 0);
+	struct WantlistEntry* decoded_entry = (struct WantlistEntry*)libp2p_utils_vector_get(decoded->wantlist->entries, 0);
 	if (decoded_entry == NULL)
 		goto exit;
 
@@ -491,8 +492,7 @@ exit:
 /***
  * Put a file in ipfs and attempt to retrieve it using bitswap's Exchange interface
  */
-int test_bitswap_retrieve_file()
-{
+int test_bitswap_retrieve_file() {
 	int retVal = 0;
 	struct IpfsNode* localNode = NULL;
 	const char* ipfs_path = "./tmp/ipfstest1";
@@ -525,7 +525,7 @@ int test_bitswap_retrieve_file()
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	// cleanup
 	if (block != NULL)
 		ipfs_block_free(block);
@@ -557,14 +557,14 @@ int test_bitswap_retrieve_file_remote() {
 
 	// clean out repository
 	char* ipfs_path = "./tmp/test1";
-	char* peer_id_1 = NULL, *peer_id_2 = NULL;
-	struct IpfsNode* ipfs_node1 = NULL, *ipfs_node2 = NULL;
+	char *peer_id_1 = NULL, *peer_id_2 = NULL;
+	struct IpfsNode *ipfs_node1 = NULL, *ipfs_node2 = NULL;
 	pthread_t thread1;
 	int thread1_started = 0;
 	struct MultiAddress* ma_peer1 = NULL;
 	struct Libp2pVector* ma_vector2 = NULL;
-	struct HashtableNode* node = NULL; // the file that was put in
-	struct Block* result = NULL; // the block that comes back
+	struct HashtableNode* node = NULL;        // the file that was put in
+	struct Block* result = NULL;              // the block that comes back
 	struct HashtableNode* result_node = NULL; // the HashtableNode of the block that comes back
 	struct Cid* cid = NULL;
 
@@ -587,11 +587,11 @@ int test_bitswap_retrieve_file_remote() {
 		goto exit;
 	}
 	thread1_started = 1;
-    // wait for everything to start up
-    sleep(3);
+	// wait for everything to start up
+	sleep(3);
 
-    // create my peer, peer 2
-    libp2p_logger_debug("test_bitswap", "Firing up the client\n");
+	// create my peer, peer 2
+	libp2p_logger_debug("test_bitswap", "Firing up the client\n");
 	ipfs_path = "./tmp/test2";
 	ma_peer1 = multiaddress_new_from_string(multiaddress_string);
 	ma_vector2 = libp2p_utils_vector_new(1);
@@ -599,29 +599,29 @@ int test_bitswap_retrieve_file_remote() {
 	drop_and_build_repository(ipfs_path, 4002, ma_vector2, &peer_id_2);
 	multiaddress_free(ma_peer1);
 	ipfs_node_offline_new(ipfs_path, &ipfs_node2);
-    ipfs_node2->routing->Bootstrap(ipfs_node2->routing);
+	ipfs_node2->routing->Bootstrap(ipfs_node2->routing);
 
-    // this does the heavy lifting...
-    cid = ipfs_cid_new(0, node->hash, node->hash_size, CID_DAG_PROTOBUF);
-    if (!ipfs_node2->exchange->GetBlock(ipfs_node2->exchange, cid, &result)) {
-    		libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
-    		goto exit;
-    }
+	// this does the heavy lifting...
+	cid = ipfs_cid_new(0, node->hash, node->hash_size, CID_DAG_PROTOBUF);
+	if (!ipfs_node2->exchange->GetBlock(ipfs_node2->exchange, cid, &result)) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
+		goto exit;
+	}
 
-    if (node->hash_size != result->cid->hash_length) {
-    		libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", node->hash_size, result->cid->hash_length);
-    		goto exit;
-    }
+	if (node->hash_size != result->cid->hash_length) {
+		libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", node->hash_size, result->cid->hash_length);
+		goto exit;
+	}
 
-    // to compare sizes, we must convert the block back to a hashtable node
-    ipfs_merkledag_convert_block_to_node(result, &result_node);
-    if (node->data_size != result_node->data_size) {
-    		libp2p_logger_error("test_bitswap", "Result sizes do not match. Should be %lu but is %lu\n", node->data_size, result->data_length);
-    		goto exit;
-    }
+	// to compare sizes, we must convert the block back to a hashtable node
+	ipfs_merkledag_convert_block_to_node(result, &result_node);
+	if (node->data_size != result_node->data_size) {
+		libp2p_logger_error("test_bitswap", "Result sizes do not match. Should be %lu but is %lu\n", node->data_size, result->data_length);
+		goto exit;
+	}
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (thread1_started)
 		pthread_join(thread1, NULL);
@@ -679,7 +679,7 @@ int test_bitswap_retrieve_file_known_remote() {
 	libp2p_logger_add_class("bitswap_network");
 
 	char* ipfs_path = "./tmp/test1";
-	char* peer_id_1 = NULL, *peer_id_2 = NULL;
+	char *peer_id_1 = NULL, *peer_id_2 = NULL;
 	struct IpfsNode* ipfs_node2 = NULL;
 	struct MultiAddress* ma_peer1 = NULL;
 	struct Libp2pVector* ma_vector2 = NULL;
@@ -691,8 +691,8 @@ int test_bitswap_retrieve_file_known_remote() {
 	sprintf(multiaddress_string, "/ip4/%s/tcp/%d/ipfs/%s", remote_ip, remote_port, remote_peer_id);
 	ma_peer1 = multiaddress_new_from_string(multiaddress_string);
 
-    // create my peer, peer 2
-    libp2p_logger_debug("test_routing", "Firing up the client\n");
+	// create my peer, peer 2
+	libp2p_logger_debug("test_routing", "Firing up the client\n");
 	ipfs_path = "./tmp/test2";
 	ma_vector2 = libp2p_utils_vector_new(1);
 	libp2p_utils_vector_add(ma_vector2, ma_peer1);
@@ -700,34 +700,34 @@ int test_bitswap_retrieve_file_known_remote() {
 	multiaddress_free(ma_peer1);
 	ipfs_node_online_new(ipfs_path, &ipfs_node2);
 
-    if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hello_world_hash, strlen(hello_world_hash), &cid))
-    		goto exit;
+	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hello_world_hash, strlen(hello_world_hash), &cid))
+		goto exit;
 
-    sleep(3);
+	sleep(3);
 
-    // this does the heavy lifting...
-    if (!ipfs_node2->exchange->GetBlock(ipfs_node2->exchange, cid, &result)) {
-    	libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
-    	goto exit;
-    }
+	// this does the heavy lifting...
+	if (!ipfs_node2->exchange->GetBlock(ipfs_node2->exchange, cid, &result)) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
+		goto exit;
+	}
 
-    if (result == NULL) {
-    	libp2p_logger_error("test_bitswap", "GetBlock returned NULL");
-    	goto exit;
-    }
+	if (result == NULL) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned NULL");
+		goto exit;
+	}
 
-    if (result->cid == NULL) {
-    	libp2p_logger_error("test_bitswap", "GetBlock returned an object with no CID");
-    	goto exit;
-    }
+	if (result->cid == NULL) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned an object with no CID");
+		goto exit;
+	}
 
-    if (cid->hash_length != result->cid->hash_length) {
-    	libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", strlen(hello_world_hash), result->cid->hash_length);
-    	goto exit;
-    }
+	if (cid->hash_length != result->cid->hash_length) {
+		libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", strlen(hello_world_hash), result->cid->hash_length);
+		goto exit;
+	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (peer_id_1 != NULL)
 		free(peer_id_1);
 	if (peer_id_2 != NULL)
@@ -743,8 +743,6 @@ int test_bitswap_retrieve_file_known_remote() {
 	ipfs_node_free(ipfs_node2);
 	return retVal;
 }
-
-
 
 
 /***
@@ -768,12 +766,12 @@ int test_bitswap_retrieve_file_third_party() {
 
 	// clean out repository
 	char* ipfs_path = "./tmp/test1";
-	char* peer_id_1 = NULL, *peer_id_2 = NULL, *peer_id_3 = NULL;
-	struct IpfsNode* ipfs_node2 = NULL, *ipfs_node3 = NULL;
+	char *peer_id_1 = NULL, *peer_id_2 = NULL, *peer_id_3 = NULL;
+	struct IpfsNode *ipfs_node2 = NULL, *ipfs_node3 = NULL;
 	pthread_t thread1, thread2;
 	int thread1_started = 0, thread2_started = 0;
 	struct MultiAddress* ma_peer1 = NULL;
-	struct Libp2pVector* ma_vector2 = NULL, *ma_vector3 = NULL;
+	struct Libp2pVector *ma_vector2 = NULL, *ma_vector3 = NULL;
 	struct HashtableNode* node = NULL;
 	struct Block* result = NULL;
 	struct HashtableNode* result_node = NULL;
@@ -791,10 +789,10 @@ int test_bitswap_retrieve_file_third_party() {
 		goto exit;
 	}
 	thread1_started = 1;
-    // wait for everything to start up
-    sleep(3);
+	// wait for everything to start up
+	sleep(3);
 
-    // create peer 2
+	// create peer 2
 	libp2p_logger_debug("test_routing", "Firing up daemon 2.\n");
 	ipfs_path = "./tmp/test2";
 	// create a vector to hold peer1's multiaddress so we can connect as a peer
@@ -820,11 +818,11 @@ int test_bitswap_retrieve_file_third_party() {
 		goto exit;
 	}
 	thread2_started = 1;
-    // wait for everything to start up
-    sleep(3);
+	// wait for everything to start up
+	sleep(3);
 
-    // create my peer, peer 3
-    libp2p_logger_debug("test_routing", "Firing up the 3rd client\n");
+	// create my peer, peer 3
+	libp2p_logger_debug("test_routing", "Firing up the 3rd client\n");
 	ipfs_path = "./tmp/test3";
 	ma_peer1 = multiaddress_new_from_string(multiaddress_string);
 	ma_vector3 = libp2p_utils_vector_new(1);
@@ -833,28 +831,28 @@ int test_bitswap_retrieve_file_third_party() {
 	multiaddress_free(ma_peer1);
 	ipfs_node_offline_new(ipfs_path, &ipfs_node3);
 
-    ipfs_node3->routing->Bootstrap(ipfs_node3->routing);
+	ipfs_node3->routing->Bootstrap(ipfs_node3->routing);
 
-    // this does the heavy lifting...
-    cid = ipfs_cid_new(0, node->hash, node->hash_size, CID_DAG_PROTOBUF);
-    if (!ipfs_node3->exchange->GetBlock(ipfs_node3->exchange, cid, &result)) {
-    	libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
-    	goto exit;
-    }
+	// this does the heavy lifting...
+	cid = ipfs_cid_new(0, node->hash, node->hash_size, CID_DAG_PROTOBUF);
+	if (!ipfs_node3->exchange->GetBlock(ipfs_node3->exchange, cid, &result)) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
+		goto exit;
+	}
 
-    if (node->hash_size != result->cid->hash_length) {
-    	libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", node->hash_size, result->cid->hash_length);
-    	goto exit;
-    }
+	if (node->hash_size != result->cid->hash_length) {
+		libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", node->hash_size, result->cid->hash_length);
+		goto exit;
+	}
 
-    ipfs_merkledag_convert_block_to_node(result, &result_node);
-    if (node->data_size != result_node->data_size) {
-    	libp2p_logger_error("test_bitswap", "Result sizes do not match. Should be %lu but is %lu\n", node->data_size, result->data_length);
-    	goto exit;
-    }
+	ipfs_merkledag_convert_block_to_node(result, &result_node);
+	if (node->data_size != result_node->data_size) {
+		libp2p_logger_error("test_bitswap", "Result sizes do not match. Should be %lu but is %lu\n", node->data_size, result->data_length);
+		goto exit;
+	}
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (thread1_started)
 		pthread_join(thread1, NULL);
@@ -883,7 +881,6 @@ int test_bitswap_retrieve_file_third_party() {
 	if (cid != NULL)
 		ipfs_cid_free(cid);
 	return retVal;
-
 }
 
 /***
@@ -932,8 +929,8 @@ int test_bitswap_retrieve_file_go_remote() {
 	sprintf(peer_ma_1, "/ip4/%s/tcp/%d/ipfs/%s", remote_ip, remote_port, remote_peer_id);
 	ma_peer1 = multiaddress_new_from_string(peer_ma_1);
 
-    // create my peer, peer 2
-    libp2p_logger_debug("test_routing", "Firing up the client\n");
+	// create my peer, peer 2
+	libp2p_logger_debug("test_routing", "Firing up the client\n");
 	ipfs_path = "./tmp/test2";
 	ma_vector2 = libp2p_utils_vector_new(1);
 	libp2p_utils_vector_add(ma_vector2, ma_peer1);
@@ -941,34 +938,34 @@ int test_bitswap_retrieve_file_go_remote() {
 	multiaddress_free(ma_peer1);
 	ipfs_node_online_new(ipfs_path, &ipfs_node2);
 
-    if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hello_world_hash, strlen(hello_world_hash), &cid))
-    		goto exit;
+	if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hello_world_hash, strlen(hello_world_hash), &cid))
+		goto exit;
 
-    sleep(3);
+	sleep(3);
 
-    // this does the heavy lifting...
-    if (!ipfs_node2->exchange->GetBlock(ipfs_node2->exchange, cid, &result)) {
-    	libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
-    	goto exit;
-    }
+	// this does the heavy lifting...
+	if (!ipfs_node2->exchange->GetBlock(ipfs_node2->exchange, cid, &result)) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned false\n");
+		goto exit;
+	}
 
-    if (result == NULL) {
-    	libp2p_logger_error("test_bitswap", "GetBlock returned NULL");
-    	goto exit;
-    }
+	if (result == NULL) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned NULL");
+		goto exit;
+	}
 
-    if (result->cid == NULL) {
-    	libp2p_logger_error("test_bitswap", "GetBlock returned an object with no CID");
-    	goto exit;
-    }
+	if (result->cid == NULL) {
+		libp2p_logger_error("test_bitswap", "GetBlock returned an object with no CID");
+		goto exit;
+	}
 
-    if (cid->hash_length != result->cid->hash_length) {
-    	libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", strlen(hello_world_hash), result->cid->hash_length);
-    	goto exit;
-    }
+	if (cid->hash_length != result->cid->hash_length) {
+		libp2p_logger_error("test_bitswap", "Node hash sizes do not match. Should be %lu but is %lu\n", strlen(hello_world_hash), result->cid->hash_length);
+		goto exit;
+	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (peer_id_2 != NULL)
 		free(peer_id_2);
 	if (ma_vector2 != NULL) {
@@ -1013,36 +1010,36 @@ int test_bitswap_serve_file_go_remote() {
 	libp2p_logger_add_class("bitswap_network");
 
 	char* ipfs_path = "./tmp/ipfs_2";
-	char *peer_id_2 = NULL;
+	char* peer_id_2 = NULL;
 	struct FSRepo* fs_repo;
 	pthread_t thread2;
 
-    // create my peer, peer 2
-    libp2p_logger_debug("test_bitswap", "Firing up the client\n");
-    drop_build_open_repo(ipfs_path, &fs_repo, "config.test2.wo_journal");
-    ipfs_repo_fsrepo_free(fs_repo);
+	// create my peer, peer 2
+	libp2p_logger_debug("test_bitswap", "Firing up the client\n");
+	drop_build_open_repo(ipfs_path, &fs_repo, "config.test2.wo_journal");
+	ipfs_repo_fsrepo_free(fs_repo);
 
-    // add file
-    char* bytes = "Hello, World!";
-    char* filename = "hello.txt";
-    create_file(filename, (unsigned char*)bytes, strlen(bytes));
-    char* argv[] = { "ipfs" , "--config", ipfs_path, "add", filename};
-    struct CliArguments args;
-    args.argc = 5;
-    args.argv = argv;
-    args.config_dir = ipfs_path;
-    args.verb_index = 3;
-    ipfs_import_files(&args);
+	// add file
+	char* bytes = "Hello, World!";
+	char* filename = "hello.txt";
+	create_file(filename, (unsigned char*)bytes, strlen(bytes));
+	char* argv[] = {"ipfs", "--config", ipfs_path, "add", filename};
+	struct CliArguments args;
+	args.argc = 5;
+	args.argv = argv;
+	args.config_dir = ipfs_path;
+	args.verb_index = 3;
+	ipfs_import_files(&args);
 
 	if (pthread_create(&thread2, NULL, test_daemon_start, (void*)ipfs_path) < 0) {
 		libp2p_logger_error("test_bitswap", "Unable to start thread 2\n");
 		goto exit;
 	}
 
-    sleep(120);
+	sleep(120);
 
 	retVal = 1;
-	exit:
+exit:
 	ipfs_daemon_stop();
 	if (peer_id_2 != NULL)
 		free(peer_id_2);

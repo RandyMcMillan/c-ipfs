@@ -107,7 +107,10 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 		size_t listen_count = 0;
 		if (node->repo && node->repo->config && node->repo->config->addresses && node->repo->config->addresses->swarm_head) {
 			struct Libp2pLinkedList* cur = node->repo->config->addresses->swarm_head;
-			while (cur) { listen_count++; cur = cur->next; }
+			while (cur) {
+				listen_count++;
+				cur = cur->next;
+			}
 			listen_addrs = (char**)calloc(listen_count + 1, sizeof(char*));
 			if (listen_addrs) {
 				size_t idx = 0;
@@ -128,14 +131,14 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 			 * array. Peers (kubo's DHT) only add us to their routing table
 			 * when our identify advertises /ipfs/kad/1.0.0. */
 			static const char* served[] = {
-				"/ipfs/id/1.0.0",
-				"/ipfs/id/push/1.0.0",
-				"/ipfs/ping/1.0.0",
-				"/ipfs/kad/1.0.0",
-				"/ipfs/bitswap/1.2.0",
-				"/ipfs/bitswap/1.1.0",
-				"/ipfs/bitswap/1.0.0",
-				"/nostr/1.0.0",
+			        "/ipfs/id/1.0.0",
+			        "/ipfs/id/push/1.0.0",
+			        "/ipfs/ping/1.0.0",
+			        "/ipfs/kad/1.0.0",
+			        "/ipfs/bitswap/1.2.0",
+			        "/ipfs/bitswap/1.1.0",
+			        "/ipfs/bitswap/1.0.0",
+			        "/nostr/1.0.0",
 			};
 			identify->Protocols = (char**)calloc(sizeof(served) / sizeof(served[0]) + 1, sizeof(char*));
 			if (identify->Protocols != NULL) {
@@ -149,8 +152,8 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 }
 
 int ipfs_node_online_protocol_handlers_free(struct Libp2pVector* handlers) {
-	for(int i = 0; i < handlers->total; i++) {
-		struct Libp2pProtocolHandler* current = (struct Libp2pProtocolHandler*) libp2p_utils_vector_get(handlers, i);
+	for (int i = 0; i < handlers->total; i++) {
+		struct Libp2pProtocolHandler* current = (struct Libp2pProtocolHandler*)libp2p_utils_vector_get(handlers, i);
 		current->Shutdown(current->context);
 		free(current);
 	}
@@ -168,7 +171,7 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node) {
 	struct FSRepo* fs_repo = NULL;
 
 	*node = ipfs_node_new();
-	if(*node == NULL)
+	if (*node == NULL)
 		return 0;
 
 	struct IpfsNode* local_node = *node;
@@ -207,11 +210,11 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node) {
 	local_node->dialer->noise_handshake = ipfs_noise_handshake_legacy_2arg;
 
 	// populate transport registry with available transports
-	libp2p_transport_t *quic = libp2p_quic_transport_create(NULL);
+	libp2p_transport_t* quic = libp2p_quic_transport_create(NULL);
 	if (quic != NULL) {
 		transport_registry_add(&local_node->transport_registry, quic);
 	}
-	libp2p_transport_t *ws = libp2p_ws_transport_create();
+	libp2p_transport_t* ws = libp2p_ws_transport_create();
 	if (ws != NULL) {
 		transport_registry_add(&local_node->transport_registry, ws);
 	}
@@ -220,19 +223,18 @@ int ipfs_node_online_new(const char* repo_path, struct IpfsNode** node) {
 	if (local_node->discovery != NULL) {
 		const char* local_multiaddr = NULL;
 		if (local_node->repo->config->addresses != NULL &&
-			local_node->repo->config->addresses->swarm_head != NULL &&
-			local_node->repo->config->addresses->swarm_head->item != NULL) {
+		    local_node->repo->config->addresses->swarm_head != NULL &&
+		    local_node->repo->config->addresses->swarm_head->item != NULL) {
 			local_multiaddr = (const char*)local_node->repo->config->addresses->swarm_head->item;
 		}
 		libp2p_discovery_set_identity(local_node->discovery, local_node->identity->peer->id, local_multiaddr);
 		libp2p_discovery_config_t discovery_config = {
-			.mdns_enabled = local_node->repo->config->discovery.mdns.enabled,
-			.mdns_interval = local_node->repo->config->discovery.mdns.interval,
-			.relay_enabled = local_node->repo->config->discovery.relay.enabled,
-			.relay_hop = local_node->repo->config->discovery.relay.hop,
-			.autonat_enabled = local_node->repo->config->discovery.autonat.enabled,
-			.hole_punch_enabled = local_node->repo->config->discovery.hole_punch.enabled
-		};
+		        .mdns_enabled = local_node->repo->config->discovery.mdns.enabled,
+		        .mdns_interval = local_node->repo->config->discovery.mdns.interval,
+		        .relay_enabled = local_node->repo->config->discovery.relay.enabled,
+		        .relay_hop = local_node->repo->config->discovery.relay.hop,
+		        .autonat_enabled = local_node->repo->config->discovery.autonat.enabled,
+		        .hole_punch_enabled = local_node->repo->config->discovery.hole_punch.enabled};
 		libp2p_discovery_configure(local_node->discovery, &discovery_config);
 		if (discovery_config.mdns_enabled || discovery_config.relay_enabled || discovery_config.autonat_enabled || discovery_config.hole_punch_enabled) {
 			libp2p_discovery_start(local_node->discovery);
@@ -259,7 +261,7 @@ int ipfs_node_offline_new(const char* repo_path, struct IpfsNode** node) {
 	struct FSRepo* fs_repo = NULL;
 
 	*node = ipfs_node_new();
-	if(*node == NULL)
+	if (*node == NULL)
 		return 0;
 
 	struct IpfsNode* local_node = *node;
@@ -295,19 +297,18 @@ int ipfs_node_offline_new(const char* repo_path, struct IpfsNode** node) {
 	if (local_node->discovery != NULL) {
 		const char* local_multiaddr = NULL;
 		if (local_node->repo->config->addresses != NULL &&
-			local_node->repo->config->addresses->swarm_head != NULL &&
-			local_node->repo->config->addresses->swarm_head->item != NULL) {
+		    local_node->repo->config->addresses->swarm_head != NULL &&
+		    local_node->repo->config->addresses->swarm_head->item != NULL) {
 			local_multiaddr = (const char*)local_node->repo->config->addresses->swarm_head->item;
 		}
 		libp2p_discovery_set_identity(local_node->discovery, local_node->identity->peer->id, local_multiaddr);
 		libp2p_discovery_config_t discovery_config = {
-			.mdns_enabled = local_node->repo->config->discovery.mdns.enabled,
-			.mdns_interval = local_node->repo->config->discovery.mdns.interval,
-			.relay_enabled = local_node->repo->config->discovery.relay.enabled,
-			.relay_hop = local_node->repo->config->discovery.relay.hop,
-			.autonat_enabled = local_node->repo->config->discovery.autonat.enabled,
-			.hole_punch_enabled = local_node->repo->config->discovery.hole_punch.enabled
-		};
+		        .mdns_enabled = local_node->repo->config->discovery.mdns.enabled,
+		        .mdns_interval = local_node->repo->config->discovery.mdns.interval,
+		        .relay_enabled = local_node->repo->config->discovery.relay.enabled,
+		        .relay_hop = local_node->repo->config->discovery.relay.hop,
+		        .autonat_enabled = local_node->repo->config->discovery.autonat.enabled,
+		        .hole_punch_enabled = local_node->repo->config->discovery.hole_punch.enabled};
 		libp2p_discovery_configure(local_node->discovery, &discovery_config);
 		if (discovery_config.mdns_enabled || discovery_config.relay_enabled || discovery_config.autonat_enabled || discovery_config.hole_punch_enabled) {
 			libp2p_discovery_start(local_node->discovery);

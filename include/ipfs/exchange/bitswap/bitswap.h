@@ -29,10 +29,10 @@ struct Libp2pProtocolHandler* ipfs_bitswap_build_protocol_handler(const struct I
  * answer write so close cannot interleave with it. */
 #define BITSWAP_ARRIVAL_MAX 16
 struct BitswapArrival {
-    char peer_id[128];
-    struct Stream* stream;
-    int version;
-    int in_use;
+	char peer_id[128];
+	struct Stream* stream;
+	int version;
+	int in_use;
 };
 
 struct BitswapContext {

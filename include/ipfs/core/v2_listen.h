@@ -48,15 +48,15 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct Ipf
  * @param listener   A QUIC listener created with libp2p_net_quic_listener_new().
  * @param local_node The local IpfsNode (for identity key, config, etc.)
  */
-void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct IpfsNode* local_node);
+void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener* listener, struct IpfsNode* local_node);
 
 
 /* Spawn the DCUtR auto-trigger for a relayed session (inbound /p2p-circuit
  * listener or outbound circuit dial). Best-effort, detached thread. */
 struct YamuxSession;
 struct IpfsNode;
-void ipfs_v2_dcutr_autotrigger_start(struct YamuxSession *session, struct IpfsNode *node,
-                                     const char *peer_id);
+void ipfs_v2_dcutr_autotrigger_start(struct YamuxSession* session, struct IpfsNode* node,
+                                     const char* peer_id);
 #endif
 
 /** Multistream header echo + single proposal read on an already-secured v2
@@ -98,11 +98,11 @@ struct YamuxSession;
  * may be torn down concurrently (peer disconnect), so callers must handle
  * stream_open failure.
  */
-struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id);
+struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode* node, const char* peer_id);
 
 /* Copy live inbound session peer ids into ids (each >=128 bytes); returns
  * the count. Lets swarm/peers reflect v2 listener state. */
-int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max);
+int ipfs_v2_listen_sessions_snapshot(struct IpfsNode* node, char ids[][128], int max);
 
 /* #6 graceful shutdown: GO_AWAY every live inbound session (borrows — the
  * owners' normal teardown frees). */
@@ -112,4 +112,4 @@ void ipfs_v2_listen_goaway_all(void);
  * caller shuts it down — DCUtR upgrade closes the superseded relayed
  * connection (#24 remnant). Do NOT free it: the listener session thread
  * owns the final release when the stream dies. */
-struct YamuxSession* ipfs_v2_listen_session_take(const char *peer_id);
+struct YamuxSession* ipfs_v2_listen_session_take(const char* peer_id);

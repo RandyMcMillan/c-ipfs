@@ -36,9 +36,9 @@ static int bitswap_v2_negotiate(struct Libp2pV2Stream* stream, int* version) {
 		const char* id;
 		int version;
 	} candidates[] = {
-		{"/ipfs/bitswap/1.2.0\n", BITSWAP_VERSION_1_2},
-		{"/ipfs/bitswap/1.1.0\n", BITSWAP_VERSION_1_1},
-		{"/ipfs/bitswap/1.0.0\n", BITSWAP_VERSION_1_0},
+	        {"/ipfs/bitswap/1.2.0\n", BITSWAP_VERSION_1_2},
+	        {"/ipfs/bitswap/1.1.0\n", BITSWAP_VERSION_1_1},
+	        {"/ipfs/bitswap/1.0.0\n", BITSWAP_VERSION_1_0},
 	};
 	char msg[256];
 	if (!libp2p_net_multistream_write_protocol(stream, "/multistream/1.0.0\n"))
@@ -234,9 +234,9 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 			const char* id;
 			int version;
 		} quic_protocols[] = {
-			{"/ipfs/bitswap/1.2.0", BITSWAP_VERSION_1_2},
-			{"/ipfs/bitswap/1.1.0", BITSWAP_VERSION_1_1},
-			{"/ipfs/bitswap/1.0.0", BITSWAP_VERSION_1_0},
+		        {"/ipfs/bitswap/1.2.0", BITSWAP_VERSION_1_2},
+		        {"/ipfs/bitswap/1.1.0", BITSWAP_VERSION_1_1},
+		        {"/ipfs/bitswap/1.0.0", BITSWAP_VERSION_1_0},
 		};
 		for (int ci = 0; ci < ncand; ci++) {
 			const char* peer_ma = candidates[ci];
