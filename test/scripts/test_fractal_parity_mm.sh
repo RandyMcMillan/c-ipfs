@@ -115,80 +115,12 @@ ssh -o ConnectTimeout=8 "$DROPLET_SSH" "cat > '$REMOTE_DIR/src/include/ipfs/ipld
 ssh -o ConnectTimeout=8 "$DROPLET_SSH" "cat > '$REMOTE_DIR/src/include/ipfs/repo/fsrepo/jsmn.h'" < include/ipfs/repo/fsrepo/jsmn.h
 ssh -o ConnectTimeout=8 "$DROPLET_SSH" "cat > '$REMOTE_DIR/src/include/libp2p/crypto/sha256.h'" < c-libp2p/include/libp2p/crypto/sha256.h
 tar -cf - -C c-libp2p/include mbedtls | ssh -o ConnectTimeout=8 "$DROPLET_SSH" "tar -xf - -C '$REMOTE_DIR/src/include'"
-ssh -o ConnectTimeout=8 "$DROPLET_SSH" "cat > '$REMOTE_DIR/src/fractal_main.c'" <<'EOF'
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <errno.h>
-#include "ipfs/ipld/fractal.h"
-
-int os_mkdir(char* dir) {
-    char* tmp = strdup(dir);
-    if (!tmp) return 0;
-    for (char* p = tmp + 1; *p; p++) {
-        if (*p == '/') { *p = 0; mkdir(tmp, 0700); *p = '/'; }
-    }
-    int ok = mkdir(tmp, 0700) == 0 || errno == EEXIST;
-    free(tmp);
-    return ok;
-}
-
-static int read_file(const char* p, unsigned char** out, size_t* n) {
-    FILE* f = fopen(p, "rb");
-    if (!f) return 0;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 0) { fclose(f); return 0; }
-    *out = malloc((size_t)sz + 1);
-    *n = fread(*out, 1, (size_t)sz, f);
-    (*out)[*n] = 0;
-    fclose(f);
-    return 1;
-}
-
-int main(int argc, char** argv) {
-    if (argc != 7 || strcmp(argv[1], "reconstruct") != 0) {
-        fprintf(stderr, "usage: %s reconstruct <manifest> --slices <dir> --out <out>\n", argv[0]);
-        return 2;
-    }
-    unsigned char* j = NULL;
-    size_t jn = 0;
-    if (!read_file(argv[2], &j, &jn)) return 2;
-    struct IpfsFractalManifest* m = NULL;
-    if (!ipfs_fractal_manifest_from_json((char*)j, &m)) { free(j); return 2; }
-    free(j);
-    char sp[1024];
-    for (size_t i = 0; i < m->slice_count; i++) {
-        struct IpfsFractalSlice* s = &m->slices[i];
-        if (strchr(s->id, '/') || strchr(s->id, '\\')) continue;
-        snprintf(sp, sizeof(sp), "%s/%s.bin", argv[4], s->id);
-        unsigned char* sd = NULL;
-        size_t sn = 0;
-        if (read_file(sp, &sd, &sn)) { s->data = sd; s->data_len = sn; s->present = 1; }
-    }
-    int ok = ipfs_fractal_repair(m);
-    struct IpfsFractalSlice* root = ipfs_fractal_find_slice(m, m->root_id);
-    if (!ok || !root) { ipfs_fractal_manifest_free(m); return 1; }
-    FILE* out = fopen(argv[6], "wb");
-    if (!out) { ipfs_fractal_manifest_free(m); return 2; }
-    size_t wr = root->stored_length ? fwrite(root->data, 1, root->stored_length, out) : 0;
-    fclose(out);
-    ipfs_fractal_manifest_free(m);
-    return wr == root->stored_length ? 0 : 2;
-}
-EOF
+ssh -o ConnectTimeout=8 "$DROPLET_SSH" "cat > '$REMOTE_DIR/src/fractal_remote.c'" < test/scripts/fractal_remote.c
 tar -cf - -C "$WORK/pack" slices manifest.json | ssh -o ConnectTimeout=8 "$DROPLET_SSH" "mkdir -p '$REMOTE_DIR/remote-pack' && tar -xf - -C '$REMOTE_DIR/remote-pack'"
 
 ssh -o ConnectTimeout=20 "$DROPLET_SSH" "set -e
 cd '$REMOTE_DIR/src'
-gcc -O2 -std=gnu99 -Iinclude -I. -c fractal.c -o fractal.o
-gcc -O2 -std=gnu99 -Iinclude -I. -c jsmn.c -o jsmn.o
-gcc -O2 -std=gnu99 -Iinclude -I. -c libp2p_sha256.c -o sha256.o
-gcc -O2 -std=gnu99 -Iinclude -I. -c mbedtls_sha256.c -o mbedtls_sha256.o
-gcc -O2 -std=gnu99 -Iinclude -I. -c fractal_main.c -o fractal_main.o
-gcc fractal.o jsmn.o sha256.o mbedtls_sha256.o fractal_main.o -o '$REMOTE_DIR/fractal-remote'
+gcc -O2 -std=gnu99 -Iinclude -I. fractal.c jsmn.c libp2p_sha256.c mbedtls_sha256.c fractal_remote.c -o '$REMOTE_DIR/fractal-remote'
 [ \"\$(uname -m)\" = x86_64 ]
 cp -R '$REMOTE_DIR/remote-pack/slices' '$REMOTE_DIR/mangled-slices'
 python3 - '$REMOTE_DIR/mangled-slices' '$REMOTE_DIR/remote-pack/manifest.json' <<'PYEOF'

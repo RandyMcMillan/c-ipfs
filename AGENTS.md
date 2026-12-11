@@ -197,6 +197,14 @@ make mm-watch MM_PEER_ADDR=/ip4/192.168.1.75/tcp/47401/p2p/<peer>
 make mm-matrix
 ```
 
+```bash
+make mm-fractal
+```
+
+```bash
+make mm-fractal-bin RELEASE_TAG=v0.5.1
+```
+
 Note M1's `.bashrc` prints banner noise on non-interactive SSH and breaks
 `scp` — stream files via ssh instead:
 

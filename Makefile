@@ -552,6 +552,12 @@ mm-watch: main
 mm-matrix: mm-comms mm-git
 	@if [ -n "$(MM_PEER_ADDR)" ]; then $(MAKE) mm-watch MM_PEER_ADDR="$(MM_PEER_ADDR)"; fi
 
+mm-fractal: main
+	./test/scripts/test_fractal_parity_mm.sh
+
+mm-fractal-bin: main
+	RELEASE_TAG="$(or $(RELEASE_TAG),v0.5.1)" ./test/scripts/test_fractal_binary_mm.sh
+
 # Nostr relay crawler + ASMap (docs/PLAN_NOSTR_CRAWLER.md):
 #   make crawl CRAWL_ARGS='--report'   run the relay crawler (uses IPFS_PATH)
 #   make asmap [ASMAP_ARGS='...']      build the relay ASMap (Bitcoin raw codec)
