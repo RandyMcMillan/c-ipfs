@@ -157,4 +157,3 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
  * @returns a PeerRequestEntry or NULL on error
  */
 struct PeerRequest* ipfs_peer_request_queue_find_peer(struct PeerRequestQueue* queue, struct Libp2pPeer* peer);
-

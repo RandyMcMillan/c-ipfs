@@ -9,7 +9,7 @@
 #include "libp2p/utils/debug.h"
 struct YamuxSession;
 struct IpfsNode; /* file-scope: keeps the extern's parameter tag global (gcc-14 errors otherwise) */
-extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id);
+extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode* node, const char* peer_id);
 #include "ipfs/cid/cid.h"
 #include "ipfs/exchange/bitswap/peer_request_queue.h"
 #include "ipfs/exchange/bitswap/message.h"
@@ -20,7 +20,7 @@ extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, c
  * @returns new CidEntry struct
  */
 struct CidEntry* ipfs_bitswap_peer_request_cid_entry_new() {
-	struct CidEntry* entry = (struct CidEntry*) calloc(1, sizeof(struct CidEntry));
+	struct CidEntry* entry = (struct CidEntry*)calloc(1, sizeof(struct CidEntry));
 	if (entry != NULL) {
 		entry->want_type = WANT_TYPE_BLOCK;
 	}
@@ -31,7 +31,7 @@ struct CidEntry* ipfs_bitswap_peer_request_cid_entry_new() {
  * @returns a new PeerRequest struct or NULL if there was a problem
  */
 struct PeerRequest* ipfs_bitswap_peer_request_new() {
-	struct PeerRequest* request = (struct PeerRequest*) calloc(1, sizeof(struct PeerRequest));
+	struct PeerRequest* request = (struct PeerRequest*)calloc(1, sizeof(struct PeerRequest));
 	if (request == NULL)
 		return NULL;
 	pthread_mutex_init(&request->request_mutex, NULL);
@@ -75,7 +75,7 @@ int ipfs_bitswap_cid_entry_free(struct CidEntry* entry) {
 int ipfs_bitswap_peer_request_free(struct PeerRequest* request) {
 	if (request != NULL) {
 		if (request->cids_we_want != NULL) {
-			for(int i = 0; i < request->cids_we_want->total; i++) {
+			for (int i = 0; i < request->cids_we_want->total; i++) {
 				struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_we_want, i);
 				ipfs_bitswap_cid_entry_free(entry);
 			}
@@ -83,7 +83,7 @@ int ipfs_bitswap_peer_request_free(struct PeerRequest* request) {
 			request->cids_we_want = NULL;
 		}
 		if (request->cids_they_want != NULL) {
-			for(int i = 0; i < request->cids_they_want->total; i++) {
+			for (int i = 0; i < request->cids_they_want->total; i++) {
 				struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_they_want, i);
 				ipfs_bitswap_cid_entry_free(entry);
 			}
@@ -91,7 +91,7 @@ int ipfs_bitswap_peer_request_free(struct PeerRequest* request) {
 			request->cids_they_want = NULL;
 		}
 		if (request->blocks_we_want_to_send != NULL) {
-			for(int i = 0; i < request->blocks_we_want_to_send->total; i++) {
+			for (int i = 0; i < request->blocks_we_want_to_send->total; i++) {
 				struct Block* block = (struct Block*)libp2p_utils_vector_get(request->blocks_we_want_to_send, i);
 				ipfs_block_free(block);
 			}
@@ -99,7 +99,7 @@ int ipfs_bitswap_peer_request_free(struct PeerRequest* request) {
 			request->blocks_we_want_to_send = NULL;
 		}
 		if (request->presences_we_want_to_send != NULL) {
-			for(int i = 0; i < request->presences_we_want_to_send->total; i++) {
+			for (int i = 0; i < request->presences_we_want_to_send->total; i++) {
 				struct BitswapBlockPresence* bp = (struct BitswapBlockPresence*)libp2p_utils_vector_get(request->presences_we_want_to_send, i);
 				ipfs_bitswap_block_presence_free(bp);
 			}
@@ -214,7 +214,7 @@ struct PeerRequestEntry* ipfs_bitswap_peer_request_queue_find_entry(struct PeerR
 int ipfs_bitswap_peer_request_cids_waiting(struct Libp2pVector* cidEntries) {
 	if (cidEntries == NULL)
 		return 0;
-	for(int i = 0; i < cidEntries->total; i++) {
+	for (int i = 0; i < cidEntries->total; i++) {
 		const struct CidEntry* entry = (const struct CidEntry*)libp2p_utils_vector_get(cidEntries, i);
 		if (entry != NULL && !entry->cancel)
 			return 1;
@@ -293,7 +293,7 @@ struct PeerRequest* ipfs_bitswap_peer_request_queue_pop(struct PeerRequestQueue*
  * @returns the allocated struct or NULL if there was a problem
  */
 struct PeerRequestEntry* ipfs_bitswap_peer_request_entry_new() {
-	struct PeerRequestEntry* entry = (struct PeerRequestEntry*) malloc(sizeof(struct PeerRequestEntry));
+	struct PeerRequestEntry* entry = (struct PeerRequestEntry*)malloc(sizeof(struct PeerRequestEntry));
 	if (entry != NULL) {
 		entry->current = NULL;
 		entry->next = NULL;
@@ -326,8 +326,7 @@ int ipfs_bitswap_peer_request_entry_free(struct PeerRequestEntry* entry) {
 int ipfs_bitswap_peer_request_queue_fill(struct PeerRequestQueue* queue, struct Libp2pPeer* who, struct Block* block) {
 	// find the right entry
 	struct PeerRequest* entry = ipfs_peer_request_queue_find_peer(queue, who);
-	if (entry != NULL)
-	{
+	if (entry != NULL) {
 		// add to the block array
 		libp2p_utils_vector_add(entry->blocks_we_want_to_send, block);
 	}
@@ -361,7 +360,7 @@ static int queue_block_presence(struct PeerRequest* request, const struct Cid* c
 int ipfs_bitswap_peer_request_get_blocks_they_want(const struct BitswapContext* context, struct PeerRequest* request) {
 	if (context == NULL || request == NULL)
 		return 0;
-	for(int i = 0; i < request->cids_they_want->total; i++) {
+	for (int i = 0; i < request->cids_they_want->total; i++) {
 		struct CidEntry* cidEntry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_they_want, i);
 		if (cidEntry != NULL && cidEntry->cid != NULL && !cidEntry->cancel) {
 			struct Block* block = NULL;
@@ -399,8 +398,8 @@ int ipfs_bitswap_peer_request_we_want_cids(struct Libp2pVector* cid_entries) {
 		return 0;
 	if (cid_entries->total == 0)
 		return 0;
-	for(int i = 0; i < cid_entries->total; i++) {
-		const struct CidEntry* entry = (const struct CidEntry*) libp2p_utils_vector_get(cid_entries, i);
+	for (int i = 0; i < cid_entries->total; i++) {
+		const struct CidEntry* entry = (const struct CidEntry*)libp2p_utils_vector_get(cid_entries, i);
 		if (entry->cancel && !entry->cancel_has_been_sent)
 			return 1;
 		if (!entry->cancel && !entry->request_has_been_sent)
@@ -507,7 +506,6 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
  * @returns a PeerRequestEntry or NULL on error
  */
 struct PeerRequest* ipfs_peer_request_queue_find_peer(struct PeerRequestQueue* queue, struct Libp2pPeer* peer) {
-
 	struct PeerRequestEntry* entry = queue->first;
 	while (entry != NULL) {
 		if (libp2p_peer_compare(entry->current->peer, peer) == 0) {
@@ -532,10 +530,3 @@ struct PeerRequest* ipfs_peer_request_queue_find_peer(struct PeerRequestQueue* q
 
 	return entry->current;
 }
-
-
-
-
-
-
-

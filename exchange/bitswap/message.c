@@ -19,7 +19,7 @@ struct BitswapBlock* ipfs_block_to_bitswap_block(const struct Block* block) {
 	if (bb == NULL)
 		return NULL;
 	size_t cid_size = ipfs_cid_to_bytes_size(block->cid);
-	unsigned char* cid_bytes = (unsigned char*) malloc(cid_size);
+	unsigned char* cid_bytes = (unsigned char*)malloc(cid_size);
 	if (cid_bytes == NULL)
 		goto err;
 	size_t written = 0;
@@ -49,7 +49,7 @@ struct BitswapBlock* ipfs_block_to_bitswap_block(const struct Block* block) {
 			goto err;
 	}
 	bb->prefix_size = implicit_size + version_size + codec_size + 2;
-	bb->prefix = (uint8_t*) malloc(bb->prefix_size);
+	bb->prefix = (uint8_t*)malloc(bb->prefix_size);
 	if (bb->prefix == NULL)
 		goto err;
 	size_t po = 0;
@@ -66,7 +66,7 @@ struct BitswapBlock* ipfs_block_to_bitswap_block(const struct Block* block) {
 	bb->prefix[po++] = 0x20;
 	bb->bytes_size = block->data_length;
 	if (bb->bytes_size > 0) {
-		bb->bytes = (uint8_t*) malloc(bb->bytes_size);
+		bb->bytes = (uint8_t*)malloc(bb->bytes_size);
 		if (bb->bytes == NULL)
 			goto err;
 		memcpy(bb->bytes, block->data, bb->bytes_size);
@@ -96,7 +96,7 @@ struct Block* ipfs_bitswap_block_to_ipfs_block(const struct BitswapBlock* bb) {
 	if (bb->prefix_size == 2 && bb->prefix[0] == 0x12 && bb->prefix[1] == 0x20) {
 		// CIDv0: prefix is the sha2-256 multihash type/length, append digest.
 		cid_size = 2 + 32;
-		cid_bytes = (unsigned char*) malloc(cid_size);
+		cid_bytes = (unsigned char*)malloc(cid_size);
 		if (cid_bytes == NULL)
 			return NULL;
 		memcpy(cid_bytes, bb->prefix, 2);
@@ -107,7 +107,7 @@ struct Block* ipfs_bitswap_block_to_ipfs_block(const struct BitswapBlock* bb) {
 	} else if (bb->prefix_size == 4 && bb->prefix[0] == 0x00 && bb->prefix[1] == 0x70 && bb->prefix[2] == 0x12 && bb->prefix[3] == 0x20) {
 		// CIDv0 equivalent sent as full prefix (version=0, codec=dag-pb, hashType=sha2-256, hashLength=32).
 		cid_size = 2 + 32;
-		cid_bytes = (unsigned char*) malloc(cid_size);
+		cid_bytes = (unsigned char*)malloc(cid_size);
 		if (cid_bytes == NULL)
 			return NULL;
 		cid_bytes[0] = 0x12;
@@ -117,11 +117,11 @@ struct Block* ipfs_bitswap_block_to_ipfs_block(const struct BitswapBlock* bb) {
 			return NULL;
 		}
 	} else if (bb->prefix_size >= 4 && bb->prefix[0] == 0x01 &&
-	           bb->prefix[bb->prefix_size-2] == 0x12 && bb->prefix[bb->prefix_size-1] == 0x20) {
+	           bb->prefix[bb->prefix_size - 2] == 0x12 && bb->prefix[bb->prefix_size - 1] == 0x20) {
 		// CIDv1: prefix is version + codec + sha2-256 multihash header
 		// (e.g. 01 71 12 20 for dag-cbor); append the digest of the data.
 		cid_size = bb->prefix_size + 32;
-		cid_bytes = (unsigned char*) malloc(cid_size);
+		cid_bytes = (unsigned char*)malloc(cid_size);
 		if (cid_bytes == NULL)
 			return NULL;
 		memcpy(cid_bytes, bb->prefix, bb->prefix_size);
@@ -159,7 +159,7 @@ struct Block* ipfs_bitswap_block_to_ipfs_block(const struct BitswapBlock* bb) {
 	}
 	block->cid = cid;
 	if (bb->bytes_size > 0) {
-		block->data = (unsigned char*) malloc(bb->bytes_size);
+		block->data = (unsigned char*)malloc(bb->bytes_size);
 		if (block->data == NULL) {
 			ipfs_block_free(block);
 			return NULL;
@@ -175,7 +175,7 @@ struct Block* ipfs_bitswap_block_to_ipfs_block(const struct BitswapBlock* bb) {
  * @returns a new BitswapBlock
  */
 struct BitswapBlock* ipfs_bitswap_block_new() {
-	struct BitswapBlock* block = (struct BitswapBlock*) malloc(sizeof(struct BitswapBlock));
+	struct BitswapBlock* block = (struct BitswapBlock*)malloc(sizeof(struct BitswapBlock));
 	if (block != NULL) {
 		block->bytes_size = 0;
 		block->bytes = NULL;
@@ -250,13 +250,13 @@ int ipfs_bitswap_message_block_protobuf_decode(uint8_t* buffer, size_t buffer_le
 	if (buffer_length == 0)
 		return 1;
 
-	*output = (struct BitswapBlock*) malloc(sizeof(struct BitswapBlock));
+	*output = (struct BitswapBlock*)malloc(sizeof(struct BitswapBlock));
 	if (*output == NULL)
 		goto exit;
 
 	struct BitswapBlock* block = *output;
 
-	while(pos < buffer_length) {
+	while (pos < buffer_length) {
 		size_t bytes_read = 0;
 		int field_no;
 		enum WireType field_type;
@@ -264,22 +264,22 @@ int ipfs_bitswap_message_block_protobuf_decode(uint8_t* buffer, size_t buffer_le
 			goto exit;
 		}
 		pos += bytes_read;
-		switch(field_no) {
-			case (1):
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&block->prefix, &block->prefix_size, &bytes_read))
-					goto exit;
-				pos += bytes_read;
-				break;
-			case (2):
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&block->bytes, &block->bytes_size, &bytes_read))
-					goto exit;
-				pos += bytes_read;
-				break;
+		switch (field_no) {
+		case (1):
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&block->prefix, &block->prefix_size, &bytes_read))
+				goto exit;
+			pos += bytes_read;
+			break;
+		case (2):
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&block->bytes, &block->bytes_size, &bytes_read))
+				goto exit;
+			pos += bytes_read;
+			break;
 		}
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (retVal == 0) {
 		if (*output != NULL)
 			free(*output);
@@ -293,7 +293,7 @@ int ipfs_bitswap_message_block_protobuf_decode(uint8_t* buffer, size_t buffer_le
  */
 
 struct BitswapBlockPresence* ipfs_bitswap_block_presence_new() {
-	struct BitswapBlockPresence* presence = (struct BitswapBlockPresence*) malloc(sizeof(struct BitswapBlockPresence));
+	struct BitswapBlockPresence* presence = (struct BitswapBlockPresence*)malloc(sizeof(struct BitswapBlockPresence));
 	if (presence != NULL) {
 		presence->cid = NULL;
 		presence->cid_size = 0;
@@ -348,49 +348,49 @@ int ipfs_bitswap_block_presence_protobuf_decode(unsigned char* buffer, size_t bu
 			goto exit;
 		pos += bytes_read;
 		switch (field_no) {
-			case (1): {
-				unsigned char* cid = NULL;
-				size_t cid_size = 0;
-				if (field_type != WIRETYPE_LENGTH_DELIMITED ||
-				    !protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&cid, &cid_size, &bytes_read))
+		case (1): {
+			unsigned char* cid = NULL;
+			size_t cid_size = 0;
+			if (field_type != WIRETYPE_LENGTH_DELIMITED ||
+			    !protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&cid, &cid_size, &bytes_read))
+				goto exit;
+			free(presence->cid);
+			presence->cid = cid;
+			presence->cid_size = cid_size;
+			pos += bytes_read;
+			break;
+		}
+		case (2): {
+			unsigned long long v = 0;
+			if (field_type != WIRETYPE_VARINT ||
+			    !protobuf_decode_varint(&buffer[pos], buffer_length - pos, &v, &bytes_read) || v > BLOCK_PRESENCE_DONT_HAVE)
+				goto exit;
+			presence->type = (enum BitswapBlockPresenceType)v;
+			pos += bytes_read;
+			break;
+		}
+		default:
+			if (field_type == WIRETYPE_VARINT) {
+				unsigned long long dummy = 0;
+				if (!protobuf_decode_varint(&buffer[pos], buffer_length - pos, &dummy, &bytes_read))
 					goto exit;
-				free(presence->cid);
-				presence->cid = cid;
-				presence->cid_size = cid_size;
-				pos += bytes_read;
-				break;
+			} else if (field_type == WIRETYPE_LENGTH_DELIMITED) {
+				char* skip = NULL;
+				size_t skip_len = 0;
+				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, &skip, &skip_len, &bytes_read))
+					goto exit;
+				free(skip);
+			} else if (field_type == WIRETYPE_64BIT) {
+				bytes_read = 8;
+			} else if (field_type == WIRETYPE_32BIT) {
+				bytes_read = 4;
+			} else {
+				goto exit;
 			}
-			case (2): {
-				unsigned long long v = 0;
-				if (field_type != WIRETYPE_VARINT ||
-				    !protobuf_decode_varint(&buffer[pos], buffer_length - pos, &v, &bytes_read) || v > BLOCK_PRESENCE_DONT_HAVE)
-					goto exit;
-				presence->type = (enum BitswapBlockPresenceType)v;
-				pos += bytes_read;
-				break;
-			}
-			default:
-				if (field_type == WIRETYPE_VARINT) {
-					unsigned long long dummy = 0;
-					if (!protobuf_decode_varint(&buffer[pos], buffer_length - pos, &dummy, &bytes_read))
-						goto exit;
-				} else if (field_type == WIRETYPE_LENGTH_DELIMITED) {
-					char* skip = NULL;
-					size_t skip_len = 0;
-					if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, &skip, &skip_len, &bytes_read))
-						goto exit;
-					free(skip);
-				} else if (field_type == WIRETYPE_64BIT) {
-					bytes_read = 8;
-				} else if (field_type == WIRETYPE_32BIT) {
-					bytes_read = 4;
-				} else {
-					goto exit;
-				}
-				if (bytes_read > buffer_length - pos)
-					goto exit;
-				pos += bytes_read;
-				break;
+			if (bytes_read > buffer_length - pos)
+				goto exit;
+			pos += bytes_read;
+			break;
 		}
 	}
 	retVal = 1;
@@ -406,7 +406,7 @@ exit:
  * @returns the newly allocated WantlistEntry
  */
 struct WantlistEntry* ipfs_bitswap_wantlist_entry_new() {
-	struct WantlistEntry* entry = (struct WantlistEntry*) malloc(sizeof(struct WantlistEntry));
+	struct WantlistEntry* entry = (struct WantlistEntry*)malloc(sizeof(struct WantlistEntry));
 	if (entry == NULL)
 		return NULL;
 
@@ -501,7 +501,7 @@ int ipfs_bitswap_wantlist_entry_protobuf_decode(unsigned char* buffer, size_t bu
 
 	entry = *output;
 
-	while(pos < buffer_length) {
+	while (pos < buffer_length) {
 		size_t bytes_read = 0;
 		int field_no;
 		enum WireType field_type;
@@ -509,34 +509,33 @@ int ipfs_bitswap_wantlist_entry_protobuf_decode(unsigned char* buffer, size_t bu
 			goto exit;
 		}
 		pos += bytes_read;
-		switch(field_no) {
-			case (1):
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&entry->block, &entry->block_size, &bytes_read))
-					goto exit;
-				pos += bytes_read;
-				break;
-			case (2):
-				entry->priority = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			case (3):
-				entry->cancel = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			case (4):
-				entry->want_type = (enum BitswapWantType) varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			case (5):
-				entry->send_dont_have = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
-				pos += bytes_read;
-				break;
+		switch (field_no) {
+		case (1):
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&entry->block, &entry->block_size, &bytes_read))
+				goto exit;
+			pos += bytes_read;
+			break;
+		case (2):
+			entry->priority = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+			pos += bytes_read;
+			break;
+		case (3):
+			entry->cancel = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+			pos += bytes_read;
+			break;
+		case (4):
+			entry->want_type = (enum BitswapWantType)varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+			pos += bytes_read;
+			break;
+		case (5):
+			entry->send_dont_have = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+			pos += bytes_read;
+			break;
 		}
-
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (retVal == 0) {
 		if (entry != NULL)
 			free(entry);
@@ -550,7 +549,7 @@ int ipfs_bitswap_wantlist_entry_protobuf_decode(unsigned char* buffer, size_t bu
  * @returns the allocated struct BitswapWantlist
  */
 struct BitswapWantlist* ipfs_bitswap_wantlist_new() {
-	struct BitswapWantlist* list = (struct BitswapWantlist*) malloc(sizeof(struct BitswapWantlist));
+	struct BitswapWantlist* list = (struct BitswapWantlist*)malloc(sizeof(struct BitswapWantlist));
 
 	if (list != NULL) {
 		list->entries = NULL;
@@ -568,9 +567,9 @@ struct BitswapWantlist* ipfs_bitswap_wantlist_new() {
 int ipfs_bitswap_wantlist_free(struct BitswapWantlist* list) {
 	if (list != NULL) {
 		if (list->entries != NULL) {
-			for(int i = 0; i < list->entries->total; i++) {
+			for (int i = 0; i < list->entries->total; i++) {
 				// free each item in the vector
-				struct WantlistEntry* entry = (struct WantlistEntry*) libp2p_utils_vector_get(list->entries, i);
+				struct WantlistEntry* entry = (struct WantlistEntry*)libp2p_utils_vector_get(list->entries, i);
 				ipfs_bitswap_wantlist_entry_free(entry);
 			}
 			libp2p_utils_vector_free(list->entries);
@@ -589,8 +588,8 @@ size_t ipfs_bitswap_wantlist_protobuf_encode_size(struct BitswapWantlist* list) 
 	size_t total = 0;
 	if (list != NULL) {
 		if (list->entries != NULL) {
-			for(int i = 0; i < list->entries->total; i++) {
-				struct WantlistEntry* entry = (struct WantlistEntry*) libp2p_utils_vector_get(list->entries, i);
+			for (int i = 0; i < list->entries->total; i++) {
+				struct WantlistEntry* entry = (struct WantlistEntry*)libp2p_utils_vector_get(list->entries, i);
 				total += ipfs_bitswap_wantlist_entry_protobuf_encode_size(entry);
 			}
 		}
@@ -616,11 +615,11 @@ int ipfs_bitswap_wantlist_protobuf_encode(struct BitswapWantlist* list, unsigned
 	if (list != NULL) {
 		// the vector of entries
 		if (list->entries != NULL) {
-			for(int i = 0; i < list->entries->total; i++) {
-				struct WantlistEntry* entry = (struct WantlistEntry*) libp2p_utils_vector_get(list->entries, i);
+			for (int i = 0; i < list->entries->total; i++) {
+				struct WantlistEntry* entry = (struct WantlistEntry*)libp2p_utils_vector_get(list->entries, i);
 				// protobuf the entry
 				size_t temp_buffer_size = ipfs_bitswap_wantlist_entry_protobuf_encode_size(entry);
-				uint8_t* temp_buffer = (uint8_t*) malloc(temp_buffer_size);
+				uint8_t* temp_buffer = (uint8_t*)malloc(temp_buffer_size);
 				if (temp_buffer == NULL)
 					return 0;
 				if (!ipfs_bitswap_wantlist_entry_protobuf_encode(entry, temp_buffer, temp_buffer_size, &temp_buffer_size)) {
@@ -669,7 +668,7 @@ int ipfs_bitswap_wantlist_protobuf_decode(unsigned char* buffer, size_t buffer_l
 
 	struct BitswapWantlist* list = *output;
 
-	while(pos < buffer_length) {
+	while (pos < buffer_length) {
 		size_t bytes_read = 0;
 		int field_no;
 		enum WireType field_type;
@@ -677,32 +676,32 @@ int ipfs_bitswap_wantlist_protobuf_decode(unsigned char* buffer, size_t buffer_l
 			return 0;
 		}
 		pos += bytes_read;
-		switch(field_no) {
-			case (1): {
-				// a WantlistEntry
-				size_t temp_size = 0;
-				uint8_t* temp = NULL;
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
-					return 0;
-				}
-				struct WantlistEntry* entry = NULL;
-				if (!ipfs_bitswap_wantlist_entry_protobuf_decode(temp, temp_size, &entry)) {
-					free(temp);
-					return 0;
-				}
+		switch (field_no) {
+		case (1): {
+			// a WantlistEntry
+			size_t temp_size = 0;
+			uint8_t* temp = NULL;
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
+				return 0;
+			}
+			struct WantlistEntry* entry = NULL;
+			if (!ipfs_bitswap_wantlist_entry_protobuf_decode(temp, temp_size, &entry)) {
 				free(temp);
-				if (list->entries == NULL) {
-					list->entries = libp2p_utils_vector_new(1);
-				}
-				libp2p_utils_vector_add(list->entries, (void*)entry);
-				pos += bytes_read;
-				break;
+				return 0;
 			}
-			case (2): {
-				list->full = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
-				pos += bytes_read;
-				break;
+			free(temp);
+			if (list->entries == NULL) {
+				list->entries = libp2p_utils_vector_new(1);
 			}
+			libp2p_utils_vector_add(list->entries, (void*)entry);
+			pos += bytes_read;
+			break;
+		}
+		case (2): {
+			list->full = varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+			pos += bytes_read;
+			break;
+		}
 		}
 	}
 
@@ -719,7 +718,7 @@ int ipfs_bitswap_wantlist_protobuf_decode(unsigned char* buffer, size_t buffer_l
  * @returns the allocated struct BitswapMessage
  */
 struct BitswapMessage* ipfs_bitswap_message_new() {
-	struct BitswapMessage* message = (struct BitswapMessage*) malloc(sizeof(struct BitswapMessage));
+	struct BitswapMessage* message = (struct BitswapMessage*)malloc(sizeof(struct BitswapMessage));
 
 	if (message != NULL) {
 		message->blocks = NULL;
@@ -742,17 +741,17 @@ int ipfs_bitswap_message_free(struct BitswapMessage* message) {
 		if (message->blocks != NULL) {
 			// blocks are just byte arrays in bitswap 1.0.0, so throw it in a struct
 			// so it can be put in a vector
-			for(int i = 0; i < message->blocks->total; i++) {
+			for (int i = 0; i < message->blocks->total; i++) {
 				// free each item in the vector
-				struct Block* entry = (struct Block*) libp2p_utils_vector_get(message->blocks, i);
+				struct Block* entry = (struct Block*)libp2p_utils_vector_get(message->blocks, i);
 				ipfs_block_free(entry);
 			}
 			libp2p_utils_vector_free(message->blocks);
 		}
 		if (message->payload != NULL) {
-			for(int i = 0; i < message->payload->total; i++) {
+			for (int i = 0; i < message->payload->total; i++) {
 				// free each item in the vector
-				struct BitswapBlock* entry = (struct BitswapBlock*) libp2p_utils_vector_get(message->payload, i);
+				struct BitswapBlock* entry = (struct BitswapBlock*)libp2p_utils_vector_get(message->payload, i);
 				ipfs_bitswap_block_free(entry);
 			}
 			libp2p_utils_vector_free(message->payload);
@@ -761,8 +760,8 @@ int ipfs_bitswap_message_free(struct BitswapMessage* message) {
 			ipfs_bitswap_wantlist_free(message->wantlist);
 		}
 		if (message->block_presences != NULL) {
-			for(int i = 0; i < message->block_presences->total; i++) {
-				struct BitswapBlockPresence* entry = (struct BitswapBlockPresence*) libp2p_utils_vector_get(message->block_presences, i);
+			for (int i = 0; i < message->block_presences->total; i++) {
+				struct BitswapBlockPresence* entry = (struct BitswapBlockPresence*)libp2p_utils_vector_get(message->block_presences, i);
 				ipfs_bitswap_block_presence_free(entry);
 			}
 			libp2p_utils_vector_free(message->block_presences);
@@ -781,14 +780,14 @@ size_t ipfs_bitswap_message_protobuf_encode_size(const struct BitswapMessage* me
 	size_t total = 0;
 	if (message != NULL) {
 		if (message->blocks != NULL) {
-			for(int i = 0; i < message->blocks->total; i++) {
-				struct Block* entry = (struct Block*) libp2p_utils_vector_get(message->blocks, i);
+			for (int i = 0; i < message->blocks->total; i++) {
+				struct Block* entry = (struct Block*)libp2p_utils_vector_get(message->blocks, i);
 				total += 11 + entry->data_length;
 			}
 		}
 		if (message->payload != NULL) {
-			for(int i = 0; i < message->payload->total; i++) {
-				struct BitswapBlock* entry = (struct BitswapBlock*) libp2p_utils_vector_get(message->payload, i);
+			for (int i = 0; i < message->payload->total; i++) {
+				struct BitswapBlock* entry = (struct BitswapBlock*)libp2p_utils_vector_get(message->payload, i);
 				total += 11 + ipfs_bitswap_message_block_protobuf_size(entry);
 			}
 		}
@@ -796,8 +795,8 @@ size_t ipfs_bitswap_message_protobuf_encode_size(const struct BitswapMessage* me
 			total += ipfs_bitswap_wantlist_protobuf_encode_size(message->wantlist);
 		}
 		if (message->block_presences != NULL) {
-			for(int i = 0; i < message->block_presences->total; i++) {
-				struct BitswapBlockPresence* entry = (struct BitswapBlockPresence*) libp2p_utils_vector_get(message->block_presences, i);
+			for (int i = 0; i < message->block_presences->total; i++) {
+				struct BitswapBlockPresence* entry = (struct BitswapBlockPresence*)libp2p_utils_vector_get(message->block_presences, i);
 				total += 11 + ipfs_bitswap_block_presence_protobuf_encode_size(entry);
 			}
 		}
@@ -822,7 +821,7 @@ int ipfs_bitswap_message_protobuf_encode(const struct BitswapMessage* message, u
 		// the WantList (Bitswap 1.2.0 field 1)
 		if (message->wantlist != NULL) {
 			size_t temp_size = ipfs_bitswap_wantlist_protobuf_encode_size(message->wantlist);
-			uint8_t* temp = (uint8_t*) malloc(temp_size);
+			uint8_t* temp = (uint8_t*)malloc(temp_size);
 			if (temp == NULL) {
 				return 0;
 			}
@@ -839,11 +838,11 @@ int ipfs_bitswap_message_protobuf_encode(const struct BitswapMessage* message, u
 		}
 		// the vector of Blocks that are actually blocks (Bitswap 1.2.0 field 3)
 		if (message->payload != NULL) {
-			for(int i = 0; i < message->payload->total; i++) {
-				struct BitswapBlock* entry = (struct BitswapBlock*) libp2p_utils_vector_get(message->payload, i);
+			for (int i = 0; i < message->payload->total; i++) {
+				struct BitswapBlock* entry = (struct BitswapBlock*)libp2p_utils_vector_get(message->payload, i);
 				// protobuf it
 				size_t temp_size = ipfs_bitswap_message_block_protobuf_size(entry);
-				uint8_t* temp = (uint8_t*) malloc(temp_size);
+				uint8_t* temp = (uint8_t*)malloc(temp_size);
 				if (temp == NULL) {
 					// memory issues
 					return 0;
@@ -863,10 +862,10 @@ int ipfs_bitswap_message_protobuf_encode(const struct BitswapMessage* message, u
 		}
 		// block presences (bitswap 1.2.0 field 4)
 		if (message->block_presences != NULL) {
-			for(int i = 0; i < message->block_presences->total; i++) {
-				struct BitswapBlockPresence* entry = (struct BitswapBlockPresence*) libp2p_utils_vector_get(message->block_presences, i);
+			for (int i = 0; i < message->block_presences->total; i++) {
+				struct BitswapBlockPresence* entry = (struct BitswapBlockPresence*)libp2p_utils_vector_get(message->block_presences, i);
 				size_t temp_size = ipfs_bitswap_block_presence_protobuf_encode_size(entry);
-				uint8_t* temp = (uint8_t*) malloc(temp_size);
+				uint8_t* temp = (uint8_t*)malloc(temp_size);
 				if (temp == NULL)
 					return 0;
 				if (!ipfs_bitswap_block_presence_protobuf_encode(entry, temp, temp_size, &temp_size)) {
@@ -887,7 +886,6 @@ int ipfs_bitswap_message_protobuf_encode(const struct BitswapMessage* message, u
 				return 0;
 			*bytes_written += bytes_used;
 		}
-
 	}
 	return 1;
 }
@@ -908,13 +906,13 @@ int ipfs_bitswap_message_protobuf_decode(const uint8_t* buffer, size_t buffer_le
 	if (buffer_length == 0)
 		return 1;
 
-	*output = (struct BitswapMessage*) ipfs_bitswap_message_new();
+	*output = (struct BitswapMessage*)ipfs_bitswap_message_new();
 	if (*output == NULL)
 		return 0;
 
 	struct BitswapMessage* message = *output;
 
-	while(pos < buffer_length) {
+	while (pos < buffer_length) {
 		size_t bytes_read = 0;
 		int field_no;
 		enum WireType field_type;
@@ -922,79 +920,79 @@ int ipfs_bitswap_message_protobuf_decode(const uint8_t* buffer, size_t buffer_le
 			return 0;
 		}
 		pos += bytes_read;
-		switch(field_no) {
-			case (1): {
-				// a Wantlist (Bitswap 1.2.0 field 1)
-				size_t temp_size = 0;
-				uint8_t* temp = NULL;
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
-					return 0;
-				}
-				if (!ipfs_bitswap_wantlist_protobuf_decode(temp, temp_size, &message->wantlist)) {
-					free(temp);
-					return 0;
-				}
+		switch (field_no) {
+		case (1): {
+			// a Wantlist (Bitswap 1.2.0 field 1)
+			size_t temp_size = 0;
+			uint8_t* temp = NULL;
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
+				return 0;
+			}
+			if (!ipfs_bitswap_wantlist_protobuf_decode(temp, temp_size, &message->wantlist)) {
 				free(temp);
-				pos += bytes_read;
-				break;
+				return 0;
 			}
-			case (2): {
-				// Bitswap 1.0.0 raw blocks field; ignore in 1.2.0
-				size_t temp_size = 0;
-				uint8_t* temp = NULL;
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
-					return 0;
-				}
+			free(temp);
+			pos += bytes_read;
+			break;
+		}
+		case (2): {
+			// Bitswap 1.0.0 raw blocks field; ignore in 1.2.0
+			size_t temp_size = 0;
+			uint8_t* temp = NULL;
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
+				return 0;
+			}
+			free(temp);
+			pos += bytes_read;
+			break;
+		}
+		case (3): {
+			// a Bitswap 1.2.0 payload Block (prefix + data)
+			size_t temp_size = 0;
+			uint8_t* temp = NULL;
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
+				return 0;
+			}
+			struct BitswapBlock* bitswap_block = NULL;
+			if (!ipfs_bitswap_message_block_protobuf_decode(temp, temp_size, &bitswap_block)) {
 				free(temp);
-				pos += bytes_read;
-				break;
+				return 0;
 			}
-			case(3): {
-				// a Bitswap 1.2.0 payload Block (prefix + data)
-				size_t temp_size = 0;
-				uint8_t* temp = NULL;
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
-					return 0;
-				}
-				struct BitswapBlock* bitswap_block = NULL;
-				if (!ipfs_bitswap_message_block_protobuf_decode(temp, temp_size, &bitswap_block)) {
-					free(temp);
-					return 0;
-				}
+			free(temp);
+			if (message->payload == NULL) {
+				message->payload = libp2p_utils_vector_new(1);
+			}
+			libp2p_utils_vector_add(message->payload, (void*)bitswap_block);
+			pos += bytes_read;
+			break;
+		}
+		case (4): {
+			// a BlockPresence (bitswap 1.2.0)
+			size_t temp_size = 0;
+			uint8_t* temp = NULL;
+			if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
+				return 0;
+			}
+			struct BitswapBlockPresence* presence = NULL;
+			if (!ipfs_bitswap_block_presence_protobuf_decode(temp, temp_size, &presence)) {
 				free(temp);
-				if (message->payload == NULL) {
-					message->payload = libp2p_utils_vector_new(1);
-				}
-				libp2p_utils_vector_add(message->payload, (void*)bitswap_block);
-				pos += bytes_read;
-				break;
+				return 0;
 			}
-			case(4): {
-				// a BlockPresence (bitswap 1.2.0)
-				size_t temp_size = 0;
-				uint8_t* temp = NULL;
-				if (!protobuf_decode_length_delimited(&buffer[pos], buffer_length - pos, (char**)&temp, &temp_size, &bytes_read)) {
-					return 0;
-				}
-				struct BitswapBlockPresence* presence = NULL;
-				if (!ipfs_bitswap_block_presence_protobuf_decode(temp, temp_size, &presence)) {
-					free(temp);
-					return 0;
-				}
-				free(temp);
-				if (message->block_presences == NULL) {
-					message->block_presences = libp2p_utils_vector_new(1);
-				}
-				libp2p_utils_vector_add(message->block_presences, (void*)presence);
-				pos += bytes_read;
-				break;
+			free(temp);
+			if (message->block_presences == NULL) {
+				message->block_presences = libp2p_utils_vector_new(1);
 			}
-			case(5): {
-				// pendingBytes (bitswap 1.2.0)
-				message->pending_bytes = (int32_t) varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
-				pos += bytes_read;
-				break;
-			}
+			libp2p_utils_vector_add(message->block_presences, (void*)presence);
+			pos += bytes_read;
+			break;
+		}
+		case (5): {
+			// pendingBytes (bitswap 1.2.0)
+			message->pending_bytes = (int32_t)varint_decode(&buffer[pos], buffer_length - pos, &bytes_read);
+			pos += bytes_read;
+			break;
+		}
 		}
 	}
 
@@ -1019,7 +1017,7 @@ int ipfs_bitswap_message_add_wantlist_items(struct BitswapMessage* message, stru
 		if (message->wantlist->entries == NULL)
 			return 0;
 	}
-	for(int i = 0; i < cids->total; i++) {
+	for (int i = 0; i < cids->total; i++) {
 		struct CidEntry* cidEntry = (struct CidEntry*)libp2p_utils_vector_get(cids, i);
 		if (cidEntry->cancel && cidEntry->cancel_has_been_sent)
 			continue;
@@ -1027,7 +1025,7 @@ int ipfs_bitswap_message_add_wantlist_items(struct BitswapMessage* message, stru
 			continue;
 		struct WantlistEntry* entry = ipfs_bitswap_wantlist_entry_new();
 		entry->block_size = ipfs_cid_to_bytes_size(cidEntry->cid);
-		entry->block = (unsigned char*) malloc(entry->block_size);
+		entry->block = (unsigned char*)malloc(entry->block_size);
 		if (entry->block == NULL) {
 			return 0;
 		}
@@ -1060,7 +1058,7 @@ int ipfs_bitswap_message_add_wantlist_items(struct BitswapMessage* message, stru
 int ipfs_bitswap_message_cancel_cid(struct Libp2pVector* vector, struct Cid* incoming_cid) {
 	if (vector == NULL || incoming_cid == NULL)
 		return 0;
-	for(int i = 0; i < vector->total; i++) {
+	for (int i = 0; i < vector->total; i++) {
 		struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(vector, i);
 		if (entry != NULL && entry->cid != NULL && ipfs_cid_compare(entry->cid, incoming_cid) == 0) {
 			entry->cancel = 1;
@@ -1089,8 +1087,8 @@ int ipfs_bitswap_message_add_blocks(struct BitswapMessage* message, struct Libp2
 			return 0;
 	}
 	int tot_blocks = blocks->total;
-	for(int i = 0; i < tot_blocks; i++) {
-		const struct Block* current = (const struct Block*) libp2p_utils_vector_get(blocks, i);
+	for (int i = 0; i < tot_blocks; i++) {
+		const struct Block* current = (const struct Block*)libp2p_utils_vector_get(blocks, i);
 		struct BitswapBlock* bitswap_block = ipfs_block_to_bitswap_block(current);
 		if (bitswap_block == NULL)
 			return 0;
@@ -1103,5 +1101,3 @@ int ipfs_bitswap_message_add_blocks(struct BitswapMessage* message, struct Libp2
 	}
 	return 1;
 }
-
-

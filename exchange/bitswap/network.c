@@ -23,11 +23,11 @@ extern struct YamuxSession* libp2p_yamux_session_new(struct Libp2pV2Stream* stre
 extern struct Libp2pV2Stream* libp2p_yamux_stream_open(struct YamuxSession* session);
 extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream* stream, const char* protocol);
 extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, char* buffer, size_t max_len);
-extern void libp2p_v2_logger_info(const char *subsystem, const char *format, ...);
-extern void libp2p_v2_logger_error(const char *subsystem, const char *format, ...);
+extern void libp2p_v2_logger_info(const char* subsystem, const char* format, ...);
+extern void libp2p_v2_logger_error(const char* subsystem, const char* format, ...);
 /* v2_listen.h drags in QUIC headers not on this module's include path. */
 struct IpfsNode; /* file-scope: keeps the extern's parameter tag global (gcc-14 errors otherwise) */
-extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, const char *peer_id);
+extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode* node, const char* peer_id);
 extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
 #include "varint.h"
 
@@ -102,60 +102,60 @@ static int bitswap_v2_send_on_session(struct YamuxSession* session, const struct
  */
 
 void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const char* peer_id, struct Stream* stream) {
-    if (context == NULL || peer_id == NULL || peer_id[0] == 0 || stream == NULL)
-        return;
-    pthread_mutex_lock(&context->arrivals_mutex);
-    struct BitswapArrival* slot = NULL;
-    for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
-        if (context->arrivals[i].in_use && strcmp(context->arrivals[i].peer_id, peer_id) == 0) {
-            slot = &context->arrivals[i]; /* refresh existing entry */
-            break;
-        }
-    }
-    if (slot == NULL) {
-        for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
-            if (!context->arrivals[i].in_use) {
-                slot = &context->arrivals[i];
-                break;
-            }
-        }
-    }
-    if (slot == NULL)
-        slot = &context->arrivals[0]; /* full: overwrite the oldest slot */
-    snprintf(slot->peer_id, sizeof(slot->peer_id), "%s", peer_id);
-    slot->stream = stream;
-    slot->in_use = 1;
-    pthread_mutex_unlock(&context->arrivals_mutex);
+	if (context == NULL || peer_id == NULL || peer_id[0] == 0 || stream == NULL)
+		return;
+	pthread_mutex_lock(&context->arrivals_mutex);
+	struct BitswapArrival* slot = NULL;
+	for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
+		if (context->arrivals[i].in_use && strcmp(context->arrivals[i].peer_id, peer_id) == 0) {
+			slot = &context->arrivals[i]; /* refresh existing entry */
+			break;
+		}
+	}
+	if (slot == NULL) {
+		for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
+			if (!context->arrivals[i].in_use) {
+				slot = &context->arrivals[i];
+				break;
+			}
+		}
+	}
+	if (slot == NULL)
+		slot = &context->arrivals[0]; /* full: overwrite the oldest slot */
+	snprintf(slot->peer_id, sizeof(slot->peer_id), "%s", peer_id);
+	slot->stream = stream;
+	slot->in_use = 1;
+	pthread_mutex_unlock(&context->arrivals_mutex);
 }
 
 void ipfs_bitswap_network_unregister_arrival_stream(struct BitswapContext* context, struct Stream* stream) {
-    if (context == NULL || stream == NULL)
-        return;
-    pthread_mutex_lock(&context->arrivals_mutex);
-    for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
-        if (context->arrivals[i].in_use && context->arrivals[i].stream == stream)
-            context->arrivals[i].in_use = 0;
-    }
-    pthread_mutex_unlock(&context->arrivals_mutex);
+	if (context == NULL || stream == NULL)
+		return;
+	pthread_mutex_lock(&context->arrivals_mutex);
+	for (int i = 0; i < BITSWAP_ARRIVAL_MAX; i++) {
+		if (context->arrivals[i].in_use && context->arrivals[i].stream == stream)
+			context->arrivals[i].in_use = 0;
+	}
+	pthread_mutex_unlock(&context->arrivals_mutex);
 }
 
 static int bitswap_write_on_stream(struct Stream* stream, const struct BitswapMessage* message) {
-    size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
-    uint8_t* buf = (uint8_t*)malloc(buf_size);
-    if (buf == NULL)
-        return 0;
-    if (!ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
-        free(buf);
-        return 0;
-    }
-    struct StreamMessage outgoing;
-    outgoing.data = buf;
-    outgoing.data_size = buf_size;
-    /* duck-typed write: legacy multistream streams frame their own way,
+	size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
+	uint8_t* buf = (uint8_t*)malloc(buf_size);
+	if (buf == NULL)
+		return 0;
+	if (!ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
+		free(buf);
+		return 0;
+	}
+	struct StreamMessage outgoing;
+	outgoing.data = buf;
+	outgoing.data_size = buf_size;
+	/* duck-typed write: legacy multistream streams frame their own way,
      * dispatch streams varint-prefix — both honor StreamMessage. */
-    int rc = stream->write(stream->stream_context, &outgoing) > 0;
-    free(buf);
-    return rc;
+	int rc = stream->write(stream->stream_context, &outgoing) > 0;
+	free(buf);
+	return rc;
 }
 
 int ipfs_bitswap_network_send_message(const struct BitswapContext* context, struct Libp2pPeer* peer, const struct BitswapMessage* message) {
@@ -170,9 +170,9 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 		 * Provider records from the public DHT often lead with addrs we
 		 * cannot dial (p2p-circuit relays, webtransport); committing to the
 		 * first parseable addr loses the peer when a later one works. */
-		const char *tcp_ma = NULL;
-		const char *quic_ma = NULL;
-		const char *ws_ma = NULL;
+		const char* tcp_ma = NULL;
+		const char* quic_ma = NULL;
+		const char* ws_ma = NULL;
 		for (struct Libp2pLinkedList* a = peer->addr_head; a != NULL; a = a->next) {
 			struct MultiAddress* ma = (struct MultiAddress*)a->item;
 			if (ma == NULL || ma->string == NULL)
@@ -196,11 +196,14 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 		memcpy(pid, peer->id, pid_len);
 		pid[pid_len] = 0;
 
-		const char *candidates[4];
+		const char* candidates[4];
 		int ncand = 0;
-		if (tcp_ma != NULL) candidates[ncand++] = tcp_ma;
-		if (ws_ma != NULL) candidates[ncand++] = ws_ma;
-		if (quic_ma != NULL) candidates[ncand++] = quic_ma;
+		if (tcp_ma != NULL)
+			candidates[ncand++] = tcp_ma;
+		if (ws_ma != NULL)
+			candidates[ncand++] = ws_ma;
+		if (quic_ma != NULL)
+			candidates[ncand++] = quic_ma;
 		/* Last resort: the head addr whatever its form — dial_cached hits the
 		 * session cache by peer id without parsing the address, so peers
 		 * whose only addr is e.g. an unmaterialized /dns4/ name still reach
@@ -210,10 +213,10 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 			candidates[ncand++] = ((struct MultiAddress*)peer->addr_head->item)->string;
 
 		for (int ci = 0; ci < ncand; ci++) {
-			const char *peer_ma = candidates[ci];
+			const char* peer_ma = candidates[ci];
 			if (strstr(peer_ma, "/quic") != NULL) {
 				libp2p_v2_logger_info("bitswap_network", "send: QUIC branch for peer=%s ma=%s\n", pid, peer_ma);
-				ipfs_v2_stream_bridge_t *bridge = NULL;
+				ipfs_v2_stream_bridge_t* bridge = NULL;
 				/* NOTE: negotiate_protocol appends the trailing newline itself. */
 				int bridge_rc = ipfs_swarm_connect_v2_bridge(peer_ma, "/ipfs/bitswap/1.2.0",
 				                                             &context->ipfsNode->identity->private_key,
@@ -242,7 +245,8 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 
 			struct YamuxSession* session = NULL;
 			if (ipfs_v2_dial_cached(peer_ma, pid,
-			                        &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
+			                        &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 &&
+			    session != NULL) {
 				if (bitswap_v2_send_on_session(session, message))
 					return 1;
 				/* The cached session may be dead — the peer closed it and the
@@ -252,7 +256,8 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 				 * once on a fresh dial. */
 				session = NULL;
 				if (ipfs_v2_dial_fresh(peer_ma, pid,
-				                       &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 && session != NULL) {
+				                       &context->ipfsNode->identity->private_key, context->ipfsNode, &session) == 0 &&
+				    session != NULL) {
 					if (bitswap_v2_send_on_session(session, message))
 						return 1;
 				}
@@ -306,7 +311,7 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	// get a connection to the peer
 	if (peer->connection_type != CONNECTION_TYPE_CONNECTED || peer->sessionContext == NULL) {
 		libp2p_peer_connect(context->ipfsNode->dialer, peer, context->ipfsNode->peerstore, context->ipfsNode->repo->config->datastore, 10);
-		if(peer->connection_type != CONNECTION_TYPE_CONNECTED)
+		if (peer->connection_type != CONNECTION_TYPE_CONNECTED)
 			return 0;
 	}
 	struct Stream* bitswap_stream = peer->sessionContext->bitswap_stream;
@@ -328,7 +333,7 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	}
 	// protobuf the message (Bitswap 1.2.0 messages are length-prefixed by the multistream layer)
 	size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
-	uint8_t* buf = (uint8_t*) malloc(buf_size);
+	uint8_t* buf = (uint8_t*)malloc(buf_size);
 	if (buf == NULL)
 		return 0;
 	if (!ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
@@ -343,7 +348,7 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	{
 		char hex[256];
 		hex[0] = '\0';
-		for (size_t i = 0; i < buf_size && i < sizeof(hex)/3 - 1; i++) {
+		for (size_t i = 0; i < buf_size && i < sizeof(hex) / 3 - 1; i++) {
 			char tmp[4];
 			snprintf(tmp, sizeof(tmp), "%02x ", buf[i]);
 			strncat(hex, tmp, sizeof(hex) - strlen(hex) - 1);
@@ -366,11 +371,11 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
  * @returns true(1) on success, false(0) otherwise
  */
 int ipfs_bitswap_network_adjust_cid_queue_ex(struct Libp2pVector* collection, struct Cid* cid, int cancel,
-                                            enum BitswapWantType want_type, uint8_t send_dont_have) {
+                                             enum BitswapWantType want_type, uint8_t send_dont_have) {
 	if (collection == NULL || cid == NULL)
 		return 0;
 
-	for(int i = 0; i < collection->total; i++) {
+	for (int i = 0; i < collection->total; i++) {
 		struct CidEntry* current = (struct CidEntry*)libp2p_utils_vector_get(collection, i);
 		/* Entries built from malformed stranger messages can carry a NULL
 		 * cid (observed: SIGSEGV here processing inbound block presences
@@ -425,7 +430,7 @@ int ipfs_bitswap_network_handle_block_presence(struct PeerRequest* peer_request,
 	if (presence->type != BLOCK_PRESENCE_HAVE && presence->type != BLOCK_PRESENCE_DONT_HAVE)
 		return 0;
 
-	struct Cid* cid = (struct Cid*) malloc(sizeof(struct Cid));
+	struct Cid* cid = (struct Cid*)malloc(sizeof(struct Cid));
 	if (cid == NULL || !ipfs_cid_cast(presence->cid, presence->cid_size, cid)) {
 		free(cid);
 		return 0;
@@ -475,7 +480,7 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 	// process the message
 	// payload - what we want (Bitswap 1.2.0 prefix+data)
 	if (message->payload != NULL) {
-		for(int i = 0; i < message->payload->total; i++) {
+		for (int i = 0; i < message->payload->total; i++) {
 			struct BitswapBlock* bitswap_block = (struct BitswapBlock*)libp2p_utils_vector_get(message->payload, i);
 			struct Block* blk = ipfs_bitswap_block_to_ipfs_block(bitswap_block);
 			if (blk != NULL) {
@@ -489,7 +494,7 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 		struct Libp2pPeer* presence_peer = libp2p_peerstore_get_or_add_peer_by_id(node->peerstore, (unsigned char*)sessionContext->remote_peer_id, strlen(sessionContext->remote_peer_id));
 		if (presence_peer != NULL) {
 			struct PeerRequest* presence_request = ipfs_peer_request_queue_find_peer(bitswapContext->peerRequestQueue, presence_peer);
-			for(int i = 0; i < message->block_presences->total; i++) {
+			for (int i = 0; i < message->block_presences->total; i++) {
 				struct BitswapBlockPresence* presence_entry = (struct BitswapBlockPresence*)libp2p_utils_vector_get(message->block_presences, i);
 				ipfs_bitswap_network_handle_block_presence(presence_request, presence_entry);
 			}
@@ -522,15 +527,15 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 		libp2p_v2_logger_info("bitswap_network", "wantlist from peer=%s entries=%d queue=%p\n",
 		                      sessionContext->remote_peer_id,
 		                      message->wantlist->entries->total, (void*)peerRequest);
-		for(int i = 0; i < message->wantlist->entries->total; i++) {
-			struct WantlistEntry* entry = (struct WantlistEntry*) libp2p_utils_vector_get(message->wantlist->entries, i);
+		for (int i = 0; i < message->wantlist->entries->total; i++) {
+			struct WantlistEntry* entry = (struct WantlistEntry*)libp2p_utils_vector_get(message->wantlist->entries, i);
 			if (entry == NULL || entry->block == NULL || entry->want_type > WANT_TYPE_HAVE) {
 				libp2p_logger_error("bitswap_network", "Message had invalid wantlist entry\n");
 				ipfs_bitswap_message_free(message);
 				return 0;
 			}
 			// turn the "block" back into a cid
-			struct Cid* cid = (struct Cid*) malloc(sizeof(struct Cid));
+			struct Cid* cid = (struct Cid*)malloc(sizeof(struct Cid));
 			if (cid == NULL || !ipfs_cid_cast(entry->block, entry->block_size, cid) || cid->hash_length == 0) {
 				libp2p_logger_error("bitswap_network", "Message had invalid CID\n");
 				free(cid);
@@ -539,7 +544,7 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 			}
 			/* ipfs_cid_cast points cid->hash into the message buffer, which is freed
 			 * below; own a copy so the queued CID stays valid. */
-			unsigned char* hash_copy = (unsigned char*) malloc(cid->hash_length);
+			unsigned char* hash_copy = (unsigned char*)malloc(cid->hash_length);
 			if (hash_copy == NULL) {
 				free(cid);
 				ipfs_bitswap_message_free(message);

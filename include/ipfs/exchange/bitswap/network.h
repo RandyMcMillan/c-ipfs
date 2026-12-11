@@ -94,7 +94,7 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 
 int ipfs_bitswap_network_adjust_cid_queue(struct Libp2pVector* collection, struct Cid* cid, int cancel);
 int ipfs_bitswap_network_adjust_cid_queue_ex(struct Libp2pVector* collection, struct Cid* cid, int cancel,
-                                            enum BitswapWantType want_type, uint8_t send_dont_have);
+                                             enum BitswapWantType want_type, uint8_t send_dont_have);
 
 /***
  * Apply a Bitswap 1.2.0 remote block-presence announcement to our peer request state.
