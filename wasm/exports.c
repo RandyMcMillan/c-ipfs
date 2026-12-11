@@ -467,13 +467,28 @@ static const char* unixfs_type_name(enum UnixFSDataType t) {
 	return "unknown";
 }
 
+/* IPFS UnixFS blocks are usually DAG-PB nodes wrapping UnixFS.Data; bare
+ * UnixFS.Data is also accepted. Both decoders are strict (no raw-text
+ * false positives). */
+static int wasm_unixfs_decode_block(const uint8_t* block, size_t len, struct UnixFS** out) {
+	if (ipfs_unixfs_protobuf_decode((unsigned char*)block, len, out) && *out != NULL)
+		return 1;
+	struct HashtableNode* node = NULL;
+	if (!ipfs_hashtable_node_protobuf_decode((unsigned char*)block, len, &node) || node == NULL)
+		return 0;
+	int ok = node->data != NULL && node->data_size > 0 &&
+	         ipfs_unixfs_protobuf_decode(node->data, node->data_size, out) && *out != NULL;
+	ipfs_hashtable_node_free(node);
+	return ok;
+}
+
 int cipfs_unixfs_inspect_json(const uint8_t* block, size_t len, char** out, size_t* out_len) {
 	if (block == NULL || out == NULL || out_len == NULL)
 		return 0;
 	*out = NULL;
 	*out_len = 0;
 	struct UnixFS* ufs = NULL;
-	if (!ipfs_unixfs_protobuf_decode((unsigned char*)block, len, &ufs) || ufs == NULL)
+	if (!wasm_unixfs_decode_block(block, len, &ufs))
 		return 0;
 	struct jbuf b = {0};
 	char head[256];
@@ -523,7 +538,7 @@ int cipfs_unixfs_file_bytes(const uint8_t* block, size_t len, uint8_t** out, siz
 	*out = NULL;
 	*out_len = 0;
 	struct UnixFS* ufs = NULL;
-	if (!ipfs_unixfs_protobuf_decode((unsigned char*)block, len, &ufs) || ufs == NULL)
+	if (!wasm_unixfs_decode_block(block, len, &ufs))
 		return 0;
 	if (ufs->data_type == UNIXFS_DIRECTORY || ufs->data_type == UNIXFS_HAMT_SHARD) {
 		ipfs_unixfs_free(ufs);
