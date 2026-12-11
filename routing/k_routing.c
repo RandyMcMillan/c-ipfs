@@ -41,7 +41,7 @@ int ipfs_routing_kademlia_find_providers(struct IpfsRouting* routing, const unsi
 /**
  * Find a peer
  */
-int ipfs_routing_kademlia_find_peer(struct IpfsRouting* routing, const unsigned char* param1, size_t param2, struct Libp2pPeer **result) {
+int ipfs_routing_kademlia_find_peer(struct IpfsRouting* routing, const unsigned char* param1, size_t param2, struct Libp2pPeer** result) {
 	return ipfs_routing_online_find_peer(routing, param1, param2, result);
 }
 
@@ -49,12 +49,23 @@ int ipfs_routing_kademlia_find_peer(struct IpfsRouting* routing, const unsigned 
  * Calling this method notifies the network that this peer can provide this key
  */
 int ipfs_routing_kademlia_reprovide(struct IpfsRouting* routing) {
-	if (!routing || !routing->local_node || !routing->local_node->providerstore) return 0;
+	if (!routing || !routing->local_node || !routing->local_node->providerstore ||
+	    !routing->local_node->identity || !routing->local_node->identity->peer ||
+	    !routing->local_node->identity->peer->id || !routing->Provide)
+		return 0;
 	struct ProviderStore* store = routing->local_node->providerstore;
-	if (!store->provider_entries) return 0;
+	if (!store->provider_entries)
+		return 0;
+	const unsigned char* self_id = (const unsigned char*)routing->local_node->identity->peer->id;
+	size_t self_id_size = routing->local_node->identity->peer->id_size;
+	/* providerstore holds BOTH our own records and remote peers' ADD_PROVIDER
+	 * announcements; re-announcing remote entries would claim we provide CIDs
+	 * we do not hold (and peers now reject those as spoofed). */
 	for (int i = 0; i < store->provider_entries->total; i++) {
 		struct ProviderEntry* entry = (struct ProviderEntry*)libp2p_utils_vector_get(store->provider_entries, i);
-		if (entry && entry->hash && entry->hash_size > 0) {
+		if (entry && entry->hash && entry->hash_size > 0 &&
+		    entry->peer_id_size == (int)self_id_size &&
+		    memcmp(entry->peer_id, self_id, self_id_size) == 0) {
 			routing->Provide(routing, entry->hash, entry->hash_size);
 		}
 	}
@@ -64,7 +75,7 @@ int ipfs_routing_kademlia_reprovide(struct IpfsRouting* routing) {
 int ipfs_routing_kademlia_provide(struct IpfsRouting* routing, const unsigned char* key, size_t key_size) {
 	// Store locally
 	libp2p_providerstore_add(routing->local_node->providerstore, (unsigned char*)key, key_size,
-		(unsigned char*)routing->local_node->identity->peer->id, routing->local_node->identity->peer->id_size);
+	                         (unsigned char*)routing->local_node->identity->peer->id, routing->local_node->identity->peer->id_size);
 
 	/* The wire key must be the FULL multihash (kubo keys provider records on
 	 * it); callers pass cid->hash, a bare 32-byte digest for CIDv0. Lookups
@@ -113,28 +124,10 @@ int ipfs_routing_kademlia_ping(struct IpfsRouting* routing, struct Libp2pPeer* p
 }
 
 int ipfs_routing_kademlia_bootstrap(struct IpfsRouting* routing) {
-	// First do the online bootstrap (connect to bootstrap peers)
-	ipfs_routing_online_bootstrap(routing);
-
-	struct IpfsNode *local_node = routing->local_node;
-	// read the config file and get the bootstrap peers
-	for(int i = 0; i < local_node->repo->config->bootstrap_peers->total; i++) {
-		struct IPFSAddr* ipfs_addr = (struct IPFSAddr*) libp2p_utils_vector_get(local_node->repo->config->bootstrap_peers, i);
-		struct MultiAddress* ma = multiaddress_new_from_string(ipfs_addr->entire_string);
-		char* ptr;
-		if ( (ptr = strstr(ipfs_addr->entire_string, "/ipfs/")) != NULL) {
-			ptr += 6;
-			if (ptr[0] == 'Q' && ptr[1] == 'm') {
-				struct Libp2pPeer* peer = libp2p_peer_new_from_multiaddress(ma);
-				if (peer) {
-					peer->id = ptr;
-					peer->id_size = strlen(ptr);
-					libp2p_peerstore_add_peer(local_node->peerstore, peer);
-				}
-			}
-		}
-	}
-	return 1;
+	/* online_bootstrap already copies bootstrap peer IDs + multiaddrs into
+	 * the peerstore and dials over v2; the old second loop deref'd an
+	 * unchecked multiaddr and stored a borrowed /ipfs/ substring in peer->id. */
+	return ipfs_routing_online_bootstrap(routing);
 }
 
 int ipfs_routing_kademlia_free(struct IpfsRouting* incoming) {
