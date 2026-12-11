@@ -4,6 +4,12 @@
 #include "../routing/test_routing.h" // for test_routing_daemon_start
 #include "libp2p/utils/vector.h"
 #include "libp2p/utils/logger.h"
+#include "libp2p/crypto/sha256.h"
+#include "libp2p/net/stream.h"
+#include "protobuf.h"
+#include "varint.h"
+#include "ipfs/blocks/block.h"
+#include "ipfs/cid/cid.h"
 #include "ipfs/merkledag/merkledag.h" // for block to node conversion
 #include "ipfs/exchange/bitswap/bitswap.h"
 #include "ipfs/exchange/bitswap/message.h"
@@ -290,6 +296,195 @@ exit:
 	if (decoded != NULL)
 		ipfs_bitswap_message_free(decoded);
 	ipfs_bitswap_message_free(message);
+	return retVal;
+}
+
+static int bitswap_test_pb_tag(const uint8_t* buf, size_t remaining, int* field_no, enum WireType* field_type, size_t* used) {
+	if (remaining == 0 || !protobuf_decode_field_and_type(buf, (int)remaining, field_no, field_type, used) || *used == 0 || *used > remaining)
+		return 0;
+	return 1;
+}
+
+static int bitswap_test_top_fields(const uint8_t* buf, size_t len, int* counts, int max_field) {
+	size_t pos = 0;
+	memset(counts, 0, sizeof(int) * max_field);
+	while (pos < len) {
+		size_t used = 0;
+		int field_no = 0;
+		enum WireType wt;
+		if (!bitswap_test_pb_tag(buf + pos, len - pos, &field_no, &wt, &used))
+			return 0;
+		pos += used;
+		if (field_no < 1 || field_no > max_field)
+			return 0;
+		counts[field_no - 1]++;
+		if (wt == WIRETYPE_LENGTH_DELIMITED) {
+			unsigned long long vlen = varint_decode(buf + pos, (int)(len - pos), &used);
+			if (used == 0 || used + vlen > len - pos)
+				return 0;
+			pos += used + (size_t)vlen;
+		} else if (wt == WIRETYPE_VARINT) {
+			varint_decode(buf + pos, (int)(len - pos), &used);
+			if (used == 0)
+				return 0;
+			pos += used;
+		} else {
+			return 0;
+		}
+	}
+	return pos == len;
+}
+
+/**
+ * Bitswap 1.0.0 (field-2 raw blocks) and 1.1.0 (field-3 payload) wire formats:
+ * pre-1.2.0 omits blockPresences, pendingBytes, wantType, and sendDontHave;
+ * 1.0.0 raw blocks decode back to the exact CIDv0 dag-pb block.
+ */
+int test_bitswap_message_100_110_wire() {
+	int retVal = 0;
+	const char* payload_text = "bitswap 1.0 raw dag-pb block payload";
+	size_t payload_len = strlen(payload_text);
+	struct Cid* want_cid = NULL;
+	struct BitswapMessage* message = NULL;
+	struct BitswapMessage* decoded = NULL;
+	uint8_t* buf = NULL;
+
+	unsigned char mh[34] = {0x12, 0x20};
+	if (!libp2p_crypto_hashing_sha256((const uint8_t*)payload_text, payload_len, mh + 2))
+		goto exit;
+	if (!ipfs_cid_from_bytes(mh, sizeof(mh), &want_cid))
+		goto exit;
+
+	message = ipfs_bitswap_message_new();
+	if (message == NULL)
+		goto exit;
+
+	struct Block* blk = ipfs_block_new();
+	if (blk == NULL)
+		goto exit;
+	if (!ipfs_cid_from_bytes(mh, sizeof(mh), &blk->cid)) {
+		ipfs_block_free(blk);
+		goto exit;
+	}
+	blk->data = (unsigned char*)malloc(payload_len);
+	if (blk->data == NULL) {
+		ipfs_block_free(blk);
+		goto exit;
+	}
+	memcpy(blk->data, payload_text, payload_len);
+	blk->data_length = payload_len;
+	struct BitswapBlock* bb = ipfs_block_to_bitswap_block(blk);
+	ipfs_block_free(blk);
+	if (bb == NULL)
+		goto exit;
+
+	message->wantlist = ipfs_bitswap_wantlist_new();
+	if (message->wantlist == NULL) {
+		ipfs_bitswap_block_free(bb);
+		goto exit;
+	}
+	message->wantlist->entries = libp2p_utils_vector_new(1);
+	struct WantlistEntry* we = ipfs_bitswap_wantlist_entry_new();
+	we->block = (unsigned char*)malloc(sizeof(mh));
+	memcpy(we->block, mh, sizeof(mh));
+	we->block_size = sizeof(mh);
+	we->priority = 7;
+	we->want_type = WANT_TYPE_HAVE;
+	we->send_dont_have = 1;
+	libp2p_utils_vector_add(message->wantlist->entries, we);
+
+	message->payload = libp2p_utils_vector_new(1);
+	libp2p_utils_vector_add(message->payload, bb);
+
+	message->block_presences = libp2p_utils_vector_new(1);
+	struct BitswapBlockPresence* bp = ipfs_bitswap_block_presence_new();
+	bp->cid = (unsigned char*)malloc(sizeof(mh));
+	memcpy(bp->cid, mh, sizeof(mh));
+	bp->cid_size = sizeof(mh);
+	bp->type = BLOCK_PRESENCE_HAVE;
+	libp2p_utils_vector_add(message->block_presences, bp);
+	message->pending_bytes = 512;
+
+	/* Protocol id matching is exact (including the trailing newline). */
+	{
+		const char* good[] = {"/ipfs/bitswap/1.0.0\n", "/ipfs/bitswap/1.1.0\n", "/ipfs/bitswap/1.2.0\n"};
+		const char* bad[] = {"/ipfs/bitswap/1.3.0\n", "/ipfs/bitswap/1.2.0", "/ipfs/bitswap/1.2.0\nextra"};
+		for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++) {
+			struct StreamMessage sm = {(uint8_t*)good[i], strlen(good[i]), 0};
+			if (!ipfs_bitswap_can_handle(&sm))
+				goto exit;
+		}
+		for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+			struct StreamMessage sm = {(uint8_t*)bad[i], strlen(bad[i]), 0};
+			if (ipfs_bitswap_can_handle(&sm))
+				goto exit;
+		}
+	}
+
+	for (int version = BITSWAP_VERSION_1_0; version <= BITSWAP_VERSION_1_2; version += 10) {
+		int counts[5] = {0};
+		size_t buf_size = ipfs_bitswap_message_protobuf_encode_size_version(message, version);
+		free(buf);
+		buf = (uint8_t*)malloc(buf_size);
+		if (buf == NULL)
+			goto exit;
+		size_t written = 0;
+		if (!ipfs_bitswap_message_protobuf_encode_version(message, version, buf, buf_size, &written))
+			goto exit;
+		if (!bitswap_test_top_fields(buf, written, counts, 5))
+			goto exit;
+		if (counts[0] != 1 || counts[4] != (version >= BITSWAP_VERSION_1_2 ? 1 : 0))
+			goto exit;
+		if (version == BITSWAP_VERSION_1_0) {
+			if (counts[1] != 1 || counts[2] != 0 || counts[3] != 0)
+				goto exit;
+		} else {
+			if (counts[1] != 0 || counts[2] != 1 || counts[3] != (version >= BITSWAP_VERSION_1_2 ? 1 : 0))
+				goto exit;
+		}
+
+		if (decoded != NULL) {
+			ipfs_bitswap_message_free(decoded);
+			decoded = NULL;
+		}
+		if (!ipfs_bitswap_message_protobuf_decode(buf, written, &decoded))
+			goto exit;
+		if (decoded->wantlist == NULL || decoded->wantlist->entries == NULL || decoded->wantlist->entries->total != 1)
+			goto exit;
+		struct WantlistEntry* dwe = (struct WantlistEntry*)libp2p_utils_vector_get(decoded->wantlist->entries, 0);
+		if (version >= BITSWAP_VERSION_1_2) {
+			if (dwe->want_type != WANT_TYPE_HAVE || dwe->send_dont_have != 1)
+				goto exit;
+			if (decoded->block_presences == NULL || decoded->block_presences->total != 1 || decoded->pending_bytes != 512)
+				goto exit;
+		} else {
+			if (dwe->want_type != WANT_TYPE_BLOCK || dwe->send_dont_have != 0)
+				goto exit;
+			if ((decoded->block_presences != NULL && decoded->block_presences->total != 0) || decoded->pending_bytes != 0)
+				goto exit;
+		}
+		if (decoded->payload == NULL || decoded->payload->total != 1)
+			goto exit;
+		struct BitswapBlock* dbb = (struct BitswapBlock*)libp2p_utils_vector_get(decoded->payload, 0);
+		struct Block* roundtrip = ipfs_bitswap_block_to_ipfs_block(dbb);
+		if (roundtrip == NULL)
+			goto exit;
+		int cid_ok = ipfs_cid_compare(roundtrip->cid, want_cid) == 0 &&
+		             roundtrip->data_length == payload_len &&
+		             memcmp(roundtrip->data, payload_text, payload_len) == 0;
+		ipfs_block_free(roundtrip);
+		if (!cid_ok)
+			goto exit;
+	}
+
+	retVal = 1;
+exit:
+	free(buf);
+	if (decoded != NULL)
+		ipfs_bitswap_message_free(decoded);
+	ipfs_bitswap_message_free(message);
+	if (want_cid != NULL)
+		ipfs_cid_free(want_cid);
 	return retVal;
 }
 

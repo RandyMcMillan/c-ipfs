@@ -76,7 +76,7 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 /** Record the stream a peer's wants arrive on, so the send path can answer
  * on it when the peerstore identity cannot be resolved. Overwrites any
  * earlier entry for the same peer id. */
-void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const char* peer_id, struct Stream* stream);
+void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const char* peer_id, struct Stream* stream, int version);
 
 /** Drop every registry entry pointing at `stream` (dispatch on_close hook —
  * runs before the stream is freed). */
@@ -91,6 +91,7 @@ void ipfs_bitswap_network_unregister_arrival_stream(struct BitswapContext* conte
  * @returns true(1) on success, false(0) otherwise.
  */
 int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struct SessionContext* sessionContext, const uint8_t* bytes, size_t bytes_length);
+int ipfs_bitswap_network_handle_message_ex(const struct IpfsNode* node, const struct SessionContext* sessionContext, const uint8_t* bytes, size_t bytes_length, int version);
 
 int ipfs_bitswap_network_adjust_cid_queue(struct Libp2pVector* collection, struct Cid* cid, int cancel);
 int ipfs_bitswap_network_adjust_cid_queue_ex(struct Libp2pVector* collection, struct Cid* cid, int cancel,

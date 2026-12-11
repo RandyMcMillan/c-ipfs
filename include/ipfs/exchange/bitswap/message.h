@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include "libp2p/utils/vector.h"
 
+#define BITSWAP_VERSION_1_0 100
+#define BITSWAP_VERSION_1_1 110
+#define BITSWAP_VERSION_1_2 120
+
 enum BitswapWantType {
 	WANT_TYPE_BLOCK = 0,
 	WANT_TYPE_HAVE = 1
@@ -143,6 +147,7 @@ size_t ipfs_bitswap_wantlist_entry_protobuf_encode_size(struct WantlistEntry* en
  * @returns true(1) on success, false(0) otherwise
  */
 int ipfs_bitswap_wantlist_entry_protobuf_encode(struct WantlistEntry* entry, unsigned char* buffer, size_t buffer_length, size_t* bytes_written);
+int ipfs_bitswap_wantlist_entry_protobuf_encode_version(struct WantlistEntry* entry, int version, unsigned char* buffer, size_t buffer_length, size_t* bytes_written);
 
 /***
  * Decode a protobuf into a struct WantlistEntry
@@ -172,6 +177,7 @@ int ipfs_bitswap_wantlist_free(struct BitswapWantlist* list);
  * @returns the maximum size of the protobuf'd list
  */
 size_t ipfs_bitswap_wantlist_protobuf_encode_size(struct BitswapWantlist* list);
+size_t ipfs_bitswap_wantlist_protobuf_encode_size_version(struct BitswapWantlist* list, int version);
 
 /***
  * Encode a BitswapWantlist into a protobuf buffer
@@ -182,6 +188,7 @@ size_t ipfs_bitswap_wantlist_protobuf_encode_size(struct BitswapWantlist* list);
  * @returns true(1) on success, otherwise false(0)
  */
 int ipfs_bitswap_wantlist_protobuf_encode(struct BitswapWantlist* list, unsigned char* buffer, size_t buffer_length, size_t* bytes_written);
+int ipfs_bitswap_wantlist_protobuf_encode_version(struct BitswapWantlist* list, int version, unsigned char* buffer, size_t buffer_length, size_t* bytes_written);
 
 /***
  * Decode a Wantlist from a protobuf
@@ -217,6 +224,9 @@ int ipfs_bitswap_message_free(struct BitswapMessage* message);
  */
 size_t ipfs_bitswap_message_protobuf_encode_size(const struct BitswapMessage* message);
 
+/** Version-aware encode size (BITSWAP_VERSION_1_0 / 1_1 / 1_2). */
+size_t ipfs_bitswap_message_protobuf_encode_size_version(const struct BitswapMessage* message, int version);
+
 /***
  * Encode a BitswapMessage into a protobuf buffer
  * @param message the message to encode
@@ -226,6 +236,10 @@ size_t ipfs_bitswap_message_protobuf_encode_size(const struct BitswapMessage* me
  * @returns true(1) on success, otherwise false(0)
  */
 int ipfs_bitswap_message_protobuf_encode(const struct BitswapMessage* message, unsigned char* buffer, size_t buffer_length, size_t* bytes_written);
+
+/** Version-aware encode: 1.0.0 uses field-2 raw blocks; 1.1.0 uses field-3
+ * payload; <1.2.0 omits blockPresences, pendingBytes, wantType, sendDontHave. */
+int ipfs_bitswap_message_protobuf_encode_version(const struct BitswapMessage* message, int version, unsigned char* buffer, size_t buffer_length, size_t* bytes_written);
 
 /***
  * Decode a BitswapMessage from a protobuf

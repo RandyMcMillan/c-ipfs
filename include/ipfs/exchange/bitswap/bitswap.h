@@ -16,6 +16,7 @@
 
 struct Stream; /* arrival registry stores negotiated streams duck-typed */
 
+int ipfs_bitswap_can_handle(const struct StreamMessage* msg);
 struct Libp2pProtocolHandler* ipfs_bitswap_build_protocol_handler(const struct IpfsNode* local_node);
 
 /* Cross-node answer path (2026-12-08 MM finding): wants arrive from v2
@@ -30,6 +31,7 @@ struct Libp2pProtocolHandler* ipfs_bitswap_build_protocol_handler(const struct I
 struct BitswapArrival {
     char peer_id[128];
     struct Stream* stream;
+    int version;
     int in_use;
 };
 

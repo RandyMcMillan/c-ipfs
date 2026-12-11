@@ -133,6 +133,8 @@ struct Libp2pVector* ipfs_node_online_build_protocol_handlers(struct IpfsNode* n
 				"/ipfs/ping/1.0.0",
 				"/ipfs/kad/1.0.0",
 				"/ipfs/bitswap/1.2.0",
+				"/ipfs/bitswap/1.1.0",
+				"/ipfs/bitswap/1.0.0",
 				"/nostr/1.0.0",
 			};
 			identify->Protocols = (char**)calloc(sizeof(served) / sizeof(served[0]) + 1, sizeof(char*));

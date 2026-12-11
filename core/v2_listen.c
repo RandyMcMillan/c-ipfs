@@ -18,6 +18,7 @@
 #include "libp2p/identify/identify.h"
 #include "libp2p/identify/identify_v2.h"
 #include "libp2p/identify/identify_v2_ipfs.h"
+#include "libp2p/net/protocol.h"
 #include "libp2p/net/tcp.h"
 #include "libp2p/peer/peerstore.h"
 #include "libp2p/utils/linked_list.h"
@@ -170,38 +171,111 @@ void ipfs_v2_listen_goaway_all(void)
     pthread_mutex_unlock(&g_v2_sessions_lock);
 }
 
-int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
+static int v2_read_multistream_header(struct Libp2pV2Stream *stream)
 {
-    if (!stream || !protocol || maxlen == 0)
-        return 0;
-
     char msg[256];
-
-    /* Read and echo /multistream/1.0.0 header (preserve trailing newline). */
     if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
         return 0;
     if (strcmp(msg, "/multistream/1.0.0\n") != 0)
         return 0;
-    if (!libp2p_net_multistream_write_protocol(stream, "/multistream/1.0.0\n"))
-        return 0;
+    return libp2p_net_multistream_write_protocol(stream, "/multistream/1.0.0\n");
+}
 
-    /* Read protocol proposal. */
+static int v2_read_proposal(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
+{
+    char msg[256];
     if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
         return 0;
 
     size_t len = strlen(msg);
     if (len > 0 && msg[len - 1] == '\n')
-        msg[len - 1] = '\0';
-
-    /* Confirm the protocol so the initiator can proceed. */
-    char confirm[256];
-    snprintf(confirm, sizeof(confirm), "%s\n", msg);
-    if (!libp2p_net_multistream_write_protocol(stream, confirm))
+        msg[--len] = '\0';
+    /* Never truncate a proposal into the prefix of a supported id. */
+    if (len >= maxlen)
         return 0;
-
-    strncpy(protocol, msg, maxlen - 1);
-    protocol[maxlen - 1] = '\0';
+    memcpy(protocol, msg, len + 1);
     return 1;
+}
+
+int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream *stream, char *protocol, size_t maxlen)
+{
+    if (!stream || !protocol || maxlen == 0)
+        return 0;
+    if (!v2_read_multistream_header(stream))
+        return 0;
+    return v2_read_proposal(stream, protocol, maxlen);
+}
+
+int ipfs_v2_listen_ack_protocol(struct Libp2pV2Stream *stream, const char *protocol)
+{
+    if (!stream || !protocol)
+        return 0;
+    char confirm[256];
+    int n = snprintf(confirm, sizeof(confirm), "%s\n", protocol);
+    if (n <= 0 || (size_t)n >= sizeof(confirm))
+        return 0;
+    return libp2p_net_multistream_write_protocol(stream, confirm);
+}
+
+int ipfs_v2_listen_protocol_supported(struct IpfsNode *node, const char *protocol)
+{
+    if (node == NULL || protocol == NULL || protocol[0] == '\0')
+        return 0;
+    /* Several v1 CanHandle predicates match loose prefixes (e.g. any
+     * "/ipfs/kad..."); gate on the exact ids the v2 dispatcher serves. */
+    static const char *served[] = {
+        "/ipfs/id/1.0.0",
+        "/ipfs/id/push/1.0.0",
+        "/ipfs/ping/1.0.0",
+        "/ipfs/kad/1.0.0",
+        "/ipfs/bitswap/1.2.0",
+        "/ipfs/bitswap/1.1.0",
+        "/ipfs/bitswap/1.0.0",
+        "/meshsub/1.1.0",
+        "/nostr/1.0.0",
+        "/libp2p/circuit/relay/0.2.0/hop",
+        "/libp2p/circuit/relay/0.2.0/stop",
+        "/libp2p/autonat/1.0.0",
+        "/libp2p/dcutr",
+    };
+    int known = 0;
+    for (size_t i = 0; i < sizeof(served) / sizeof(served[0]); i++) {
+        if (strcmp(protocol, served[i]) == 0) {
+            known = 1;
+            break;
+        }
+    }
+    if (!known)
+        return 0;
+    char line[160];
+    int n = snprintf(line, sizeof(line), "%s\n", protocol);
+    if (n <= 0 || (size_t)n >= sizeof(line))
+        return 0;
+    return libp2p_protocol_get_handler(node->protocol_handlers, line) != NULL;
+}
+
+int ipfs_v2_listen_negotiate_protocol(struct Libp2pV2Stream *stream, struct IpfsNode *node,
+                                      const char *only_protocol, char *protocol, size_t maxlen)
+{
+    if (!stream || !protocol || maxlen == 0)
+        return 0;
+    if (!v2_read_multistream_header(stream))
+        return 0;
+    /* multistream-select 1.0.0 lets the initiator try the next candidate on
+     * the same stream after "na\n" (e.g. /tls -> /noise, bitswap 1.2 -> 1.1). */
+    for (int tries = 0; tries < 4; tries++) {
+        if (!v2_read_proposal(stream, protocol, maxlen))
+            return 0;
+        int supported = only_protocol != NULL
+                            ? strcmp(protocol, only_protocol) == 0
+                            : ipfs_v2_listen_protocol_supported(node, protocol);
+        if (supported)
+            return ipfs_v2_listen_ack_protocol(stream, protocol);
+        libp2p_v2_logger_info("v2-listen", "Rejecting unsupported protocol %s with na\n", protocol);
+        if (!libp2p_net_multistream_write_protocol(stream, "na\n"))
+            return 0;
+    }
+    return 0;
 }
 
 /* Sign callback for the identify signed peer record: RSA over the identity. */
@@ -630,8 +704,8 @@ static void *ipfs_v2_listen_session_thread(void *arg)
             break;
 
         char protocol[128];
-        if (!ipfs_v2_listen_read_protocol(stream, protocol, sizeof(protocol))) {
-            libp2p_logger_error("v2_listen", "Failed to read protocol on new stream\n");
+        if (!ipfs_v2_listen_negotiate_protocol(stream, local_node, NULL, protocol, sizeof(protocol))) {
+            libp2p_logger_error("v2_listen", "Failed to negotiate protocol on new stream\n");
             stream->close(stream);
             continue;
         }
@@ -789,8 +863,8 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener *listener, struct Ipf
         }
 
         char protocol[128];
-        if (!ipfs_v2_listen_read_protocol(inbound, protocol, sizeof(protocol))) {
-            libp2p_v2_logger_error("v2-quic-listen", "Failed to read inbound protocol\n");
+        if (!ipfs_v2_listen_negotiate_protocol(inbound, local_node, NULL, protocol, sizeof(protocol))) {
+            libp2p_v2_logger_error("v2-quic-listen", "Failed to negotiate inbound protocol\n");
             inbound->close(inbound);
             continue;
         }
@@ -934,12 +1008,12 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream *conn_stream, struct Ipf
     }
     libp2p_logger_info("v2_listen", "Noise handshake completed on inbound stream\n");
 
-    /* 2b. Muxer negotiation over the secure channel: the dialer runs
-     * multistream-select here (header, then /yamux/1.0.0 proposal). Echo
-     * both before starting the server-side yamux session. */
-    char muxer_protocol[128];
-    if (!ipfs_v2_listen_read_protocol(noise_stream, muxer_protocol, sizeof(muxer_protocol)) ||
-        strcmp(muxer_protocol, "/yamux/1.0.0") != 0) {
+    /* 2b. Muxer negotiation over the secure channel: multistream-select
+     * (header, then proposals; unsupported muxers get "na\n" so the dialer
+     * can fall back to /yamux/1.0.0 on the same secure stream). */
+    char muxer_protocol[128] = {0};
+    if (!ipfs_v2_listen_negotiate_protocol(noise_stream, NULL, "/yamux/1.0.0",
+                                           muxer_protocol, sizeof(muxer_protocol))) {
         libp2p_logger_error("v2_listen", "Muxer negotiation failed on inbound stream (got %s)\n",
                             muxer_protocol);
         noise_stream->close(noise_stream);

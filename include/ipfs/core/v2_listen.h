@@ -59,9 +59,23 @@ void ipfs_v2_dcutr_autotrigger_start(struct YamuxSession *session, struct IpfsNo
                                      const char *peer_id);
 #endif
 
-/** Multistream negotiation on an already-secured v2 stream (header echo +
- * proposal echo); returns the negotiated protocol without the newline. */
+/** Multistream header echo + single proposal read on an already-secured v2
+ * stream (no protocol ack); returns the proposal without the newline. */
 int ipfs_v2_listen_read_protocol(struct Libp2pV2Stream* stream, char* protocol, size_t maxlen);
+
+/** Confirm a negotiated protocol id (writes "<protocol>\n"). */
+int ipfs_v2_listen_ack_protocol(struct Libp2pV2Stream* stream, const char* protocol);
+
+/** True iff `protocol` (without trailing newline) is one of the exact ids
+ * served by this node's v2 dispatcher. */
+int ipfs_v2_listen_protocol_supported(struct IpfsNode* node, const char* protocol);
+
+/** Full multistream-select responder: echoes the header, answers "na\n" to
+ * unsupported proposals (up to 4 tries so the initiator can fall back on the
+ * same stream), and acks the first supported one. When `only_protocol` is
+ * non-NULL only that id is accepted (used for muxer negotiation). */
+int ipfs_v2_listen_negotiate_protocol(struct Libp2pV2Stream* stream, struct IpfsNode* node,
+                                      const char* only_protocol, char* protocol, size_t maxlen);
 
 /** Send our Identify response (pubkey, listen addrs, protocols, versions).
  * observed_addr (a multiaddr string) is advertised as field 4 (observedAddr) —

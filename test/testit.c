@@ -123,6 +123,7 @@ int build_test_collection() {
 	add_test("test_wantlist_queue_done_processing_lifecycle", test_wantlist_queue_done_processing_lifecycle, 1);
 	add_test("test_bitswap_message_120", test_bitswap_message_120, 1);
 	add_test("test_bitswap_wantlist_wire_defaults", test_bitswap_wantlist_wire_defaults, 1);
+	add_test("test_bitswap_message_100_110_wire", test_bitswap_message_100_110_wire, 1);
 	add_test("test_bitswap_retrieve_file", test_bitswap_retrieve_file, 1);
 	add_test("test_bitswap_retrieve_file_known_remote", test_bitswap_retrieve_file_known_remote, 0);
 	add_test("test_bitswap_retrieve_file_remote", test_bitswap_retrieve_file_remote, 0);           // timing-sensitive multi-node; often hangs

@@ -785,7 +785,7 @@ static void* v2_cached_accept_thread(void* arg) {
             break;
 
         char protocol[128];
-        if (!ipfs_v2_listen_read_protocol(stream, protocol, sizeof(protocol))) {
+        if (!ipfs_v2_listen_negotiate_protocol(stream, a->node, NULL, protocol, sizeof(protocol))) {
             stream->close(stream);
             continue;
         }

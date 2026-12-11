@@ -31,26 +31,23 @@ int ipfs_v2_dispatch_set_on_close(struct Stream* stream, ipfs_v2_dispatch_on_clo
 #include "ipfs/exchange/bitswap/peer_request_queue.h"
 #include "ipfs/exchange/bitswap/want_manager.h"
 
+static int bitswap_version_from_line(const uint8_t* data, size_t size) {
+	if (data == NULL || size != 20 || memcmp(data, "/ipfs/bitswap/1.", 16) != 0 || data[19] != '\n')
+		return 0;
+	if (data[16] == '0' && data[17] == '.' && data[18] == '0')
+		return BITSWAP_VERSION_1_0;
+	if (data[16] == '1' && data[17] == '.' && data[18] == '0')
+		return BITSWAP_VERSION_1_1;
+	if (data[16] == '2' && data[17] == '.' && data[18] == '0')
+		return BITSWAP_VERSION_1_2;
+	return 0;
+}
+
 int ipfs_bitswap_can_handle(const struct StreamMessage* msg) {
 	fprintf(stderr, "[BITSWAP_CAN_HANDLE] data_size=%zu first=%02x\n", msg ? msg->data_size : 0, (msg && msg->data_size > 0) ? msg->data[0] : 0);
 	if (msg == NULL || msg->data == NULL || msg->data_size == 0)
 		return 0;
-	char* result = strnstr((char*)msg->data, "/ipfs/bitswap", msg->data_size);
-	if (result == NULL || result != (char*)msg->data) {
-		// Temporary debug: log non-matching messages that might be raw Bitswap protobufs.
-		if (msg->data_size > 0 && msg->data[0] != '/' && msg->data_size < 128) {
-			char hex[256];
-			hex[0] = '\0';
-			for (size_t i = 0; i < msg->data_size && i < sizeof(hex) / 3 - 1; i++) {
-				char tmp[4];
-				snprintf(tmp, sizeof(tmp), "%02x ", msg->data[i]);
-				strncat(hex, tmp, sizeof(hex) - strlen(hex) - 1);
-			}
-			fprintf(stderr, "[bitswap_can_handle] non-protocol msg (%zu bytes): %s\n", msg->data_size, hex);
-		}
-		return 0;
-	}
-	return 1;
+	return bitswap_version_from_line(msg->data, msg->data_size) != 0;
 }
 
 int ipfs_bitswap_shutdown_handler(void* context) {
@@ -73,14 +70,15 @@ static void bitswap_arrival_stream_closing(struct Stream* stream, void* user) {
  * the entry follows the stream the peer is actually using. */
 static void bitswap_maybe_register_arrival(const struct IpfsNode* local_node,
                                            const struct SessionContext* session_context,
-                                           struct Stream* stream) {
+                                           struct Stream* stream,
+                                           int version) {
 	if (stream == NULL || session_context == NULL ||
 	    session_context->remote_peer_id == NULL || session_context->remote_peer_id[0] == 0 ||
 	    local_node == NULL || local_node->exchange == NULL)
 		return;
 	struct BitswapContext* bc = (struct BitswapContext*)local_node->exchange->exchangeContext;
 	if (bc != NULL && ipfs_v2_dispatch_set_on_close(stream, bitswap_arrival_stream_closing, bc))
-		ipfs_bitswap_network_register_arrival(bc, session_context->remote_peer_id, stream);
+		ipfs_bitswap_network_register_arrival(bc, session_context->remote_peer_id, stream, version);
 }
 
 /***
@@ -108,30 +106,35 @@ int ipfs_bitswap_handle_message(const struct StreamMessage* msg, struct Stream* 
 		}
 	}
 
-	// If this is the protocol id proposal, ack it and then consume the remaining
-	// Bitswap messages on this stream.
-	if (msg->data_size >= 14 && strncmp((char*)msg->data, "/ipfs/bitswap/", 14) == 0) {
+	// If this is the protocol id proposal, ack the negotiated version and then
+	// consume the remaining Bitswap messages on this stream.
+	int stream_version = BITSWAP_VERSION_1_2;
+	int proposed = bitswap_version_from_line(msg->data, msg->data_size);
+	if (proposed != 0) {
+		stream_version = proposed;
 		struct StreamMessage ack;
-		ack.data = (uint8_t*)"/ipfs/bitswap/1.2.0\n";
-		ack.data_size = 20;
+		ack.data = (uint8_t*)msg->data;
+		ack.data_size = msg->data_size;
 		stream->write(stream->stream_context, &ack);
 	} else {
-		bitswap_maybe_register_arrival(local_node, session_context, stream);
-		ipfs_bitswap_network_handle_message(local_node, session_context, msg->data, msg->data_size);
+		bitswap_maybe_register_arrival(local_node, session_context, stream, stream_version);
+		ipfs_bitswap_network_handle_message_ex(local_node, session_context, msg->data, msg->data_size, stream_version);
 	}
 
 	// Continue reading Bitswap messages until the stream closes or times out.
 	struct StreamMessage* next = NULL;
 	while (stream->read(stream->stream_context, &next, 5) && next != NULL) {
-		if (next->data_size >= 14 && strncmp((char*)next->data, "/ipfs/bitswap/", 14) == 0) {
+		proposed = bitswap_version_from_line(next->data, next->data_size);
+		if (proposed != 0) {
 			// protocol re-negotiation on the same stream; ack and continue
+			stream_version = proposed;
 			struct StreamMessage ack;
-			ack.data = (uint8_t*)"/ipfs/bitswap/1.2.0\n";
-			ack.data_size = 20;
+			ack.data = (uint8_t*)next->data;
+			ack.data_size = next->data_size;
 			stream->write(stream->stream_context, &ack);
 		} else {
-			bitswap_maybe_register_arrival(local_node, session_context, stream);
-			ipfs_bitswap_network_handle_message(local_node, session_context, next->data, next->data_size);
+			bitswap_maybe_register_arrival(local_node, session_context, stream, stream_version);
+			ipfs_bitswap_network_handle_message_ex(local_node, session_context, next->data, next->data_size, stream_version);
 		}
 		libp2p_stream_message_free(next);
 		next = NULL;

@@ -31,7 +31,15 @@ extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode* node, c
 extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
 #include "varint.h"
 
-static int bitswap_v2_negotiate(struct Libp2pV2Stream* stream) {
+static int bitswap_v2_negotiate(struct Libp2pV2Stream* stream, int* version) {
+	static const struct {
+		const char* id;
+		int version;
+	} candidates[] = {
+		{"/ipfs/bitswap/1.2.0\n", BITSWAP_VERSION_1_2},
+		{"/ipfs/bitswap/1.1.0\n", BITSWAP_VERSION_1_1},
+		{"/ipfs/bitswap/1.0.0\n", BITSWAP_VERSION_1_0},
+	};
 	char msg[256];
 	if (!libp2p_net_multistream_write_protocol(stream, "/multistream/1.0.0\n"))
 		return 0;
@@ -39,11 +47,19 @@ static int bitswap_v2_negotiate(struct Libp2pV2Stream* stream) {
 		return 0;
 	if (strcmp(msg, "/multistream/1.0.0\n") != 0)
 		return 0;
-	if (!libp2p_net_multistream_write_protocol(stream, "/ipfs/bitswap/1.2.0\n"))
-		return 0;
-	if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
-		return 0;
-	return strcmp(msg, "/ipfs/bitswap/1.2.0\n") == 0;
+	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+		if (!libp2p_net_multistream_write_protocol(stream, candidates[i].id))
+			return 0;
+		if (!libp2p_net_multistream_read_protocol(stream, msg, sizeof(msg)))
+			return 0;
+		if (strcmp(msg, candidates[i].id) == 0) {
+			*version = candidates[i].version;
+			return 1;
+		}
+		if (strcmp(msg, "na\n") != 0)
+			return 0;
+	}
+	return 0;
 }
 
 /* Open a bitswap stream on an established v2 session and msgio-frame the
@@ -53,10 +69,11 @@ static int bitswap_v2_send_on_session(struct YamuxSession* session, const struct
 	if (s == NULL)
 		return 0;
 	int ok = 0;
-	if (bitswap_v2_negotiate(s)) {
-		size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
+	int version = BITSWAP_VERSION_1_2;
+	if (bitswap_v2_negotiate(s, &version)) {
+		size_t buf_size = ipfs_bitswap_message_protobuf_encode_size_version(message, version);
 		uint8_t* buf = (uint8_t*)malloc(buf_size);
-		if (buf != NULL && ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
+		if (buf != NULL && ipfs_bitswap_message_protobuf_encode_version(message, version, buf, buf_size, &buf_size)) {
 			uint8_t prefix[12];
 			size_t prefix_len = 0;
 			varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
@@ -101,7 +118,7 @@ static int bitswap_v2_send_on_session(struct YamuxSession* session, const struct
  * the last-resort answer path writes the response THERE.
  */
 
-void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const char* peer_id, struct Stream* stream) {
+void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const char* peer_id, struct Stream* stream, int version) {
 	if (context == NULL || peer_id == NULL || peer_id[0] == 0 || stream == NULL)
 		return;
 	pthread_mutex_lock(&context->arrivals_mutex);
@@ -124,6 +141,7 @@ void ipfs_bitswap_network_register_arrival(struct BitswapContext* context, const
 		slot = &context->arrivals[0]; /* full: overwrite the oldest slot */
 	snprintf(slot->peer_id, sizeof(slot->peer_id), "%s", peer_id);
 	slot->stream = stream;
+	slot->version = version;
 	slot->in_use = 1;
 	pthread_mutex_unlock(&context->arrivals_mutex);
 }
@@ -139,12 +157,12 @@ void ipfs_bitswap_network_unregister_arrival_stream(struct BitswapContext* conte
 	pthread_mutex_unlock(&context->arrivals_mutex);
 }
 
-static int bitswap_write_on_stream(struct Stream* stream, const struct BitswapMessage* message) {
-	size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
+static int bitswap_write_on_stream(struct Stream* stream, const struct BitswapMessage* message, int version) {
+	size_t buf_size = ipfs_bitswap_message_protobuf_encode_size_version(message, version);
 	uint8_t* buf = (uint8_t*)malloc(buf_size);
 	if (buf == NULL)
 		return 0;
-	if (!ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
+	if (!ipfs_bitswap_message_protobuf_encode_version(message, version, buf, buf_size, &buf_size)) {
 		free(buf);
 		return 0;
 	}
@@ -212,32 +230,44 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 		    ((struct MultiAddress*)peer->addr_head->item)->string != NULL)
 			candidates[ncand++] = ((struct MultiAddress*)peer->addr_head->item)->string;
 
+		static const struct {
+			const char* id;
+			int version;
+		} quic_protocols[] = {
+			{"/ipfs/bitswap/1.2.0", BITSWAP_VERSION_1_2},
+			{"/ipfs/bitswap/1.1.0", BITSWAP_VERSION_1_1},
+			{"/ipfs/bitswap/1.0.0", BITSWAP_VERSION_1_0},
+		};
 		for (int ci = 0; ci < ncand; ci++) {
 			const char* peer_ma = candidates[ci];
 			if (strstr(peer_ma, "/quic") != NULL) {
 				libp2p_v2_logger_info("bitswap_network", "send: QUIC branch for peer=%s ma=%s\n", pid, peer_ma);
-				ipfs_v2_stream_bridge_t* bridge = NULL;
-				/* NOTE: negotiate_protocol appends the trailing newline itself. */
-				int bridge_rc = ipfs_swarm_connect_v2_bridge(peer_ma, "/ipfs/bitswap/1.2.0",
-				                                             &context->ipfsNode->identity->private_key,
-				                                             &bridge);
-				libp2p_v2_logger_info("bitswap_network", "send: bridge dial rc=%d bridge=%p\n", bridge_rc, (void*)bridge);
-				if (bridge_rc == 0 && bridge != NULL) {
-					size_t buf_size = ipfs_bitswap_message_protobuf_encode_size(message);
-					uint8_t* buf = (uint8_t*)malloc(buf_size);
-					if (buf != NULL && ipfs_bitswap_message_protobuf_encode(message, buf, buf_size, &buf_size)) {
-						uint8_t prefix[12];
-						size_t prefix_len = 0;
-						varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
-						ssize_t w1 = ipfs_v2_stream_write(bridge, prefix, prefix_len);
-						ssize_t w2 = (w1 == (ssize_t)prefix_len) ? ipfs_v2_stream_write(bridge, buf, buf_size) : -1;
-						free(buf);
-						ipfs_v2_stream_free(bridge);
-						if (w2 == (ssize_t)buf_size)
-							return 1;
-					} else {
-						free(buf);
-						ipfs_v2_stream_free(bridge);
+				for (size_t qi = 0; qi < sizeof(quic_protocols) / sizeof(quic_protocols[0]); qi++) {
+					ipfs_v2_stream_bridge_t* bridge = NULL;
+					/* NOTE: negotiate_protocol appends the trailing newline itself. */
+					int bridge_rc = ipfs_swarm_connect_v2_bridge(peer_ma, quic_protocols[qi].id,
+					                                             &context->ipfsNode->identity->private_key,
+					                                             &bridge);
+					libp2p_v2_logger_info("bitswap_network", "send: bridge dial (%s) rc=%d bridge=%p\n",
+					                      quic_protocols[qi].id, bridge_rc, (void*)bridge);
+					if (bridge_rc == 0 && bridge != NULL) {
+						int version = quic_protocols[qi].version;
+						size_t buf_size = ipfs_bitswap_message_protobuf_encode_size_version(message, version);
+						uint8_t* buf = (uint8_t*)malloc(buf_size);
+						if (buf != NULL && ipfs_bitswap_message_protobuf_encode_version(message, version, buf, buf_size, &buf_size)) {
+							uint8_t prefix[12];
+							size_t prefix_len = 0;
+							varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
+							ssize_t w1 = ipfs_v2_stream_write(bridge, prefix, prefix_len);
+							ssize_t w2 = (w1 == (ssize_t)prefix_len) ? ipfs_v2_stream_write(bridge, buf, buf_size) : -1;
+							free(buf);
+							ipfs_v2_stream_free(bridge);
+							if (w2 == (ssize_t)buf_size)
+								return 1;
+						} else {
+							free(buf);
+							ipfs_v2_stream_free(bridge);
+						}
 					}
 				}
 				continue; /* try the next address class */
@@ -299,8 +329,9 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 		for (int i = 0; i < BITSWAP_ARRIVAL_MAX && !answered; i++) {
 			const struct BitswapArrival* a = &context->arrivals[i];
 			if (a->in_use && strcmp(a->peer_id, want_pid) == 0 && a->stream != NULL) {
-				DBG_SCOPE("bitswap_network", "send: answering %s on the arrival stream\n", want_pid);
-				answered = bitswap_write_on_stream(a->stream, message);
+				DBG_SCOPE("bitswap_network", "send: answering %s (bitswap v%d) on the arrival stream\n",
+				          want_pid, a->version);
+				answered = bitswap_write_on_stream(a->stream, message, a->version);
 			}
 		}
 		pthread_mutex_unlock(&context->arrivals_mutex);
@@ -470,7 +501,11 @@ int ipfs_bitswap_network_handle_block_presence(struct PeerRequest* peer_request,
  * @returns true(1) on success, false(0) otherwise.
  */
 int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struct SessionContext* sessionContext, const uint8_t* bytes, size_t bytes_length) {
-	fprintf(stderr, "[BITSWAP_NETWORK_HANDLE_MESSAGE] bytes_length=%zu first=%02x\n", bytes_length, bytes_length > 0 ? bytes[0] : 0);
+	return ipfs_bitswap_network_handle_message_ex(node, sessionContext, bytes, bytes_length, BITSWAP_VERSION_1_2);
+}
+
+int ipfs_bitswap_network_handle_message_ex(const struct IpfsNode* node, const struct SessionContext* sessionContext, const uint8_t* bytes, size_t bytes_length, int version) {
+	fprintf(stderr, "[BITSWAP_NETWORK_HANDLE_MESSAGE] bytes_length=%zu first=%02x version=%d\n", bytes_length, bytes_length > 0 ? bytes[0] : 0, version);
 	struct BitswapContext* bitswapContext = (struct BitswapContext*)node->exchange->exchangeContext;
 	// un-protobuf the message
 	struct BitswapMessage* message = NULL;
@@ -478,7 +513,8 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 		DBG_SCOPE("bitswap_network", "protobuf decode failed (%zu bytes)\n", bytes_length);
 		return 0;
 	}
-	DBG_SCOPE("bitswap_network", "decoded: payload=%d presences=%d wantlist_entries=%d remote_peer=%s\n",
+	DBG_SCOPE("bitswap_network", "decoded: version=%d payload=%d presences=%d wantlist_entries=%d remote_peer=%s\n",
+	          version,
 	          message && message->payload ? (int)message->payload->total : -1,
 	          message && message->block_presences ? (int)message->block_presences->total : -1,
 	          message && message->wantlist && message->wantlist->entries ? (int)message->wantlist->entries->total : -1,
