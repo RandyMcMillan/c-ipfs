@@ -235,3 +235,56 @@ exit:
 	ipfs_fractal_manifest_free(m);
 	return ok;
 }
+
+/* Regression (32 MiB WAN benchmark segfault): internal nodes above
+ * IPFS_FRACTAL_MAX_LEAF_SIZE (16 MiB) must parse from JSON, and a field
+ * error before left/right/parity must reject cleanly without NULL deref. */
+int test_fractal_large_internal_nodes_json_roundtrip(void) {
+	const size_t len = (size_t)IPFS_FRACTAL_MAX_LEAF_SIZE + 65536u;
+	uint8_t* buf = NULL;
+	struct IpfsFractalManifest* m = NULL;
+	struct IpfsFractalManifest* parsed = NULL;
+	char* json = NULL;
+	int ok = 0;
+
+	buf = (uint8_t*)malloc(len);
+	FRACTAL_CHECK(buf != NULL);
+	for (size_t i = 0; i < len; i++)
+		buf[i] = (uint8_t)((i >> 8) ^ (i * 29u));
+	FRACTAL_CHECK(ipfs_fractal_packetize(buf, len, 65536, &m));
+	struct IpfsFractalSlice* root = ipfs_fractal_find_slice(m, m->root_id);
+	FRACTAL_CHECK(root != NULL && root->stored_length > IPFS_FRACTAL_MAX_LEAF_SIZE);
+	FRACTAL_CHECK(ipfs_fractal_manifest_to_json(m, &json));
+	FRACTAL_CHECK(ipfs_fractal_manifest_from_json(json, &parsed));
+	for (size_t i = 0; i < m->slice_count; i++) {
+		struct IpfsFractalSlice* src = &m->slices[i];
+		struct IpfsFractalSlice* dst = ipfs_fractal_find_slice(parsed, src->id);
+		FRACTAL_CHECK(dst != NULL && src->present);
+		dst->data = (uint8_t*)malloc(src->stored_length ? (size_t)src->stored_length : 1);
+		FRACTAL_CHECK(dst->data != NULL);
+		if (src->stored_length)
+			memcpy(dst->data, src->data, (size_t)src->stored_length);
+		dst->data_len = (size_t)src->stored_length;
+		dst->present = 1;
+	}
+	FRACTAL_CHECK(fractal_drop_one_per_pair(parsed) > 0);
+	FRACTAL_CHECK(ipfs_fractal_repair(parsed));
+	FRACTAL_CHECK(fractal_root_matches(parsed, buf, len));
+	ipfs_fractal_manifest_free(parsed);
+	parsed = NULL;
+	free(json);
+	json = NULL;
+
+	const char* bad =
+	        "{\"version\":1,\"alg\":\"xor2\",\"total_length\":100,\"leaf_size\":64,\"root_id\":\"r\",\"slices\":["
+	        "{\"id\":\"r.0\",\"kind\":0,\"offset\":0,\"length\":100,\"stored_length\":-1}]}";
+	FRACTAL_CHECK(!ipfs_fractal_manifest_from_json(bad, &parsed));
+	FRACTAL_CHECK(parsed == NULL);
+	ok = 1;
+exit:
+	free(json);
+	ipfs_fractal_manifest_free(parsed);
+	ipfs_fractal_manifest_free(m);
+	free(buf);
+	return ok;
+}

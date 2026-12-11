@@ -793,7 +793,9 @@ int ipfs_fractal_manifest_from_json(const char* json, struct IpfsFractalManifest
 						ok = jtok_u64(json, fv, &s.length);
 						have_len = 1;
 					} else if (jtok_eq(json, fk, "stored_length")) {
-						ok = jtok_u64(json, fv, &s.stored_length) && s.stored_length <= IPFS_FRACTAL_MAX_LEAF_SIZE;
+						/* Internal nodes and higher-level parities span up to
+						 * total_length; only leaves are bounded by leaf_size. */
+						ok = jtok_u64(json, fv, &s.stored_length);
 						have_stored = 1;
 					} else if (jtok_eq(json, fk, "sha256")) {
 						ok = jtok_sha256(json, fv, s.sha256);
@@ -815,18 +817,20 @@ int ipfs_fractal_manifest_from_json(const char* json, struct IpfsFractalManifest
 					}
 					tok += 2;
 				}
-				if (!have_id || !have_kind || !have_len || !have_stored || !have_sha ||
-				    s.left_id == NULL || s.right_id == NULL || s.parity_id == NULL)
+				if (!ok || !have_id || !have_kind || !have_len || !have_stored || !have_sha ||
+				    s.left_id == NULL || s.right_id == NULL || s.parity_id == NULL ||
+				    (seen_total && s.stored_length > m->total_length)) {
 					ok = 0;
-				if (s.kind == IPFS_FRACTAL_PARITY && s.parity_id[0] != '\0')
+				}
+				if (ok && s.kind == IPFS_FRACTAL_PARITY && s.parity_id[0] != '\0')
 					ok = 0;
-				if (s.kind == IPFS_FRACTAL_LEAF && s.parity_id[0] != '\0') {
+				if (ok && s.kind == IPFS_FRACTAL_LEAF && s.parity_id[0] != '\0') {
 					if (ipfs_fractal_find_slice(m, s.left_id) == NULL ||
 					    ipfs_fractal_find_slice(m, s.right_id) == NULL ||
 					    ipfs_fractal_find_slice(m, s.parity_id) == NULL)
 						ok = 0;
 				}
-				if (ipfs_fractal_find_slice(m, s.id) != NULL)
+				if (ok && ipfs_fractal_find_slice(m, s.id) != NULL)
 					ok = 0;
 				if (ok && !fractal_append_slice(m, &s))
 					ok = 0;
