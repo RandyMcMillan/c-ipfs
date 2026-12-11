@@ -365,20 +365,26 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
  * @param cid the cid to remove
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_bitswap_network_adjust_cid_queue(struct Libp2pVector* collection, struct Cid* cid, int cancel) {
+int ipfs_bitswap_network_adjust_cid_queue_ex(struct Libp2pVector* collection, struct Cid* cid, int cancel,
+                                            enum BitswapWantType want_type, uint8_t send_dont_have) {
 	if (collection == NULL || cid == NULL)
 		return 0;
 
 	for(int i = 0; i < collection->total; i++) {
-		const struct CidEntry* current = (const struct CidEntry*)libp2p_utils_vector_get(collection, i);
+		struct CidEntry* current = (struct CidEntry*)libp2p_utils_vector_get(collection, i);
 		/* Entries built from malformed stranger messages can carry a NULL
 		 * cid (observed: SIGSEGV here processing inbound block presences
 		 * from the public network). Skip them, don't die. */
 		if (current == NULL || current->cid == NULL)
 			continue;
 		if (ipfs_cid_compare(current->cid, cid) == 0) {
-			if (cancel)
+			if (cancel) {
 				libp2p_utils_vector_delete(collection, i);
+				ipfs_bitswap_cid_entry_free(current);
+			} else {
+				current->want_type = want_type;
+				current->send_dont_have = send_dont_have;
+			}
 			return 1;
 		}
 	}
@@ -386,8 +392,12 @@ int ipfs_bitswap_network_adjust_cid_queue(struct Libp2pVector* collection, struc
 	// not found. Add it if we're not cancelling
 	if (!cancel) {
 		struct CidEntry* cidEntry = ipfs_bitswap_peer_request_cid_entry_new();
+		if (cidEntry == NULL)
+			return 0;
 		cidEntry->cid = cid;
 		cidEntry->cancel = 0;
+		cidEntry->want_type = want_type;
+		cidEntry->send_dont_have = send_dont_have;
 		libp2p_utils_vector_add(collection, cidEntry);
 		return 1;
 	}
@@ -395,16 +405,24 @@ int ipfs_bitswap_network_adjust_cid_queue(struct Libp2pVector* collection, struc
 	return 0;
 }
 
+int ipfs_bitswap_network_adjust_cid_queue(struct Libp2pVector* collection, struct Cid* cid, int cancel) {
+	return ipfs_bitswap_network_adjust_cid_queue_ex(collection, cid, cancel, WANT_TYPE_BLOCK, 0);
+}
+
 /***
  * React to a remote peer's Bitswap 1.2.0 block presence announcement.
- * If the peer has a block that we were requesting, mark the request as
- * complete/canceled so duplicate work is avoided.
+ * HAVE completes a WANT_TYPE_HAVE query (a WANT_TYPE_BLOCK still needs the
+ * block bytes); HAVE or DONT_HAVE settles a HAVE query, and DONT_HAVE stops
+ * us asking this peer for a WANT_TYPE_BLOCK it says it lacks.
  * @param peer_request the request queue entry for the remote peer
  * @param presence the received presence announcement
  * @returns true(1) on success, false(0) otherwise
  */
 int ipfs_bitswap_network_handle_block_presence(struct PeerRequest* peer_request, const struct BitswapBlockPresence* presence) {
-	if (peer_request == NULL || presence == NULL || presence->cid == NULL || presence->cid_size == 0)
+	if (peer_request == NULL || peer_request->cids_we_want == NULL ||
+	    presence == NULL || presence->cid == NULL || presence->cid_size == 0)
+		return 0;
+	if (presence->type != BLOCK_PRESENCE_HAVE && presence->type != BLOCK_PRESENCE_DONT_HAVE)
 		return 0;
 
 	struct Cid* cid = (struct Cid*) malloc(sizeof(struct Cid));
@@ -413,19 +431,23 @@ int ipfs_bitswap_network_handle_block_presence(struct PeerRequest* peer_request,
 		return 0;
 	}
 
-	int retVal = 0;
-	if (presence->type == BLOCK_PRESENCE_HAVE) {
-		/* A HAVE announcement means the peer can satisfy matching pending wants. */
-		ipfs_bitswap_network_adjust_cid_queue(peer_request->cids_we_want, cid, 1);
-		retVal = 1;
-	} else {
-		retVal = 1;
+	for (int i = 0; i < peer_request->cids_we_want->total; i++) {
+		struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(peer_request->cids_we_want, i);
+		if (entry == NULL || entry->cid == NULL)
+			continue;
+		if (ipfs_cid_compare(entry->cid, cid) == 0) {
+			if (presence->type == BLOCK_PRESENCE_DONT_HAVE || entry->want_type == WANT_TYPE_HAVE) {
+				libp2p_utils_vector_delete(peer_request->cids_we_want, i);
+				ipfs_bitswap_cid_entry_free(entry);
+			}
+			break;
+		}
 	}
 
 	/* ipfs_cid_cast makes cid->hash point into presence->cid; do not
 	 * ipfs_cid_free() it or we would free the caller's buffer. */
 	free(cid);
-	return retVal;
+	return 1;
 }
 
 /***
@@ -493,11 +515,20 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 		}
 		// find the queue (adds it if it is not there)
 		struct PeerRequest* peerRequest = ipfs_peer_request_queue_find_peer(bitswapContext->peerRequestQueue, peer);
+		if (peerRequest == NULL) {
+			ipfs_bitswap_message_free(message);
+			return 0;
+		}
 		libp2p_v2_logger_info("bitswap_network", "wantlist from peer=%s entries=%d queue=%p\n",
 		                      sessionContext->remote_peer_id,
 		                      message->wantlist->entries->total, (void*)peerRequest);
 		for(int i = 0; i < message->wantlist->entries->total; i++) {
 			struct WantlistEntry* entry = (struct WantlistEntry*) libp2p_utils_vector_get(message->wantlist->entries, i);
+			if (entry == NULL || entry->block == NULL || entry->want_type > WANT_TYPE_HAVE) {
+				libp2p_logger_error("bitswap_network", "Message had invalid wantlist entry\n");
+				ipfs_bitswap_message_free(message);
+				return 0;
+			}
 			// turn the "block" back into a cid
 			struct Cid* cid = (struct Cid*) malloc(sizeof(struct Cid));
 			if (cid == NULL || !ipfs_cid_cast(entry->block, entry->block_size, cid) || cid->hash_length == 0) {
@@ -523,11 +554,13 @@ int ipfs_bitswap_network_handle_message(const struct IpfsNode* node, const struc
 			memcpy(hash_copy, cid->hash, cid->hash_length);
 			cid->hash = hash_copy;
 			int total_before = peerRequest->cids_they_want->total;
-			ipfs_bitswap_network_adjust_cid_queue(peerRequest->cids_they_want, cid, entry->cancel);
+			ipfs_bitswap_network_adjust_cid_queue_ex(peerRequest->cids_they_want, cid, entry->cancel,
+			                                         entry->want_type, entry->send_dont_have);
 			if (peerRequest->cids_they_want->total <= total_before)
 				ipfs_cid_free(cid); // not queued, so we still own it
-			DBG_SCOPE("bitswap_network", "queued want from peer=%s cancel=%d queue_size=%d\n",
-			          sessionContext->remote_peer_id, (int)entry->cancel, peerRequest->cids_they_want->total);
+			DBG_SCOPE("bitswap_network", "queued want from peer=%s cancel=%d want_type=%d send_dont_have=%d queue_size=%d\n",
+			          sessionContext->remote_peer_id, (int)entry->cancel, (int)entry->want_type,
+			          (int)entry->send_dont_have, peerRequest->cids_they_want->total);
 		}
 	}
 	ipfs_bitswap_message_free(message);

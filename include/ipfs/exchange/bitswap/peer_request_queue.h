@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include "libp2p/peer/peer.h"
 #include "ipfs/exchange/bitswap/bitswap.h"
+#include "ipfs/exchange/bitswap/message.h"
 #include "ipfs/blocks/block.h"
 
 struct CidEntry {
@@ -14,6 +15,8 @@ struct CidEntry {
 	int cancel;
 	int cancel_has_been_sent;
 	int request_has_been_sent;
+	enum BitswapWantType want_type;
+	uint8_t send_dont_have;
 };
 
 struct PeerRequest {
@@ -25,6 +28,8 @@ struct PeerRequest {
 	struct Libp2pVector* cids_we_want;
 	// blocks to send to them
 	struct Libp2pVector* blocks_we_want_to_send;
+	// Bitswap 1.2.0 BlockPresence replies queued for them
+	struct Libp2pVector* presences_we_want_to_send;
 	// blocks they sent us are processed immediately, so no queue necessary
 	// although the cid can go in cids_we_want again, with a cancel flag
 };
@@ -46,6 +51,16 @@ struct PeerRequestQueue {
  * @returns new CidEntry struct
  */
 struct CidEntry* ipfs_bitswap_peer_request_cid_entry_new();
+
+/**
+ * Free a CidEntry and its owned CID
+ */
+int ipfs_bitswap_cid_entry_free(struct CidEntry* entry);
+
+/**
+ * Resolve queued remote wants into payload blocks and 1.2.0 block presences
+ */
+int ipfs_bitswap_peer_request_get_blocks_they_want(const struct BitswapContext* context, struct PeerRequest* request);
 
 /**
  * Allocate resources for a new PeerRequest

@@ -81,6 +81,21 @@ int test_bitswap_peer_request_queue_find() {
 #include "ipfs/exchange/bitswap/network.h"
 #include "ipfs/exchange/bitswap/message.h"
 
+static int add_want_to_request(struct Libp2pVector* vec, const struct Cid* cid, enum BitswapWantType want_type, uint8_t send_dont_have) {
+	struct CidEntry* entry = ipfs_bitswap_peer_request_cid_entry_new();
+	if (entry == NULL)
+		return 0;
+	entry->cid = ipfs_cid_copy(cid);
+	if (entry->cid == NULL) {
+		ipfs_bitswap_cid_entry_free(entry);
+		return 0;
+	}
+	entry->want_type = want_type;
+	entry->send_dont_have = send_dont_have;
+	libp2p_utils_vector_add(vec, entry);
+	return 1;
+}
+
 int test_bitswap_network_handle_block_presence_cancel(void) {
 	int retVal = 0;
 	struct PeerRequest* request = NULL;
@@ -90,27 +105,45 @@ int test_bitswap_network_handle_block_presence_cancel(void) {
 	request = ipfs_bitswap_peer_request_new();
 	if (request == NULL) goto exit;
 
-	request->cids_we_want = libp2p_utils_vector_new(1);
-	if (request->cids_we_want == NULL) goto exit;
-
 	cid = ipfs_cid_new(0, (const unsigned char*)"01234567890123456789012345678901", 32, CID_DAG_PROTOBUF);
 	if (cid == NULL) goto exit;
 
-	struct CidEntry* entry = ipfs_bitswap_peer_request_cid_entry_new();
-	if (entry == NULL) goto exit;
-	entry->cid = cid;
+	/* 1. WANT_TYPE_HAVE + HAVE completes the HAVE query. */
+	if (!add_want_to_request(request->cids_we_want, cid, WANT_TYPE_HAVE, 0)) goto exit;
+	ipfs_cid_free(cid);
 	cid = NULL;
-	libp2p_utils_vector_add(request->cids_we_want, entry);
-
 	presence = ipfs_bitswap_block_presence_new();
 	if (presence == NULL) goto exit;
-	presence->cid_size = ipfs_cid_to_bytes_size(entry->cid);
+	struct CidEntry* e0 = (struct CidEntry*)libp2p_utils_vector_get(request->cids_we_want, 0);
+	presence->cid_size = ipfs_cid_to_bytes_size(e0->cid);
 	presence->cid = malloc(presence->cid_size);
 	if (presence->cid == NULL) goto exit;
-	size_t written = 0;
-	if (!ipfs_cid_to_bytes(entry->cid, presence->cid, presence->cid_size, &written)) goto exit;
+	if (!ipfs_cid_to_bytes(e0->cid, presence->cid, presence->cid_size, &presence->cid_size)) goto exit;
 	presence->type = BLOCK_PRESENCE_HAVE;
+	if (!ipfs_bitswap_network_handle_block_presence(request, presence)) goto exit;
+	if (request->cids_we_want->total != 0) goto exit;
+	ipfs_bitswap_block_presence_free(presence);
+	presence = NULL;
 
+	/* 2. WANT_TYPE_BLOCK + HAVE keeps the block want (payload bytes still needed). */
+	cid = ipfs_cid_new(0, (const unsigned char*)"01234567890123456789012345678901", 32, CID_DAG_PROTOBUF);
+	if (cid == NULL) goto exit;
+	if (!add_want_to_request(request->cids_we_want, cid, WANT_TYPE_BLOCK, 0)) goto exit;
+	ipfs_cid_free(cid);
+	cid = NULL;
+	presence = ipfs_bitswap_block_presence_new();
+	if (presence == NULL) goto exit;
+	struct CidEntry* e1 = (struct CidEntry*)libp2p_utils_vector_get(request->cids_we_want, 0);
+	presence->cid_size = ipfs_cid_to_bytes_size(e1->cid);
+	presence->cid = malloc(presence->cid_size);
+	if (presence->cid == NULL) goto exit;
+	if (!ipfs_cid_to_bytes(e1->cid, presence->cid, presence->cid_size, &presence->cid_size)) goto exit;
+	presence->type = BLOCK_PRESENCE_HAVE;
+	if (!ipfs_bitswap_network_handle_block_presence(request, presence)) goto exit;
+	if (request->cids_we_want->total != 1) goto exit;
+	presence->type = (enum BitswapBlockPresenceType)99;
+	if (ipfs_bitswap_network_handle_block_presence(request, presence) != 0) goto exit;
+	presence->type = BLOCK_PRESENCE_DONT_HAVE;
 	if (!ipfs_bitswap_network_handle_block_presence(request, presence)) goto exit;
 	if (request->cids_we_want->total != 0) goto exit;
 
@@ -119,5 +152,104 @@ exit:
 	if (cid) ipfs_cid_free(cid);
 	if (request) ipfs_bitswap_peer_request_free(request);
 	if (presence) ipfs_bitswap_block_presence_free(presence);
+	return retVal;
+}
+
+#include "ipfs/blocks/blockstore.h"
+#include "ipfs/core/ipfs_node.h"
+
+static struct Block* mock_held_block = NULL;
+
+static int mock_blockstore_get(const struct BlockstoreContext* ctx, struct Cid* cid, struct Block** out) {
+	(void)ctx;
+	*out = NULL;
+	if (mock_held_block != NULL && ipfs_cid_compare(mock_held_block->cid, cid) == 0) {
+		*out = ipfs_block_copy(mock_held_block);
+		return *out != NULL;
+	}
+	return 0;
+}
+
+#define BS_CHECK(cond) do { if (!(cond)) { fprintf(stderr, "BS_CHECK failed at %s:%d: %s\n", __FILE__, __LINE__, #cond); goto exit; } } while (0)
+
+int test_bitswap_serve_want_type_have_and_dont_have(void) {
+	int retVal = 0;
+	struct Block* missing = NULL;
+	struct PeerRequest* req = NULL;
+	struct BitswapContext bs_ctx;
+	struct IpfsNode node;
+	struct Blockstore store;
+
+	mock_held_block = ipfs_block_new_raw((const unsigned char*)"fractal-parity-leaf", 19);
+	missing = ipfs_block_new_raw((const unsigned char*)"not-in-blockstore", 17);
+	BS_CHECK(mock_held_block != NULL && missing != NULL);
+
+	memset(&store, 0, sizeof(store));
+	store.Get = mock_blockstore_get;
+	memset(&node, 0, sizeof(node));
+	node.blockstore = &store;
+	memset(&bs_ctx, 0, sizeof(bs_ctx));
+	bs_ctx.ipfsNode = &node;
+
+	/* 1. WANT_TYPE_HAVE on a held block -> HAVE presence, no payload bytes. */
+	req = ipfs_bitswap_peer_request_new();
+	BS_CHECK(req != NULL);
+	BS_CHECK(add_want_to_request(req->cids_they_want, mock_held_block->cid, WANT_TYPE_HAVE, 0));
+	BS_CHECK(ipfs_bitswap_peer_request_get_blocks_they_want(&bs_ctx, req) == 0);
+	BS_CHECK(req->blocks_we_want_to_send->total == 0 && req->presences_we_want_to_send->total == 1);
+	struct BitswapBlockPresence* bp = (struct BitswapBlockPresence*)libp2p_utils_vector_get(req->presences_we_want_to_send, 0);
+	BS_CHECK(bp != NULL && bp->type == BLOCK_PRESENCE_HAVE);
+	struct CidEntry* ce = (struct CidEntry*)libp2p_utils_vector_get(req->cids_they_want, 0);
+	BS_CHECK(ce != NULL && ce->cancel);
+	ipfs_bitswap_peer_request_free(req);
+	req = NULL;
+
+	/* 2. WANT_TYPE_HAVE on a missing block -> DONT_HAVE presence. */
+	req = ipfs_bitswap_peer_request_new();
+	BS_CHECK(req != NULL);
+	BS_CHECK(add_want_to_request(req->cids_they_want, missing->cid, WANT_TYPE_HAVE, 0));
+	ipfs_bitswap_peer_request_get_blocks_they_want(&bs_ctx, req);
+	BS_CHECK(req->blocks_we_want_to_send->total == 0 && req->presences_we_want_to_send->total == 1);
+	bp = (struct BitswapBlockPresence*)libp2p_utils_vector_get(req->presences_we_want_to_send, 0);
+	BS_CHECK(bp != NULL && bp->type == BLOCK_PRESENCE_DONT_HAVE);
+	ce = (struct CidEntry*)libp2p_utils_vector_get(req->cids_they_want, 0);
+	BS_CHECK(ce != NULL && ce->cancel);
+	ipfs_bitswap_peer_request_free(req);
+	req = NULL;
+
+	/* 3. WANT_TYPE_BLOCK on a held block -> payload block, no presence. */
+	req = ipfs_bitswap_peer_request_new();
+	BS_CHECK(req != NULL);
+	BS_CHECK(add_want_to_request(req->cids_they_want, mock_held_block->cid, WANT_TYPE_BLOCK, 1));
+	ipfs_bitswap_peer_request_get_blocks_they_want(&bs_ctx, req);
+	BS_CHECK(req->blocks_we_want_to_send->total == 1 && req->presences_we_want_to_send->total == 0);
+	ipfs_bitswap_peer_request_free(req);
+	req = NULL;
+
+	/* 4. WANT_TYPE_BLOCK + send_dont_have=1 on a missing block -> DONT_HAVE. */
+	req = ipfs_bitswap_peer_request_new();
+	BS_CHECK(req != NULL);
+	BS_CHECK(add_want_to_request(req->cids_they_want, missing->cid, WANT_TYPE_BLOCK, 1));
+	ipfs_bitswap_peer_request_get_blocks_they_want(&bs_ctx, req);
+	BS_CHECK(req->blocks_we_want_to_send->total == 0 && req->presences_we_want_to_send->total == 1);
+	bp = (struct BitswapBlockPresence*)libp2p_utils_vector_get(req->presences_we_want_to_send, 0);
+	BS_CHECK(bp != NULL && bp->type == BLOCK_PRESENCE_DONT_HAVE);
+	ipfs_bitswap_peer_request_free(req);
+	req = NULL;
+
+	/* 5. WANT_TYPE_BLOCK + send_dont_have=0 on a missing block -> keep waiting. */
+	req = ipfs_bitswap_peer_request_new();
+	BS_CHECK(req != NULL);
+	BS_CHECK(add_want_to_request(req->cids_they_want, missing->cid, WANT_TYPE_BLOCK, 0));
+	ipfs_bitswap_peer_request_get_blocks_they_want(&bs_ctx, req);
+	BS_CHECK(req->blocks_we_want_to_send->total == 0 && req->presences_we_want_to_send->total == 0);
+	ce = (struct CidEntry*)libp2p_utils_vector_get(req->cids_they_want, 0);
+	BS_CHECK(ce != NULL && !ce->cancel);
+
+	retVal = 1;
+exit:
+	if (req) ipfs_bitswap_peer_request_free(req);
+	if (mock_held_block) { ipfs_block_free(mock_held_block); mock_held_block = NULL; }
+	if (missing) ipfs_block_free(missing);
 	return retVal;
 }

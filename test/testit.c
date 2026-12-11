@@ -117,6 +117,7 @@ int build_test_collection() {
 	add_test("test_bitswap_new_free", test_bitswap_new_free, 1);
 	add_test("test_bitswap_peer_request_queue_new", test_bitswap_peer_request_queue_new, 1);
 	add_test("test_bitswap_network_handle_block_presence_cancel", test_bitswap_network_handle_block_presence_cancel, 1);
+	add_test("test_bitswap_serve_want_type_have_and_dont_have", test_bitswap_serve_want_type_have_and_dont_have, 1);
 	add_test("test_bitswap_message_120", test_bitswap_message_120, 1);
 	add_test("test_bitswap_wantlist_wire_defaults", test_bitswap_wantlist_wire_defaults, 1);
 	add_test("test_bitswap_retrieve_file", test_bitswap_retrieve_file, 1);

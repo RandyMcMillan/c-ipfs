@@ -20,12 +20,9 @@ extern struct YamuxSession* ipfs_v2_listen_session_find(struct IpfsNode *node, c
  * @returns new CidEntry struct
  */
 struct CidEntry* ipfs_bitswap_peer_request_cid_entry_new() {
-	struct CidEntry* entry = (struct CidEntry*) malloc(sizeof(struct CidEntry));
+	struct CidEntry* entry = (struct CidEntry*) calloc(1, sizeof(struct CidEntry));
 	if (entry != NULL) {
-		entry->cid = NULL;
-		entry->cancel = 0;
-		entry->cancel_has_been_sent = 0;
-		entry->request_has_been_sent = 0;
+		entry->want_type = WANT_TYPE_BLOCK;
 	}
 	return entry;
 }
@@ -34,31 +31,27 @@ struct CidEntry* ipfs_bitswap_peer_request_cid_entry_new() {
  * @returns a new PeerRequest struct or NULL if there was a problem
  */
 struct PeerRequest* ipfs_bitswap_peer_request_new() {
-	int retVal = 0;
-	struct PeerRequest* request = (struct PeerRequest*) malloc(sizeof(struct PeerRequest));
-	if (request != NULL) {
-		request->cids_they_want = libp2p_utils_vector_new(1);
-		if (request->cids_they_want == NULL)
-			goto exit;
-		request->cids_we_want = libp2p_utils_vector_new(1);
-		if (request->cids_we_want == NULL)
-			goto exit;
-		request->blocks_we_want_to_send = libp2p_utils_vector_new(1);
-		if (request->blocks_we_want_to_send == NULL)
-			goto exit;
-		request->peer = NULL;
-	}
-	retVal = 1;
-	exit:
-	if (retVal == 0 && request != NULL) {
-		if (request->blocks_we_want_to_send != NULL)
-			libp2p_utils_vector_free(request->blocks_we_want_to_send);
+	struct PeerRequest* request = (struct PeerRequest*) calloc(1, sizeof(struct PeerRequest));
+	if (request == NULL)
+		return NULL;
+	pthread_mutex_init(&request->request_mutex, NULL);
+	request->cids_they_want = libp2p_utils_vector_new(1);
+	request->cids_we_want = libp2p_utils_vector_new(1);
+	request->blocks_we_want_to_send = libp2p_utils_vector_new(1);
+	request->presences_we_want_to_send = libp2p_utils_vector_new(1);
+	if (request->cids_they_want == NULL || request->cids_we_want == NULL ||
+	    request->blocks_we_want_to_send == NULL || request->presences_we_want_to_send == NULL) {
 		if (request->cids_they_want != NULL)
 			libp2p_utils_vector_free(request->cids_they_want);
 		if (request->cids_we_want != NULL)
 			libp2p_utils_vector_free(request->cids_we_want);
+		if (request->blocks_we_want_to_send != NULL)
+			libp2p_utils_vector_free(request->blocks_we_want_to_send);
+		if (request->presences_we_want_to_send != NULL)
+			libp2p_utils_vector_free(request->presences_we_want_to_send);
+		pthread_mutex_destroy(&request->request_mutex);
 		free(request);
-		request = NULL;
+		return NULL;
 	}
 	return request;
 }
@@ -81,26 +74,40 @@ int ipfs_bitswap_cid_entry_free(struct CidEntry* entry) {
  */
 int ipfs_bitswap_peer_request_free(struct PeerRequest* request) {
 	if (request != NULL) {
-		for(int i = 0; i < request->cids_we_want->total; i++) {
-			struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_we_want, i);
-			ipfs_bitswap_cid_entry_free(entry);
+		if (request->cids_we_want != NULL) {
+			for(int i = 0; i < request->cids_we_want->total; i++) {
+				struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_we_want, i);
+				ipfs_bitswap_cid_entry_free(entry);
+			}
+			libp2p_utils_vector_free(request->cids_we_want);
+			request->cids_we_want = NULL;
 		}
-		libp2p_utils_vector_free(request->cids_we_want);
-		request->cids_we_want = NULL;
-		for(int i = 0; i < request->cids_they_want->total; i++) {
-			struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_they_want, i);
-			ipfs_bitswap_cid_entry_free(entry);
+		if (request->cids_they_want != NULL) {
+			for(int i = 0; i < request->cids_they_want->total; i++) {
+				struct CidEntry* entry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_they_want, i);
+				ipfs_bitswap_cid_entry_free(entry);
+			}
+			libp2p_utils_vector_free(request->cids_they_want);
+			request->cids_they_want = NULL;
 		}
-		libp2p_utils_vector_free(request->cids_they_want);
-		request->cids_they_want = NULL;
-		for(int i = 0; i < request->blocks_we_want_to_send->total; i++) {
-			struct Block* block = (struct Block*)libp2p_utils_vector_get(request->blocks_we_want_to_send, i);
-			ipfs_block_free(block);
+		if (request->blocks_we_want_to_send != NULL) {
+			for(int i = 0; i < request->blocks_we_want_to_send->total; i++) {
+				struct Block* block = (struct Block*)libp2p_utils_vector_get(request->blocks_we_want_to_send, i);
+				ipfs_block_free(block);
+			}
+			libp2p_utils_vector_free(request->blocks_we_want_to_send);
+			request->blocks_we_want_to_send = NULL;
 		}
-		libp2p_utils_vector_free(request->blocks_we_want_to_send);
-		request->blocks_we_want_to_send = NULL;
+		if (request->presences_we_want_to_send != NULL) {
+			for(int i = 0; i < request->presences_we_want_to_send->total; i++) {
+				struct BitswapBlockPresence* bp = (struct BitswapBlockPresence*)libp2p_utils_vector_get(request->presences_we_want_to_send, i);
+				ipfs_bitswap_block_presence_free(bp);
+			}
+			libp2p_utils_vector_free(request->presences_we_want_to_send);
+			request->presences_we_want_to_send = NULL;
+		}
+		pthread_mutex_destroy(&request->request_mutex);
 		free(request);
-
 	}
 	return 1;
 }
@@ -226,6 +233,8 @@ int ipfs_bitswap_peer_request_something_to_do(struct PeerRequestEntry* entry) {
 		// do we have something in the queue?
 		if (request->blocks_we_want_to_send->total > 0)
 			return 1;
+		if (request->presences_we_want_to_send != NULL && request->presences_we_want_to_send->total > 0)
+			return 1;
 		if (request->cids_we_want->total > 0)
 			return 1;
 		if (ipfs_bitswap_peer_request_cids_waiting(request->cids_they_want))
@@ -325,24 +334,54 @@ int ipfs_bitswap_peer_request_queue_fill(struct PeerRequestQueue* queue, struct 
 	return 0;
 }
 
+static int queue_block_presence(struct PeerRequest* request, const struct Cid* cid, enum BitswapBlockPresenceType type) {
+	if (request == NULL || cid == NULL || request->presences_we_want_to_send == NULL)
+		return 0;
+	struct BitswapBlockPresence* bp = ipfs_bitswap_block_presence_new();
+	if (bp == NULL)
+		return 0;
+	bp->cid_size = ipfs_cid_to_bytes_size(cid);
+	bp->cid = (unsigned char*)malloc(bp->cid_size);
+	if (bp->cid == NULL) {
+		ipfs_bitswap_block_presence_free(bp);
+		return 0;
+	}
+	if (!ipfs_cid_to_bytes(cid, bp->cid, bp->cid_size, &bp->cid_size)) {
+		ipfs_bitswap_block_presence_free(bp);
+		return 0;
+	}
+	bp->type = type;
+	libp2p_utils_vector_add(request->presences_we_want_to_send, bp);
+	return 1;
+}
+
 /****
- * Find blocks they want, and put them in the request
+ * Find blocks/presences they want, and put them in the request
  */
 int ipfs_bitswap_peer_request_get_blocks_they_want(const struct BitswapContext* context, struct PeerRequest* request) {
+	if (context == NULL || request == NULL)
+		return 0;
 	for(int i = 0; i < request->cids_they_want->total; i++) {
 		struct CidEntry* cidEntry = (struct CidEntry*)libp2p_utils_vector_get(request->cids_they_want, i);
-		if (cidEntry != NULL && !cidEntry->cancel) {
+		if (cidEntry != NULL && cidEntry->cid != NULL && !cidEntry->cancel) {
 			struct Block* block = NULL;
 			context->ipfsNode->blockstore->Get(context->ipfsNode->blockstore->blockstoreContext, cidEntry->cid, &block);
-			DBG_SCOPE("bitswap_engine", "blockstore get cid_version=%d codec=%d hash_len=%zu found=%d sent_block=%zuB cid=%02x%02x%02x%02x\n",
+			DBG_SCOPE("bitswap_engine", "blockstore get cid_version=%d codec=%d hash_len=%zu found=%d want_type=%d send_dont_have=%d\n",
 			          cidEntry->cid->version, cidEntry->cid->codec, cidEntry->cid->hash_length, block != NULL,
-			          block != NULL ? block->data_length : 0,
-			          cidEntry->cid->hash_length > 0 ? cidEntry->cid->hash[0] : 0,
-			          cidEntry->cid->hash_length > 1 ? cidEntry->cid->hash[1] : 0,
-			          cidEntry->cid->hash_length > 2 ? cidEntry->cid->hash[2] : 0,
-			          cidEntry->cid->hash_length > 3 ? cidEntry->cid->hash[3] : 0);
+			          (int)cidEntry->want_type, (int)cidEntry->send_dont_have);
 			if (block != NULL) {
-				libp2p_utils_vector_add(request->blocks_we_want_to_send, block);
+				if (cidEntry->want_type == WANT_TYPE_HAVE) {
+					/* HAVE wants are answered with a BlockPresence, never payload bytes. */
+					queue_block_presence(request, cidEntry->cid, BLOCK_PRESENCE_HAVE);
+					ipfs_block_free(block);
+				} else {
+					libp2p_utils_vector_add(request->blocks_we_want_to_send, block);
+				}
+				cidEntry->cancel = 1;
+			} else if (cidEntry->want_type == WANT_TYPE_HAVE || cidEntry->send_dont_have) {
+				/* Explicit absence (Bitswap 1.2.0): WANT_TYPE_HAVE always gets
+				 * HAVE/DONT_HAVE; WANT_TYPE_BLOCK gets DONT_HAVE when sendDontHave=1. */
+				queue_block_presence(request, cidEntry->cid, BLOCK_PRESENCE_DONT_HAVE);
 				cidEntry->cancel = 1;
 			}
 		}
@@ -393,7 +432,10 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
 	}
 	// determine if we're connected
 	int connected = request->peer->is_local || request->peer->connection_type == CONNECTION_TYPE_CONNECTED;
-	int need_to_connect = ipfs_bitswap_peer_request_we_want_cids(request->cids_we_want) || ipfs_bitswap_peer_request_cids_waiting(request->cids_they_want) || request->blocks_we_want_to_send->total != 0;
+	int need_to_connect = ipfs_bitswap_peer_request_we_want_cids(request->cids_we_want) ||
+	                      ipfs_bitswap_peer_request_cids_waiting(request->cids_they_want) ||
+	                      request->blocks_we_want_to_send->total != 0 ||
+	                      request->presences_we_want_to_send->total != 0;
 
 	// determine if we need to connect
 	if (need_to_connect) {
@@ -428,9 +470,22 @@ int ipfs_bitswap_peer_request_process_entry(const struct BitswapContext* context
 		if (connected) {
 			// build a message
 			struct BitswapMessage* msg = ipfs_bitswap_message_new();
+			if (msg == NULL)
+				return 0;
 			// see if we can fulfill any of their requests. If so, fill in msg->payload
 			ipfs_bitswap_peer_request_get_blocks_they_want(context, request);
 			ipfs_bitswap_message_add_blocks(msg, request->blocks_we_want_to_send, request->cids_they_want);
+			if (request->presences_we_want_to_send->total > 0) {
+				if (msg->block_presences == NULL)
+					msg->block_presences = libp2p_utils_vector_new(request->presences_we_want_to_send->total);
+				if (msg->block_presences != NULL) {
+					while (request->presences_we_want_to_send->total > 0) {
+						void* bp = libp2p_utils_vector_get(request->presences_we_want_to_send, 0);
+						libp2p_utils_vector_delete(request->presences_we_want_to_send, 0);
+						libp2p_utils_vector_add(msg->block_presences, bp);
+					}
+				}
+			}
 			// add requests that we would like
 			ipfs_bitswap_message_add_wantlist_items(msg, request->cids_we_want);
 			// send message
