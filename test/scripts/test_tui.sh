@@ -10,6 +10,10 @@ set -euo pipefail
 
 CIPFS="${1:-./main/ipfs}"
 [ -x "$CIPFS" ] || { echo "SKIP: c-ipfs binary $CIPFS not found"; exit 0; }
+if ! "$CIPFS" help 2>&1 | grep -q '^  tui '; then
+    echo "SKIP: C tui verb is disabled (FROZEN in main/main.c); ratatui cipfs-tui is covered by rust.yml (tui_render.rs)"
+    exit 0
+fi
 command -v script >/dev/null || { echo "SKIP: script(1) not available"; exit 0; }
 
 R=$(mktemp -d /tmp/tuitest.XXXXXX)
