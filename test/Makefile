@@ -2,6 +2,7 @@ CC = gcc
 IPFS_VERSION := $(shell cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
 CFLAGS = -O0 -I../include -I../c-libp2p/include -I../c-libp2p/v2/include -I../c-libp2p/c-multihash/include -I../c-libp2p/c-multiaddr/include -I../c-libp2p/c-protobuf -I../lmdb/libraries/liblmdb -I../secp256k1/include -I../c-libnostr/include -I../c-libnostr/build/include -g3 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
 LWS_LIB = ../libwebsockets/build-c-ipfs/lib/libwebsockets.a
+NOSTR_LIB = ../c-libnostr/build/libnostr.a
 STATIC_LIB_DEPS = ../c-libp2p/libp2p.a ../lmdb/libraries/liblmdb/liblmdb.a ../secp256k1/.libs/libsecp256k1.a
 LFLAGS = ../c-libp2p/libp2p.a -L../c-libp2p/c-multihash -L../c-libp2p/c-multiaddr -lm -lmultihash -lmultiaddr -lpthread -lresolv $(LWS_LIB)
 ifeq ($(shell uname -s),Darwin)
@@ -132,8 +133,6 @@ test_nostr_stream_client: $(test_nostr_stream_client_OBJS) $(V2_OBJS) $(NOSTR_LI
 
 # c-libnostr standalone smoke test (separate binary; legacy symbols were
 # renamed to ipfs_nostr_* so libnostr.a links cleanly everywhere now)
-NOSTR_LIB = ../c-libnostr/build/libnostr.a
-
 test_c_libnostr_standalone: nostr/test_c_libnostr_standalone.c $(NOSTR_LIB)
 	$(CC) -o $@ $< $(CFLAGS) $(NOSTR_LIB) -L/opt/homebrew/opt/openssl@3/lib -lssl -lcrypto -L../secp256k1/.libs -lsecp256k1 -lpthread
 
