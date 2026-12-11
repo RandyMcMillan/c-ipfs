@@ -357,7 +357,7 @@ int test_wantlist_queue_done_processing_lifecycle(void) {
 	cid = ipfs_cid_new(0, (const unsigned char*)"01234567890123456789012345678901", 32, CID_DAG_PROTOBUF);
 	BS_CHECK(cid != NULL);
 
-	struct WantListSession local = { WANTLIST_SESSION_TYPE_LOCAL, NULL };
+	struct WantListSession local = {WANTLIST_SESSION_TYPE_LOCAL, NULL};
 	struct WantListQueueEntry* e = ipfs_bitswap_wantlist_queue_add(wl, cid, &local);
 	BS_CHECK(e != NULL && wl->size == 1 && e->sessionsRequesting->total == 1);
 
