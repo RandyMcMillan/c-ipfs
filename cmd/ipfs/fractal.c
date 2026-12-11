@@ -85,9 +85,9 @@ static int safe_slice_filename(const char* id) {
 	return strcmp(id, ".") != 0 && strcmp(id, "..") != 0;
 }
 
-static int fractal_cli_packetize(const char* input, const char* out_dir, size_t leaf_size) {
+static int fractal_cli_packetize(const char* input, const char* out_dir, size_t leaf_size, int verbose) {
 	if (input == NULL || out_dir == NULL) {
-		fprintf(stderr, "usage: c-ipfs fractal packetize <input-file|-> --out-dir <dir> [--leaf-size <bytes>]\n");
+		fprintf(stderr, "usage: c-ipfs fractal packetize <input-file|-> --out-dir <dir> [--leaf-size <bytes>] [--verbose]\n");
 		return 0;
 	}
 	uint8_t* data = NULL;
@@ -103,6 +103,7 @@ static int fractal_cli_packetize(const char* input, const char* out_dir, size_t 
 		return 0;
 	}
 	free(data);
+	ipfs_fractal_set_verbose(m, verbose);
 
 	char slices_dir[4096];
 	snprintf(slices_dir, sizeof(slices_dir), "%s/slices", out_dir);
@@ -146,9 +147,9 @@ static int fractal_cli_packetize(const char* input, const char* out_dir, size_t 
 	return 1;
 }
 
-static int fractal_cli_reconstruct(const char* manifest_path, const char* slices_dir, const char* out_path) {
+static int fractal_cli_reconstruct(const char* manifest_path, const char* slices_dir, const char* out_path, int verbose) {
 	if (manifest_path == NULL || slices_dir == NULL || out_path == NULL) {
-		fprintf(stderr, "usage: c-ipfs fractal reconstruct <manifest.json> --slices <dir> --out <output-file|->\n");
+		fprintf(stderr, "usage: c-ipfs fractal reconstruct <manifest.json> --slices <dir> --out <output-file|-> [--verbose]\n");
 		return 0;
 	}
 	uint8_t* jbytes = NULL;
@@ -173,10 +174,13 @@ static int fractal_cli_reconstruct(const char* manifest_path, const char* slices
 		return 0;
 	}
 	free(json);
+	ipfs_fractal_set_verbose(m, verbose);
 
 	size_t loaded = 0;
 	for (size_t i = 0; i < m->slice_count; i++) {
 		struct IpfsFractalSlice* s = &m->slices[i];
+		if (s->parity_id != NULL && s->parity_id[0] != '\0')
+			continue;
 		if (!safe_slice_filename(s->id))
 			continue;
 		char spath[4300];
@@ -188,6 +192,8 @@ static int fractal_cli_reconstruct(const char* manifest_path, const char* slices
 			s->data_len = slen;
 			s->present = 1;
 			loaded++;
+			if (verbose)
+				fprintf(stderr, "fractal:   loaded %-14s %zu bytes from %s\n", s->id, slen, spath);
 		}
 	}
 
@@ -222,6 +228,7 @@ int ipfs_fractal(int argc, char** argv) {
 	const char* slices_dir = NULL;
 	const char* out_path = NULL;
 	size_t leaf_size = IPFS_FRACTAL_DEFAULT_LEAF_SIZE;
+	int verbose = 0;
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--out-dir") == 0 && i + 1 < argc) {
@@ -240,6 +247,8 @@ int ipfs_fractal(int argc, char** argv) {
 			leaf_size = (size_t)strtoull(argv[++i], NULL, 10);
 		} else if (strncmp(argv[i], "--leaf-size=", 12) == 0) {
 			leaf_size = (size_t)strtoull(argv[i] + 12, NULL, 10);
+		} else if (strcmp(argv[i], "--verbose") == 0 || strcmp(argv[i], "-v") == 0) {
+			verbose = 1;
 		} else if (argv[i][0] != '-' || strcmp(argv[i], "-") == 0) {
 			if (npositional < 3)
 				positional[npositional++] = argv[i];
@@ -247,14 +256,14 @@ int ipfs_fractal(int argc, char** argv) {
 	}
 
 	if (npositional < 2) {
-		fprintf(stderr, "Usage: c-ipfs fractal packetize <input-file|-> --out-dir <dir> [--leaf-size <bytes>]\n"
-		                "       c-ipfs fractal reconstruct <manifest.json> --slices <dir> --out <output-file|->\n");
+		fprintf(stderr, "Usage: c-ipfs fractal packetize <input-file|-> --out-dir <dir> [--leaf-size <bytes>] [--verbose]\n"
+		                "       c-ipfs fractal reconstruct <manifest.json> --slices <dir> --out <output-file|-> [--verbose]\n");
 		return 0;
 	}
 	if (strcmp(positional[1], "packetize") == 0)
-		return fractal_cli_packetize(positional[2], out_dir, leaf_size);
+		return fractal_cli_packetize(positional[2], out_dir, leaf_size, verbose);
 	if (strcmp(positional[1], "reconstruct") == 0)
-		return fractal_cli_reconstruct(positional[2], slices_dir, out_path);
+		return fractal_cli_reconstruct(positional[2], slices_dir, out_path, verbose);
 	fprintf(stderr, "fractal: unknown subcommand %s\n", positional[1]);
 	return 0;
 }

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <unistd.h>
 
 #include "ipfs/ipld/fractal.h"
 
@@ -166,5 +167,71 @@ int test_fractal_mangled_slice_and_unrecoverable_pair(void) {
 exit:
 	ipfs_fractal_manifest_free(m);
 	free(buf);
+	return ok;
+}
+
+int test_fractal_verbose_trace(void) {
+	uint8_t buf[1000];
+	struct IpfsFractalManifest* m = NULL;
+	FILE* tf = NULL;
+	int saved = -1;
+	char* captured = NULL;
+	int ok = 0;
+
+	for (size_t i = 0; i < sizeof(buf); i++)
+		buf[i] = (uint8_t)(i * 13u + 7u);
+	FRACTAL_CHECK(ipfs_fractal_packetize(buf, sizeof(buf), 128, &m));
+	ipfs_fractal_set_verbose(NULL, 1);
+
+	tf = tmpfile();
+	FRACTAL_CHECK(tf != NULL);
+	fflush(stderr);
+	saved = dup(STDERR_FILENO);
+	FRACTAL_CHECK(saved >= 0);
+	FRACTAL_CHECK(dup2(fileno(tf), STDERR_FILENO) >= 0);
+
+	ipfs_fractal_set_verbose(m, 1);
+	struct IpfsFractalSlice* victim = NULL;
+	for (size_t i = 0; i < m->slice_count; i++) {
+		if (m->slices[i].parity_id != NULL && m->slices[i].parity_id[0] == '\0' &&
+		    m->slices[i].kind == IPFS_FRACTAL_LEAF && m->slices[i].stored_length > 0) {
+			victim = &m->slices[i];
+			break;
+		}
+	}
+	FRACTAL_CHECK(victim != NULL && victim->present);
+	victim->data[0] ^= 0x40;
+	int repaired = ipfs_fractal_repair(m);
+	ipfs_fractal_set_verbose(m, 0);
+
+	fflush(stderr);
+	FRACTAL_CHECK(dup2(saved, STDERR_FILENO) >= 0);
+	close(saved);
+	saved = -1;
+	FRACTAL_CHECK(repaired && fractal_root_matches(m, buf, sizeof(buf)));
+
+	long sz = ftell(tf);
+	FRACTAL_CHECK(sz > 0);
+	rewind(tf);
+	captured = (char*)malloc((size_t)sz + 1);
+	FRACTAL_CHECK(captured != NULL);
+	FRACTAL_CHECK(fread(captured, 1, (size_t)sz, tf) == (size_t)sz);
+	captured[sz] = '\0';
+	FRACTAL_CHECK(strstr(captured, "fractal: manifest v1") != NULL);
+	FRACTAL_CHECK(strstr(captured, "REJECT sha256") != NULL);
+	FRACTAL_CHECK(strstr(captured, "rebuilt") != NULL);
+	FRACTAL_CHECK(strstr(captured, "ROOT VERIFIED r") != NULL);
+
+	ok = 1;
+exit:
+	if (saved >= 0) {
+		fflush(stderr);
+		dup2(saved, STDERR_FILENO);
+		close(saved);
+	}
+	if (tf != NULL)
+		fclose(tf);
+	free(captured);
+	ipfs_fractal_manifest_free(m);
 	return ok;
 }

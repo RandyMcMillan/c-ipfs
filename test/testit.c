@@ -143,6 +143,7 @@ int build_test_collection() {
 	add_test("test_ipld_dag_json_roundtrip", test_ipld_dag_json_roundtrip, 1);
 	add_test("test_fractal_packetize_repair_vectors", test_fractal_packetize_repair_vectors, 1);
 	add_test("test_fractal_mangled_slice_and_unrecoverable_pair", test_fractal_mangled_slice_and_unrecoverable_pair, 1);
+	add_test("test_fractal_verbose_trace", test_fractal_verbose_trace, 1);
 	add_test("test_multibase_roundtrip_and_bounds", test_multibase_roundtrip_and_bounds, 1);
 	add_test("test_util_time_rfc3339_strict", test_util_time_rfc3339_strict, 1);
 	add_test("test_util_thread_pool_multi_pool_isolation", test_util_thread_pool_multi_pool_isolation, 1);

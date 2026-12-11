@@ -219,10 +219,11 @@ static int print_verb_help(const char* verb) {
 		 "USAGE\n  c-ipfs dag import <file.car|->\n  c-ipfs dag export <cid>\n\n"
 		 "  CAR v1 import/export, kubo-compatible both directions.\n"},
 	        {"fractal",
-		 "USAGE\n  c-ipfs fractal packetize <input-file|-> --out-dir <dir> [--leaf-size <bytes>]\n"
-		 "  c-ipfs fractal reconstruct <manifest.json> --slices <dir> --out <output-file|->\n\n"
+		 "USAGE\n  c-ipfs fractal packetize <input-file|-> --out-dir <dir> [--leaf-size <bytes>] [--verbose]\n"
+		 "  c-ipfs fractal reconstruct <manifest.json> --slices <dir> --out <output-file|-> [--verbose]\n\n"
 		 "  Binary XOR-parity tree with SHA-256-verified manifest; rebuilds any\n"
-		 "  single missing or mangled slice per sibling pair locally.\n"},
+		 "  single missing or mangled slice per sibling pair locally.\n"
+		 "  --verbose (-v) prints the tree, slice verification, and XOR rebuilds on stderr.\n"},
 	        {"pubsub",
 		 "USAGE\n  c-ipfs pubsub pub <peer-multiaddr> <topic> <msg>\n"
 		 "  c-ipfs pubsub sub <peer-multiaddr> <topic> [secs]\n\n"

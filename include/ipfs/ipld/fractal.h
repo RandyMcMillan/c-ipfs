@@ -38,7 +38,12 @@ struct IpfsFractalManifest {
 	char* root_id;
 	size_t slice_count;
 	struct IpfsFractalSlice* slices;
+	int verbose;
 };
+
+/* Enable/disable human-readable tree and repair tracing on stderr. Enabling
+ * on an already-built or parsed manifest immediately dumps its tree. */
+void ipfs_fractal_set_verbose(struct IpfsFractalManifest* m, int verbose);
 
 /* Packetize a payload into a post-order binary XOR-parity tree (children
  * precede parents in slices[]; slices[slice_count - 1] is the root).

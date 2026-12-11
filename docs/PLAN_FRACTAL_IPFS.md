@@ -1,5 +1,7 @@
 # PLAN_FRACTAL_IPFS — gnostr's fractal XOR-parity repair on the hybrid stack
 
+Wire/manifest specification: **`docs/FRACTAL_PROTOCOL.md`** (`c-ipfs-fractal/1`).
+
 Status: Phase F1 shipped (`ipld/fractal.c`, `c-ipfs fractal packetize|reconstruct`,
 unit vectors, and the 5-leg MM/MR mangled-git matrix
 `test/scripts/test_fractal_parity_mm.sh`); Phase F2/F3 planned (2026-12-10).
