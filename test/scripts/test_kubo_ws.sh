@@ -59,7 +59,10 @@ K_ID=$(IPFS_PATH="$ROOT_K" "$KUBO" id 2>/dev/null | python3 -c 'import sys,json;
 echo "C: $C_ID"; echo "K: $K_ID"
 
 IPFS_PATH="$ROOT_C" "$CIPFS" daemon >"$LOG_C" 2>&1 & PID_C=$!
-for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_C" 2>/dev/null && break; sleep 0.5; done
+for i in $(seq 1 60); do
+    grep -q "listening for WebSocket connections on port 4429" "$LOG_C" 2>/dev/null && break
+    sleep 0.5
+done
 grep -q "listening for WebSocket connections on port 4429" "$LOG_C" \
     || fail "c-ipfs WS listener did not start"
 IPFS_PATH="$ROOT_K" "$KUBO" daemon >"$LOG_K" 2>&1 & PID_K=$!
@@ -69,10 +72,10 @@ for i in $(seq 1 90); do
 done
 
 echo "== Test 1: kubo dials c-ipfs over WebSocket (listener) =="
-IPFS_PATH="$ROOT_K" "$KUBO" swarm connect --api=/ip4/127.0.0.1/tcp/5525 \
+IPFS_PATH="$ROOT_K" "$KUBO" swarm connect --timeout=30s --api=/ip4/127.0.0.1/tcp/5525 \
     "/ip4/127.0.0.1/tcp/4429/ws/p2p/$C_ID" >/dev/null 2>&1 \
     || fail "kubo ws dial to c-ipfs failed"
-PONG=$(IPFS_PATH="$ROOT_K" "$KUBO" ping --api=/ip4/127.0.0.1/tcp/5525 -n 1 "$C_ID" 2>&1) \
+PONG=$(IPFS_PATH="$ROOT_K" "$KUBO" ping --timeout=30s --api=/ip4/127.0.0.1/tcp/5525 -n 1 "$C_ID" 2>&1) \
     || fail "kubo ping over ws: $PONG"
 echo "$PONG" | grep -q "Pong" || fail "no pong over ws: $PONG"
 echo "$PONG" | head -2

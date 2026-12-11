@@ -116,6 +116,8 @@ GOLOG_LOG_LEVEL="error,autorelay=debug,autonat=debug" $STDBUF env IPFS_PATH="$RO
 $STDBUF env IPFS_PATH="$ROOT_B" "$KUBO" daemon >"$LOG_B" 2>&1 & PID_B=$!
 
 for i in $(seq 1 60); do grep -q "is ready on port" "$LOG_R" 2>/dev/null && break; sleep 0.5; done
+for i in $(seq 1 30); do (echo >"/dev/tcp/127.0.0.1/4401") >/dev/null 2>&1 && break; sleep 0.5; done
+(echo >"/dev/tcp/127.0.0.1/4401") >/dev/null 2>&1 || fail "R swarm port 4401 not listening"
 echo "R log size after ready-wait: $(wc -c <"$LOG_R" 2>/dev/null || echo missing) bytes"
 for i in $(seq 1 90); do
     A_ID=$(IPFS_PATH="$ROOT_A" "$KUBO" id --api=/ip4/127.0.0.1/tcp/5113 2>/dev/null \
@@ -139,7 +141,7 @@ echo "== Test 1: kubo A reserves on c-ipfs relay =="
 # first connect to R (which advertises /libp2p/autonat/1.0.0).  With no
 # listen addrs the dial-back fails and the verdict goes private, after
 # which kubo dials the static relay and reserves.
-IPFS_PATH="$ROOT_A" "$KUBO" swarm connect --api=/ip4/127.0.0.1/tcp/5113 \
+IPFS_PATH="$ROOT_A" "$KUBO" swarm connect --timeout=30s --api=/ip4/127.0.0.1/tcp/5113 \
     "/ip4/127.0.0.1/tcp/4401/p2p/$R_ID" >/dev/null 2>&1 || fail "A could not connect to R"
 echo "A connected to R; waiting for autonat verdict + reservation"
 RESERVED=""
@@ -170,7 +172,7 @@ echo "== Test 2: kubo B dials A through the circuit =="
 CIRC_ADDR="/ip4/127.0.0.1/tcp/4401/p2p/$R_ID/p2p-circuit/p2p/$A_ID"
 CONNECT_OUT=$(IPFS_PATH="$ROOT_B" "$KUBO" swarm connect --timeout=30s --api=/ip4/127.0.0.1/tcp/5115 "$CIRC_ADDR" 2>&1) || fail "B circuit dial: $CONNECT_OUT"
 sleep 2
-PONG=$(IPFS_PATH="$ROOT_B" "$KUBO" ping --api=/ip4/127.0.0.1/tcp/5115 -n 1 "$A_ID" 2>&1) || fail "B ping A: $PONG"
+PONG=$(IPFS_PATH="$ROOT_B" "$KUBO" ping --timeout=30s --api=/ip4/127.0.0.1/tcp/5115 -n 1 "$A_ID" 2>&1) || fail "B ping A: $PONG"
 echo "$PONG" | grep -q "Pong" || fail "no pong from A: $PONG"
 echo "$PONG" | head -2
 echo "PASS: ping over the circuit relay"
