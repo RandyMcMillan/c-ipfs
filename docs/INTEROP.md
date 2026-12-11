@@ -352,7 +352,7 @@ gnostr-pool deployment) and the gated kubo interop paths are unaffected.
 | c-libnostr ↔ nostr-tools (JS): NIP-01 sign/verify round-trip | `test/scripts/test_nostr_interop.sh` | `helia-interop.yml` |
 | c-ipfs ← kubo: data layer (file/dir/chunked/dag-cbor fetch, byte-exact) | `test/scripts/test_kubo_dag.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs vs kubo: importer CID parity (single-block exact) | `test/scripts/test_cid_parity.sh` (`STRICT_PARITY=1` gates known-gaps) | `helia-interop.yml` (kubo-relay-interop job) |
-| c-ipfs ↔ kubo: WebSocket listener (dial gated: `WS_DIAL_TEST=1`) | `test/scripts/test_kubo_ws.sh` | `helia-interop.yml` (kubo-relay-interop job) |
+| c-ipfs ↔ kubo: WebSocket listener + dial (both directions) | `test/scripts/test_kubo_ws.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs ↔ kubo: gossipsub pub/sub both directions (signed publishes) | `test/scripts/test_kubo_pubsub.sh` | `helia-interop.yml` (kubo-relay-interop job) |
 | c-ipfs ← public network: gh-pages manifest CIDs (self-verifying sha256) | `test/scripts/test_public_fetch.sh` | `helia-interop.yml` (public-fetch job) |
 | c-libp2p ↔ libp2p-js: subsystem suite (identify/ping/FIN-storm/mux) | `helia/compat-suite.js` (via `test_helia_interop.sh` Test 6) | `helia-interop.yml` |
