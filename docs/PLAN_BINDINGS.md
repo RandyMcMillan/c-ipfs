@@ -84,23 +84,27 @@ node); §7 stays the canonical phase text. What changes now:
 - Phases B (WASI node under wasmtime) / C (browser node) stay behind
   the native long tail per §7, revisited once A proves the toolchain.
 
-## 3. swift/ — SwiftPM package + signed XCFramework
+## 3. swift/ — cross-platform SwiftPM package (see docs/PLAN_SWIFT.md)
 
-- **Phase 1 (macOS)**: release workflow gains a job that lipos the
-  arm64 + x86_64 `libipfs.a` (both already built per tag) into a fat
-  archive, `xcodebuild -create-xcframework` with the `include/` headers
-  as the module map, signs with Developer ID, notarizes, zips, cosigns.
-  `swift/Package.swift` uses a `binaryTarget` pointing at that release
-  asset (url + checksum bumped per release by the same automation pass
-  as the Homebrew formula). Thin Swift wrapper: `Node`, `PubSub` as
-  AsyncSequence, errors from `ipfs_ffi_last_error`.
-- **Interop gate**: `swift test` on a macos runner — the shared behavior
-  sequence, plus a swift-node ↔ c-ipfs-daemon bitswap fetch (the daemon
-  is the control).
-- **Phase 2 (iOS, decision point)**: ios-arm64 + simulator slices need
+Canonical plan: **`docs/PLAN_SWIFT.md`** (researched 2026-12-10).
+
+- **Phase S1 (macOS)**: release workflow lipos arm64 + x86_64 `libipfs.a`
+  into a Developer-ID-signed, notarized, cosigned XCFramework;
+  `swift/Package.swift` consumes it via `.binaryTarget` (url + checksum
+  bumped per release alongside the Homebrew formula).
+- **Phase S2 (Linux glibc + musl)**: Swift-on-Linux is a first-class
+  swift.org toolchain (Ubuntu 22.04+, Debian 12+, Fedora 41+, AL2023,
+  RHEL 9) — distribute via SwiftPM `artifactbundle` (Swift 6.1+) with a
+  `systemLibrary` + `CIPFS_LIB_DIR` fallback, and probe the Static Linux
+  SDK (musl) against `libipfs_*_linux_musl_amd64`.
+- **Phase S3 (Windows / Android)**: Windows 10+ has official SwiftPM +
+  SourceKit-LSP; gated on shipping a Windows `libipfs.a` release leg
+  (MSYS2/MSVC ABI match required).
+- **Phase S4 (iOS, decision point)**: ios-arm64 + simulator slices need
   every vendored dep cross-built for iOS (boringssl/lws/lmdb have cmake
   iOS paths; lsquic/QUIC likely out). Only when an iOS consumer exists.
-- Swift-on-Linux is the same C FFI later if wanted; not planned.
+- **Interop gate**: `swift test` behavior sequence, plus a swift-node ↔
+  c-ipfs-daemon Bitswap fetch (the daemon is the control).
 
 ## 4. Interop test matrix
 
