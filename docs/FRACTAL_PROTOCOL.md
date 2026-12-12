@@ -215,7 +215,7 @@ counts and the root SHA-256 are always printed.
   packetizes it (9,550,672 bytes → 6,142 slices), drops 683 leaves + flips
   1 parity, stages/serves them from M1 (arm64, `git@DeepSpaceM1.local`), repairs
   and runs the x86_64 binary under Rosetta 2 on M1, then has an Intel Mac
-  (x86_64, `git@192.168.1.72`) compile `fractal_remote.c` natively, fetch
+  (x86_64, `git@DeepSpaceX86.local`) compile `fractal_remote.c` natively, fetch
   all 684 mangled slices over M1's IPFS HTTP gateway, repair, verify exact
   SHA-256 + `codesign --verify`, and execute `c-ipfs version` natively on
   Intel x86_64.
