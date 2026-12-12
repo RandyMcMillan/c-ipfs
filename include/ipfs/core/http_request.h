@@ -69,6 +69,9 @@ void ipfs_core_http_param_free(struct HttpParam* param);
  */
 int ipfs_core_http_request_process(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response);
 
+/** Process a `name resolve` / `name publish` request. */
+int ipfs_core_http_process_name(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response);
+
 /***
  * #49 phase 2: /api/v0/pubsub/sub — long-lived chunked NDJSON stream.
  * Takes over the client socket when the request is pubsub/sub.

@@ -585,6 +585,67 @@ int test_core_api_name_resolve_3() {
 	return retVal;
 }
 
+/**
+ * Regression: name/resolve sized its JSON buffer from the input path + peer id,
+ * then sprintf'd the RESOLVED path — a short /ipns/<id> resolving to a long
+ * /ipfs/<cid>/<subpath> overflowed the heap buffer.
+ */
+int test_core_http_name_resolve_long_path(void) {
+	const char* ipfs_path = "./tmp/test_http_name_resolve_long";
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	free(peer_id);
+	struct IpfsNode* local_node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &local_node))
+		return 0;
+
+	char long_target[512];
+	snprintf(long_target, sizeof(long_target),
+	         "/ipfs/QmcbMZW8hcd46AfUsJUxQYTanHYDpeUq3pBuX5nihPEKD9/");
+	for (size_t i = strlen(long_target); i < sizeof(long_target) - 1; i++)
+		long_target[i] = 'a' + (i % 26);
+	long_target[sizeof(long_target) - 1] = '\0';
+
+	int ok = 0;
+	struct HttpRequest* pub_req = ipfs_core_http_request_new();
+	struct HttpResponse* pub_resp = NULL;
+	struct HttpRequest* res_req = ipfs_core_http_request_new();
+	struct HttpResponse* res_resp = NULL;
+	if (!pub_req || !res_req)
+		goto exit;
+	pub_req->command = "name";
+	pub_req->sub_command = "publish";
+	libp2p_utils_vector_add(pub_req->arguments, long_target);
+	if (!ipfs_core_http_process_name(local_node, pub_req, &pub_resp))
+		goto exit;
+
+	char name_arg[160];
+	snprintf(name_arg, sizeof(name_arg), "/ipns/%s", local_node->identity->peer->id);
+	res_req->command = "name";
+	res_req->sub_command = "resolve";
+	libp2p_utils_vector_add(res_req->arguments, name_arg);
+	if (!ipfs_core_http_process_name(local_node, res_req, &res_resp) || !res_resp)
+		goto exit;
+
+	char expected[600];
+	snprintf(expected, sizeof(expected), "{ \"Path\": \"%s\" }", long_target);
+	ok = res_resp->bytes_size == strlen(expected) &&
+	     strcmp((char*)res_resp->bytes, expected) == 0;
+
+exit:
+	if (pub_resp)
+		ipfs_core_http_response_free(pub_resp);
+	if (res_resp)
+		ipfs_core_http_response_free(res_resp);
+	if (pub_req)
+		ipfs_core_http_request_free(pub_req);
+	if (res_req)
+		ipfs_core_http_request_free(res_req);
+	ipfs_node_free(local_node);
+	return ok;
+}
+
 int test_core_api_id() {
 	int retVal = 0;
 	struct IpfsNode* local_node = NULL;
