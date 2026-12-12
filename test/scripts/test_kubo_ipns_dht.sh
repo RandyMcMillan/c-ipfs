@@ -42,31 +42,44 @@ cleanup() {
 }
 trap cleanup EXIT
 
+read -r K_SWARM K_API K_GW C_SWARM C_API C_GW < <(python3 - <<'PYEOF'
+import socket
+socks = [socket.socket(socket.AF_INET, socket.SOCK_STREAM) for _ in range(6)]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in socks))
+for s in socks:
+    s.close()
+PYEOF
+)
+
 IPFS_PATH="$ROOT_K" "$KUBO" init >/dev/null 2>&1 || fail "K init"
 IPFS_PATH="$ROOT_C" "$CIPFS" init >/dev/null 2>&1 || fail "C init"
 IPFS_PATH="$ROOT_K" "$KUBO" config --json Bootstrap '[]' >/dev/null || fail "K bootstrap"
-IPFS_PATH="$ROOT_K" "$KUBO" config --json Addresses.Swarm '["/ip4/127.0.0.1/tcp/4471"]' >/dev/null || fail "K swarm"
-IPFS_PATH="$ROOT_K" "$KUBO" config Addresses.API /ip4/127.0.0.1/tcp/5571 >/dev/null || fail "K api"
-IPFS_PATH="$ROOT_K" "$KUBO" config Addresses.Gateway /ip4/127.0.0.1/tcp/8471 >/dev/null || fail "K gw"
-# loopback auto-mode kubo runs a CLIENT DHT (serves nothing); the gate needs
-# a serving DHT for the PUT_VALUE to land on
-IPFS_PATH="$ROOT_K" "$KUBO" config Routing.Type dhtserver >/dev/null || fail "K dhtserver"
+IPFS_PATH="$ROOT_K" "$KUBO" config --json Addresses.Swarm "[\"/ip4/127.0.0.1/tcp/$K_SWARM\"]" >/dev/null || fail "K swarm"
+IPFS_PATH="$ROOT_K" "$KUBO" config Addresses.API "/ip4/127.0.0.1/tcp/$K_API" >/dev/null || fail "K api"
+IPFS_PATH="$ROOT_K" "$KUBO" config Addresses.Gateway "/ip4/127.0.0.1/tcp/$K_GW" >/dev/null || fail "K gw"
+# Default dhtserver stores PUT_VALUEs on loopback; KUBO_DHT_MODE=auto runs
+# kubo's stock auto mode (client DHT serving only /ipfs/lan/kad/1.0.0) to
+# gate our listener-side /ipfs/lan/kad/1.0.0 serving.
+KUBO_DHT_MODE="${KUBO_DHT_MODE:-dhtserver}"
+IPFS_PATH="$ROOT_K" "$KUBO" config Routing.Type "$KUBO_DHT_MODE" >/dev/null || fail "K dht mode"
 
 IPFS_PATH="$ROOT_K" "$KUBO" daemon >"$LOG_K" 2>&1 & PID_K=$!
 for i in $(seq 1 60); do
-    IPFS_PATH="$ROOT_K" "$KUBO" id --api=/ip4/127.0.0.1/tcp/5571 >/dev/null 2>&1 && break
+    IPFS_PATH="$ROOT_K" "$KUBO" id --api="/ip4/127.0.0.1/tcp/$K_API" >/dev/null 2>&1 && break
     sleep 0.5
 done
-K_ID=$(IPFS_PATH="$ROOT_K" "$KUBO" id --api=/ip4/127.0.0.1/tcp/5571 | python3 -c 'import sys,json;print(json.load(sys.stdin)["ID"])')
+K_ID=$(IPFS_PATH="$ROOT_K" "$KUBO" id --api="/ip4/127.0.0.1/tcp/$K_API" | python3 -c 'import sys,json;print(json.load(sys.stdin)["ID"])')
 [ -n "$K_ID" ] || fail "K id"
 
-python3 - "$ROOT_C/config" "$K_ID" <<'EOF' || fail "C config"
+python3 - "$ROOT_C/config" "$K_ID" "$K_SWARM" "$C_API" "$C_SWARM" "$C_GW" <<'EOF' || fail "C config"
 import json,sys
 c=json.load(open(sys.argv[1]))
-c["Bootstrap"]=["/ip4/127.0.0.1/tcp/4471/p2p/"+sys.argv[2]]
-c["Addresses"]["API"]="/ip4/127.0.0.1/tcp/5572"
-c["Addresses"]["Swarm"]=["/ip4/127.0.0.1/tcp/4472"]
-c["Addresses"]["Gateway"]="/ip4/127.0.0.1/tcp/8472"
+c["Bootstrap"]=[f"/ip4/127.0.0.1/tcp/{sys.argv[3]}/p2p/{sys.argv[2]}"]
+c["Addresses"]["API"]=f"/ip4/127.0.0.1/tcp/{sys.argv[4]}"
+c["Addresses"]["Swarm"]=[f"/ip4/127.0.0.1/tcp/{sys.argv[5]}"]
+c["Addresses"]["Gateway"]=f"/ip4/127.0.0.1/tcp/{sys.argv[6]}"
 c.setdefault("Discovery",{}).setdefault("MDNS",{})["Enabled"]=False
 json.dump(c,open(sys.argv[1],"w"),indent=2)
 EOF
@@ -87,7 +100,7 @@ sleep 3
 echo "== K resolves C's name =="
 RESOLVED=""
 for i in $(seq 1 20); do
-    OUT=$(IPFS_PATH="$ROOT_K" "$KUBO" name resolve --api=/ip4/127.0.0.1/tcp/5571 "$C_ID" 2>/dev/null || true)
+    OUT=$(IPFS_PATH="$ROOT_K" "$KUBO" name resolve --api="/ip4/127.0.0.1/tcp/$K_API" "$C_ID" 2>/dev/null || true)
     if [ "$OUT" = "/ipfs/$CID" ]; then RESOLVED=1; break; fi
     sleep 1
 done

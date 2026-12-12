@@ -261,6 +261,7 @@ int ipfs_v2_listen_protocol_supported(struct IpfsNode* node, const char* protoco
 	        "/ipfs/id/push/1.0.0",
 	        "/ipfs/ping/1.0.0",
 	        "/ipfs/kad/1.0.0",
+	        "/ipfs/lan/kad/1.0.0",
 	        "/ipfs/bitswap/1.2.0",
 	        "/ipfs/bitswap/1.1.0",
 	        "/ipfs/bitswap/1.0.0",
