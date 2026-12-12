@@ -86,10 +86,13 @@ setup_host() { # ssh_target|local label arch runner_name
 import sys, json
 d = json.load(sys.stdin)
 arch = sys.argv[1]
+asset_arch = {"x86_64": "x64"}.get(arch, arch)
 ver = d["tag_name"].removeprefix("v")
 for a in d["assets"]:
-    if a["name"] == f"actions-runner-osx-{arch}-{ver}.tar.gz":
+    if a["name"] == f"actions-runner-osx-{asset_arch}-{ver}.tar.gz":
         digest = (a.get("digest") or "").removeprefix("sha256:")
+        if not digest:
+            sys.exit(f"release asset {a['name']} has no sha256 digest")
         print(ver, a["browser_download_url"], digest)
         break
 else:
