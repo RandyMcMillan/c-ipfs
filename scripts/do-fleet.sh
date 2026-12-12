@@ -147,7 +147,7 @@ up)
     ;;
 deploy)
     [ -s "$STATE" ] || die "no fleet state ($STATE) — run 'up' first (or use 'status')"
-    while read -r _name _r ip; do
+    while read -r _id _name _r ip; do
         echo "== provisioning $ip"
         provision "$ip"
     done < "$STATE"
@@ -163,7 +163,7 @@ run)
     script="${2:?usage: do-fleet.sh run <script> [args...]}"
     [ -s "$STATE" ] || die "no fleet state ($STATE)"
     [ -f "$script" ] || die "script not found: $script"
-    while read -r _name _r ip; do
+    while read -r _id _name _r ip; do
         echo "== $ip: $script ${*:3}"
         $SCP "$script" "root@$ip:/tmp/fleet-run.sh" >/dev/null
         $SSH "root@$ip" bash /tmp/fleet-run.sh "${@:3}" || echo "  (rc=$? on $ip)"
