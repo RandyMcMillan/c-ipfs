@@ -23,14 +23,17 @@ its evidence.
 
 ## 2. Protocol completeness (the known holes)
 
-- [ ] **#8 DHT remainder** — K-bucket routing table (256 buckets, K=20 +
+- [x] **#8 DHT remainder** — K-bucket routing table (256 buckets, K=20 +
   replacements, Amino node keys) wired into `find_closest_peers` and
   lookup seeding, 48h provider TTL + dedup/refresh + locking, and removal
   of the process-global lookup lock/target globals landed 2026-12-12;
-  kubo-as-middle-node chain test + stranger fetch green. Remaining:
-  pipelined alpha=10 query scheduling (currently round-parallel), Amino
-  IP-group diversity caps (`MaxPeersPerIPGroup=3` / `PerCpl=2`), and
-  `/ipfs/lan/kad/1.0.0`.
+  **pipelined alpha=10 query scheduling** (`df66b6e`, with early-exit
+  RST cancellation via `libp2p_yamux_stream_cancel`), **Amino IP-group
+  diversity caps** (`MaxPeersPerIPGroup=3` / `PerCpl=2`), and
+  **`/ipfs/lan/kad/1.0.0` listener serving** (`dcd97fe`, verified against
+  Kubo 0.43.0 in both `dhtserver` and `auto` modes) landed 2026-12-12;
+  3-node chain + stranger fetch green. Optional extra: kubo-as-middle-node
+  chain variant.
 - [ ] **#9 bitswap verification** — dedup/retry/provider-fallback
   audit against the spec; much is covered by existing gates, needs the
   verification pass and writeup.
