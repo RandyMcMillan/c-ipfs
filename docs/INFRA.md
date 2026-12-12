@@ -1,6 +1,6 @@
 # Infrastructure — public node + DNS
 
-State as of 2026-12-03. Everything here is drivable from this repo's scripts
+State as of 2026-12-12. Everything here is drivable from this repo's scripts
 plus two API credentials in the macOS keychain.
 
 ## Decentralization posture (standing policy)
@@ -129,6 +129,25 @@ per-machine names in this zone with the working key — not yet set up.
   upgrade to a direct connection. Needs `secrets.DO_API_TOKEN` (set) and
   `vars.DO_NAT_RELAY_IP` (set) / `vars.DO_NAT_RELAY_PEER` (set after the
   node's first verify).
+
+## Multi-region (MR) test fleets
+
+`scripts/do-fleet.sh` spins up tagged burst droplets across all 11
+`s-1vcpu-1gb` regions (`nyc1,nyc2,nyc3,sfo2,tor1,lon1,ams3,fra1,syd1,sgp1,blr1`)
+and runs scripts across them; `down` destroys by tag.
+
+```bash
+export TOKEN="$(security find-generic-password -s digital-ocean-shared-api-key -w)"
+scripts/do-fleet.sh regions
+scripts/do-fleet.sh up
+scripts/do-fleet.sh deploy
+scripts/do-fleet.sh down
+```
+
+Expansion plan (additional providers/accounts, `tc netem` + partition
+topologies, distributed asmap/crawler snapshots, Nostr+IPFS benchmark
+syndication, shell completions + man pages):
+`docs/PLAN_MMMR_EXPANSION.md`.
 
 ## Credentials map (keychain)
 
