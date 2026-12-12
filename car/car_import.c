@@ -87,7 +87,7 @@ static int cbor_text(struct car_cbor* c, const unsigned char** text, size_t* tex
 	unsigned long long arg = 0;
 	if (!cbor_arg(c, ib, &arg))
 		return 0;
-	if (c->pos + arg > c->len)
+	if (arg > c->len - c->pos)
 		return 0;
 	*text = &c->buf[c->pos];
 	*text_len = (size_t)arg;
@@ -102,7 +102,7 @@ static int cbor_bytes(struct car_cbor* c, const unsigned char** bytes, size_t* b
 	unsigned long long arg = 0;
 	if (!cbor_arg(c, ib, &arg))
 		return 0;
-	if (c->pos + arg > c->len)
+	if (arg > c->len - c->pos)
 		return 0;
 	*bytes = &c->buf[c->pos];
 	*bytes_len = (size_t)arg;
