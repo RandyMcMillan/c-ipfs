@@ -1001,27 +1001,29 @@ int test_providerstore_ttl_dedup_and_bounds(void) {
 	own = NULL;
 	own_lens = NULL;
 
-	/* Refresh extends lifetime: ttl=2s, add at t=0, refresh at ~1.2s,
-	 * verify still live at ~2.4s (would be expired without refresh). */
-	libp2p_providerstore_set_ttl(ps, 2);
+	/* Refresh extends lifetime. last_seen uses time(NULL) (1s granularity),
+	 * so choose margins that hold regardless of where in a second we start:
+	 * ttl=3s (expires at age >= 4 ticks); add at t0, refresh at >= t0+1.5s,
+	 * check at >= t1+2.5s (>= t0+4s: unrefreshed is expired, refreshed <=3
+	 * ticks is live), then check again at >= t1+4.5s (>= 4 ticks: expired). */
 	libp2p_providerstore_free(ps);
 	ps = libp2p_providerstore_new(NULL, &local_peer);
 	if (ps == NULL)
 		goto exit;
-	libp2p_providerstore_set_ttl(ps, 2);
+	libp2p_providerstore_set_ttl(ps, 3);
 	if (!libp2p_providerstore_add(ps, k1, sizeof(k1) - 1, peer_a, (int)strlen((const char*)peer_a)))
 		goto exit;
-	usleep(1200 * 1000);
+	usleep(1500 * 1000);
 	if (!libp2p_providerstore_add(ps, k1, sizeof(k1) - 1, peer_a, (int)strlen((const char*)peer_a)))
 		goto exit;
-	usleep(1200 * 1000);
+	usleep(2500 * 1000);
 	if (libp2p_providerstore_get(ps, k1, sizeof(k1) - 1, &got_id, &got_len) != 1)
 		goto exit;
 	free(got_id);
 	got_id = NULL;
 
 	/* Past TTL, records expire and are pruned from every read path. */
-	usleep(1100 * 1000);
+	usleep(2000 * 1000);
 	if (libp2p_providerstore_count(ps) != 0)
 		goto exit;
 	if (libp2p_providerstore_get(ps, k1, sizeof(k1) - 1, &got_id, &got_len) != 0)
