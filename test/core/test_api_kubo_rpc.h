@@ -459,3 +459,139 @@ int test_api_kubo_rpc_pubsub_stream_ndjson(void) {
 	ipfs_node_free(node);
 	return ok;
 }
+
+/* Browser CSRF / CORS gate: requests without Origin (curl/reqwest/CLI) pass;
+ * non-loopback Origins get 403 before dispatch (including pubsub/sub); allowed
+ * loopback or CIPFS_API_ALLOW_ORIGIN origins are echoed instead of ACAO: *. */
+int test_api_kubo_rpc_origin_check(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc_origin";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	free(peer_id);
+	struct IpfsNode* node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &node))
+		return 0;
+	if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(node);
+		return 0;
+	}
+	uint64_t sid = ipfs_pubsub_local_subscribe(node, "origin-topic");
+	char bound[128];
+	unsigned int port = 0;
+	int ok = sid != 0 &&
+	         ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+	         sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+
+	const char* saved_allow = getenv("CIPFS_API_ALLOW_ORIGIN");
+	char* saved_copy = saved_allow ? strdup(saved_allow) : NULL;
+	unsetenv("CIPFS_API_ALLOW_ORIGIN");
+	char resp[4096];
+
+	/* 1. No Origin header: accepted, and no wildcard ACAO emitted. */
+	if (ok) {
+		ok = rpc_pubsub_post(port, "origin-topic", "text/plain", "no-origin-ok", resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin") == NULL &&
+		     hub_expect_one(sid, "no-origin-ok", strlen("no-origin-ok"));
+	}
+	/* 2. Cross-site Origin POST is 403 and never reaches the hub. */
+	if (ok) {
+		const char* req =
+		        "POST /api/v0/pubsub/pub?arg=origin-topic HTTP/1.1\r\n"
+		        "Host: 127.0.0.1\r\n"
+		        "Origin: https://evil.example\r\n"
+		        "Content-Type: text/plain\r\n"
+		        "Content-Length: 12\r\n\r\n"
+		        "csrf-blocked";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "403 Forbidden") != NULL;
+		uint8_t* data = NULL;
+		size_t len = 0;
+		if (ok && ipfs_pubsub_local_next(sid, 150, &data, &len, NULL, NULL, NULL) != 0) {
+			fprintf(stderr, "cross-site Origin POST leaked a message into the hub\n");
+			free(data);
+			ok = 0;
+		}
+	}
+	/* 3. Cross-site Origin on pubsub/sub is rejected before streaming starts. */
+	if (ok) {
+		const char* req =
+		        "GET /api/v0/pubsub/sub?arg=origin-topic HTTP/1.1\r\n"
+		        "Host: 127.0.0.1\r\n"
+		        "Origin: https://evil.example\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "403 Forbidden") != NULL;
+	}
+	/* 4. Loopback Origins (localhost / 127.0.0.1) are echoed, not "*". */
+	if (ok) {
+		const char* req =
+		        "GET /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "origin: http://localhost:8080\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin: http://localhost:8080\r\n") != NULL &&
+		     strstr(resp, "Vary: Origin\r\n") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin: *") == NULL;
+	}
+	if (ok) {
+		const char* req =
+		        "GET /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: http://127.0.0.1:5000\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin: http://127.0.0.1:5000\r\n") != NULL;
+	}
+	/* 5. Prefix lookalikes and sandboxed "null" origins are rejected. */
+	if (ok) {
+		const char* req =
+		        "GET /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: http://localhost.evil.example\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "403 Forbidden") != NULL;
+	}
+	if (ok) {
+		const char* req =
+		        "GET /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: null\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "403 Forbidden") != NULL;
+	}
+	/* 6. CIPFS_API_ALLOW_ORIGIN opts in one explicit origin. */
+	if (ok) {
+		setenv("CIPFS_API_ALLOW_ORIGIN", "https://randymcmillan.github.io", 1);
+		const char* req =
+		        "GET /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: https://randymcmillan.github.io\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin: https://randymcmillan.github.io\r\n") != NULL;
+		const char* bad =
+		        "GET /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: https://evil.example\r\n\r\n";
+		ok = ok && rpc_request((int)port, bad, resp, sizeof(resp)) &&
+		     strstr(resp, "403 Forbidden") != NULL;
+	}
+
+	if (saved_copy) {
+		setenv("CIPFS_API_ALLOW_ORIGIN", saved_copy, 1);
+		free(saved_copy);
+	} else {
+		unsetenv("CIPFS_API_ALLOW_ORIGIN");
+	}
+	ipfs_pubsub_local_unsubscribe(sid);
+	ipfs_http_rpc_stop(node);
+	ipfs_node_free(node);
+	return ok;
+}
