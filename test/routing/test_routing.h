@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "libp2p/os/utils.h"
 #include "libp2p/utils/logger.h"
@@ -918,5 +919,128 @@ exit:
 	if (ps)
 		libp2p_providerstore_free(ps);
 	free(local_peer.id);
+	return ok;
+}
+
+/* Amino DHT provider-store parity: NULL-datastore safety, dedup + refresh
+ * on repeat ADD_PROVIDER, oldest-first capacity bound, and TTL expiry. */
+int test_providerstore_ttl_dedup_and_bounds(void) {
+	struct Libp2pPeer local_peer;
+	struct ProviderStore* ps = NULL;
+	unsigned char* got_id = NULL;
+	int got_len = 0;
+	unsigned char** ids = NULL;
+	int* id_lens = NULL;
+	unsigned char** own = NULL;
+	int* own_lens = NULL;
+	int ok = 0;
+
+	memset(&local_peer, 0, sizeof(local_peer));
+	local_peer.id = "12D3KooWHnrGURZT9SEhH8jkkNsrpQpvrhZBqo22cAbrtebRhWeT";
+	local_peer.id_size = (int)strlen(local_peer.id);
+	const unsigned char* peer_a = (const unsigned char*)"12D3KooWHhvzawQ4ciAAHH4UBojBsm6KBfrSAgEz3hmYvEMF8Mea";
+	const unsigned char* peer_b = (const unsigned char*)"12D3KooWNu3bMsDbFoWTWboAfBTmT81ENz1NrB8b9CKyw1Xs2RVk";
+	const unsigned char k1[] = "provider-key-1";
+	const unsigned char k2[] = "provider-key-2";
+
+	ps = libp2p_providerstore_new(NULL, &local_peer);
+	if (ps == NULL)
+		goto exit;
+
+	/* NULL datastore must be safe (no local block lookup). */
+	if (libp2p_providerstore_get(ps, k1, sizeof(k1) - 1, &got_id, &got_len) != 0)
+		goto exit;
+
+	if (!libp2p_providerstore_add(ps, k1, sizeof(k1) - 1, peer_a, (int)strlen((const char*)peer_a)))
+		goto exit;
+	/* Repeat announce of the same (key, peer) dedups in place. */
+	if (!libp2p_providerstore_add(ps, k1, sizeof(k1) - 1, peer_a, (int)strlen((const char*)peer_a)))
+		goto exit;
+	if (libp2p_providerstore_count(ps) != 1)
+		goto exit;
+	if (libp2p_providerstore_get(ps, k1, sizeof(k1) - 1, &got_id, &got_len) != 1 ||
+	    got_len != (int)strlen((const char*)peer_a) || memcmp(got_id, peer_a, (size_t)got_len) != 0)
+		goto exit;
+	free(got_id);
+	got_id = NULL;
+
+	if (!libp2p_providerstore_add(ps, k1, sizeof(k1) - 1, peer_b, (int)strlen((const char*)peer_b)))
+		goto exit;
+	if (libp2p_providerstore_count(ps) != 2)
+		goto exit;
+	int n = libp2p_providerstore_get_providers(ps, k1, sizeof(k1) - 1, 20, &ids, &id_lens);
+	if (n != 2)
+		goto exit;
+	for (int i = 0; i < n; i++)
+		free(ids[i]);
+	free(ids);
+	free(id_lens);
+	ids = NULL;
+	id_lens = NULL;
+
+	/* Bounded capacity evicts the oldest record when full. */
+	libp2p_providerstore_set_max_entries(ps, 2);
+	if (!libp2p_providerstore_add(ps, k2, sizeof(k2) - 1, peer_a, (int)strlen((const char*)peer_a)))
+		goto exit;
+	if (libp2p_providerstore_count(ps) != 2)
+		goto exit;
+	n = libp2p_providerstore_own_hashes(ps, peer_b, (int)strlen((const char*)peer_b), &own, &own_lens);
+	if (n != 1 || own_lens[0] != (int)sizeof(k1) - 1 || memcmp(own[0], k1, sizeof(k1) - 1) != 0)
+		goto exit;
+	free(own[0]);
+	free(own);
+	free(own_lens);
+	own = NULL;
+	own_lens = NULL;
+	n = libp2p_providerstore_own_hashes(ps, peer_a, (int)strlen((const char*)peer_a), &own, &own_lens);
+	if (n != 1 || own_lens[0] != (int)sizeof(k2) - 1 || memcmp(own[0], k2, sizeof(k2) - 1) != 0)
+		goto exit;
+	free(own[0]);
+	free(own);
+	free(own_lens);
+	own = NULL;
+	own_lens = NULL;
+
+	/* Refresh extends lifetime: ttl=2s, add at t=0, refresh at ~1.2s,
+	 * verify still live at ~2.4s (would be expired without refresh). */
+	libp2p_providerstore_set_ttl(ps, 2);
+	libp2p_providerstore_free(ps);
+	ps = libp2p_providerstore_new(NULL, &local_peer);
+	if (ps == NULL)
+		goto exit;
+	libp2p_providerstore_set_ttl(ps, 2);
+	if (!libp2p_providerstore_add(ps, k1, sizeof(k1) - 1, peer_a, (int)strlen((const char*)peer_a)))
+		goto exit;
+	usleep(1200 * 1000);
+	if (!libp2p_providerstore_add(ps, k1, sizeof(k1) - 1, peer_a, (int)strlen((const char*)peer_a)))
+		goto exit;
+	usleep(1200 * 1000);
+	if (libp2p_providerstore_get(ps, k1, sizeof(k1) - 1, &got_id, &got_len) != 1)
+		goto exit;
+	free(got_id);
+	got_id = NULL;
+
+	/* Past TTL, records expire and are pruned from every read path. */
+	usleep(1100 * 1000);
+	if (libp2p_providerstore_count(ps) != 0)
+		goto exit;
+	if (libp2p_providerstore_get(ps, k1, sizeof(k1) - 1, &got_id, &got_len) != 0)
+		goto exit;
+	if (libp2p_providerstore_get_providers(ps, k1, sizeof(k1) - 1, 20, &ids, &id_lens) != 0)
+		goto exit;
+	if (libp2p_providerstore_own_hashes(ps, peer_a, (int)strlen((const char*)peer_a), &own, &own_lens) != 0)
+		goto exit;
+
+	ok = 1;
+exit:
+	free(got_id);
+	for (int i = 0; ids != NULL && i < 2; i++)
+		free(ids[i]);
+	free(ids);
+	free(id_lens);
+	free(own);
+	free(own_lens);
+	if (ps)
+		libp2p_providerstore_free(ps);
 	return ok;
 }

@@ -1,4 +1,6 @@
 #include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "ipfs/routing/routing.h"
 #include "ipfs/core/null.h"
@@ -54,21 +56,22 @@ int ipfs_routing_kademlia_reprovide(struct IpfsRouting* routing) {
 	    !routing->local_node->identity->peer->id || !routing->Provide)
 		return 0;
 	struct ProviderStore* store = routing->local_node->providerstore;
-	if (!store->provider_entries)
-		return 0;
 	const unsigned char* self_id = (const unsigned char*)routing->local_node->identity->peer->id;
-	size_t self_id_size = routing->local_node->identity->peer->id_size;
+	int self_id_size = routing->local_node->identity->peer->id_size;
 	/* providerstore holds BOTH our own records and remote peers' ADD_PROVIDER
 	 * announcements; re-announcing remote entries would claim we provide CIDs
-	 * we do not hold (and peers now reject those as spoofed). */
-	for (int i = 0; i < store->provider_entries->total; i++) {
-		struct ProviderEntry* entry = (struct ProviderEntry*)libp2p_utils_vector_get(store->provider_entries, i);
-		if (entry && entry->hash && entry->hash_size > 0 &&
-		    entry->peer_id_size == (int)self_id_size &&
-		    memcmp(entry->peer_id, self_id, self_id_size) == 0) {
-			routing->Provide(routing, entry->hash, entry->hash_size);
-		}
+	 * we do not hold (and peers now reject those as spoofed). Snapshot our own
+	 * unexpired hashes under the store lock before calling Provide (which
+	 * re-adds to the store). */
+	unsigned char** hashes = NULL;
+	int* hash_sizes = NULL;
+	int count = libp2p_providerstore_own_hashes(store, self_id, self_id_size, &hashes, &hash_sizes);
+	for (int i = 0; i < count; i++) {
+		routing->Provide(routing, hashes[i], hash_sizes[i]);
+		free(hashes[i]);
 	}
+	free(hashes);
+	free(hash_sizes);
 	return 1;
 }
 

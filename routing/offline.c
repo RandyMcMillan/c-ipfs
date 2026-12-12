@@ -12,53 +12,52 @@
 #include "ipfs/routing/routing.h"
 #include "ipfs/importer/resolver.h"
 
-int ipfs_routing_generic_put_value (ipfs_routing* offlineRouting, const unsigned char *key, size_t key_size, const void *val, size_t vlen)
-{
-    int err;
-    char *record, *nkey;
-    size_t len, nkey_len;
+int ipfs_routing_generic_put_value(ipfs_routing* offlineRouting, const unsigned char* key, size_t key_size, const void* val, size_t vlen) {
+	int err;
+	char *record, *nkey;
+	size_t len, nkey_len;
 
-    err = libp2p_record_make_put_record (&record, &len, offlineRouting->sk, (const char*)key, val, vlen, 0);
+	err = libp2p_record_make_put_record(&record, &len, offlineRouting->sk, (const char*)key, val, vlen, 0);
 
-    if (err) {
-        return err;
-    }
+	if (err) {
+		return err;
+	}
 
-    size_t nkey_max = ((key_size + 4) / 5) * 8 + 1;
-    nkey = malloc(nkey_max);
-    if (!nkey) {
-        free (record);
-        return -1;
-    }
+	size_t nkey_max = ((key_size + 4) / 5) * 8 + 1;
+	nkey = malloc(nkey_max);
+	if (!nkey) {
+		free(record);
+		return -1;
+	}
 
-    if (!ipfs_datastore_helper_ds_key_from_binary(key, key_size, (unsigned char*)nkey, nkey_max, &nkey_len)) {
-        free (nkey);
-        free (record);
-        return -1;
-    }
+	if (!ipfs_datastore_helper_ds_key_from_binary(key, key_size, (unsigned char*)nkey, nkey_max, &nkey_len)) {
+		free(nkey);
+		free(record);
+		return -1;
+	}
 
-    struct DatastoreRecord* ds_record = libp2p_datastore_record_new();
-    if (!ds_record) {
-        free (nkey);
-        free (record);
-        return -1;
-    }
-    ds_record->key = (uint8_t*)nkey;
-    ds_record->key_size = nkey_len;
-    ds_record->value = (uint8_t*)record;
-    ds_record->value_size = len;
-    ds_record->timestamp = 0;
+	struct DatastoreRecord* ds_record = libp2p_datastore_record_new();
+	if (!ds_record) {
+		free(nkey);
+		free(record);
+		return -1;
+	}
+	ds_record->key = (uint8_t*)nkey;
+	ds_record->key_size = nkey_len;
+	ds_record->value = (uint8_t*)record;
+	ds_record->value_size = len;
+	ds_record->timestamp = 0;
 
-    struct Datastore* datastore = offlineRouting->local_node->repo->config->datastore;
-    if (!datastore || !datastore->datastore_put) {
-        libp2p_datastore_record_free(ds_record);
-        free (record);
-        return -1;
-    }
+	struct Datastore* datastore = offlineRouting->local_node->repo->config->datastore;
+	if (!datastore || !datastore->datastore_put) {
+		libp2p_datastore_record_free(ds_record);
+		free(record);
+		return -1;
+	}
 
-    int put_ret = datastore->datastore_put(ds_record, datastore);
-    libp2p_datastore_record_free(ds_record);
-    return put_ret == 1 ? 0 : -1;
+	int put_ret = datastore->datastore_put(ds_record, datastore);
+	libp2p_datastore_record_free(ds_record);
+	return put_ret == 1 ? 0 : -1;
 }
 
 /***
@@ -70,8 +69,7 @@ int ipfs_routing_generic_put_value (ipfs_routing* offlineRouting, const unsigned
  * @param vlen the size of the results
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_routing_generic_get_value (ipfs_routing* routing, const unsigned char *key, size_t key_size, void **val, size_t *vlen)
-{
+int ipfs_routing_generic_get_value(ipfs_routing* routing, const unsigned char* key, size_t key_size, void** val, size_t* vlen) {
 	int retVal = 0;
 
 	if (routing->local_node->mode == MODE_API_AVAILABLE) {
@@ -108,25 +106,25 @@ int ipfs_routing_generic_get_value (ipfs_routing* routing, const unsigned char *
 			retVal = 1;
 		}
 	} else {
-	    struct HashtableNode* node = NULL;
-	    *val = NULL;
+		struct HashtableNode* node = NULL;
+		*val = NULL;
 
-	    if (!ipfs_merkledag_get(key, key_size, &node, routing->local_node->repo)) {
+		if (!ipfs_merkledag_get(key, key_size, &node, routing->local_node->repo)) {
 			goto exit;
 		}
 
-	    // protobuf the node
-	    int protobuf_size = ipfs_hashtable_node_protobuf_encode_size(node);
-	    *val = malloc(protobuf_size);
-	    if (*val == NULL)
-	    	goto exit;
+		// protobuf the node
+		int protobuf_size = ipfs_hashtable_node_protobuf_encode_size(node);
+		*val = malloc(protobuf_size);
+		if (*val == NULL)
+			goto exit;
 
-	    if (ipfs_hashtable_node_protobuf_encode(node, *val, protobuf_size, vlen) == 0) {
-	    		goto exit;
-	    }
+		if (ipfs_hashtable_node_protobuf_encode(node, *val, protobuf_size, vlen) == 0) {
+			goto exit;
+		}
 
-	    retVal = 1;
-	    exit:
+		retVal = 1;
+	exit:
 		if (node != NULL)
 			ipfs_hashtable_node_free(node);
 		if (retVal != 1 && *val != NULL) {
@@ -134,14 +132,13 @@ int ipfs_routing_generic_get_value (ipfs_routing* routing, const unsigned char *
 			*val = NULL;
 		}
 	}
-    return retVal;
+	return retVal;
 }
 
 // forward declaration
 int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers);
 
-int ipfs_routing_offline_find_providers (ipfs_routing* routing, const unsigned char *key, size_t key_size, struct Libp2pVector** peers)
-{
+int ipfs_routing_offline_find_providers(ipfs_routing* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers) {
 	if (routing->local_node->mode == MODE_API_AVAILABLE) {
 		unsigned char buffer[256];
 		if (!ipfs_cid_hash_to_base58(key, key_size, &buffer[0], 256)) {
@@ -168,7 +165,8 @@ int ipfs_routing_offline_find_providers (ipfs_routing* routing, const unsigned c
 		while (ptr && (ptr = strstr(ptr, "\"ID\":\"")) != NULL) {
 			ptr += 6; // skip past "ID":"
 			char* end = strchr(ptr, '"');
-			if (!end) break;
+			if (!end)
+				break;
 			size_t id_len = end - ptr;
 			if (id_len > 0 && id_len < 128) {
 				char id_str[128];
@@ -189,7 +187,7 @@ int ipfs_routing_offline_find_providers (ipfs_routing* routing, const unsigned c
 
 	unsigned char* peer_id;
 	int peer_id_size;
-	struct Libp2pPeer *peer;
+	struct Libp2pPeer* peer;
 
 	// see if we can find the key, and retrieve the peer who has it
 	if (!libp2p_providerstore_get(routing->local_node->providerstore, key, key_size, &peer_id, &peer_id_size)) {
@@ -214,9 +212,8 @@ int ipfs_routing_offline_find_providers (ipfs_routing* routing, const unsigned c
 	return 1;
 }
 
-int ipfs_routing_offline_find_peer (ipfs_routing* offlineRouting, const unsigned char *peer_id, size_t pid_size, struct Libp2pPeer **result)
-{
-    return 0;
+int ipfs_routing_offline_find_peer(ipfs_routing* offlineRouting, const unsigned char* peer_id, size_t pid_size, struct Libp2pPeer** result) {
+	return 0;
 }
 
 /**
@@ -226,8 +223,7 @@ int ipfs_routing_offline_find_peer (ipfs_routing* offlineRouting, const unsigned
  * @param incoming_hash_size the length of the hash array
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_routing_offline_provide (ipfs_routing* offlineRouting, const unsigned char *incoming_hash, size_t incoming_hash_size)
-{
+int ipfs_routing_offline_provide(ipfs_routing* offlineRouting, const unsigned char* incoming_hash, size_t incoming_hash_size) {
 	if (offlineRouting->local_node->mode == MODE_API_AVAILABLE) {
 		unsigned char buffer[256];
 		if (!ipfs_cid_hash_to_base58(incoming_hash, incoming_hash_size, &buffer[0], 256)) {
@@ -253,12 +249,11 @@ int ipfs_routing_offline_provide (ipfs_routing* offlineRouting, const unsigned c
 		libp2p_logger_debug("offline", "Unable to announce that I can provide the hash, as API not available.\n");
 	}
 
-    return 0;
+	return 0;
 }
 
-int ipfs_routing_offline_ping (ipfs_routing* offlineRouting, struct Libp2pPeer* peer)
-{
-    return ErrOffline;
+int ipfs_routing_offline_ping(ipfs_routing* offlineRouting, struct Libp2pPeer* peer) {
+	return ErrOffline;
 }
 
 /**
@@ -266,19 +261,18 @@ int ipfs_routing_offline_ping (ipfs_routing* offlineRouting, struct Libp2pPeer* 
  * @param offlineRouting the interface
  * @returns 0
  */
-int ipfs_routing_offline_bootstrap (ipfs_routing* routing)
-{
+int ipfs_routing_offline_bootstrap(ipfs_routing* routing) {
 	if (routing->local_node->mode == MODE_API_AVAILABLE) {
 		// do nothing
 	} else {
 		char* peer_id = NULL;
 		int peer_id_size = 0;
 		struct MultiAddress* address = NULL;
-		struct Libp2pPeer *peer = NULL;
+		struct Libp2pPeer* peer = NULL;
 
 		// for each address in our bootstrap list, add info into the peerstore
 		struct Libp2pVector* bootstrap_peers = routing->local_node->repo->config->bootstrap_peers;
-		for(int i = 0; i < bootstrap_peers->total; i++) {
+		for (int i = 0; i < bootstrap_peers->total; i++) {
 			address = (struct MultiAddress*)libp2p_utils_vector_get(bootstrap_peers, i);
 			// attempt to get the peer ID
 			peer_id = multiaddress_get_peer_id(address);
@@ -325,38 +319,42 @@ int ipfs_routing_offline_bootstrap (ipfs_routing* routing)
 	return 0;
 }
 
-int ipfs_routing_offline_reprovide (struct IpfsRouting* routing) {
-	if (!routing || !routing->local_node || !routing->local_node->providerstore) return 0;
+int ipfs_routing_offline_reprovide(struct IpfsRouting* routing) {
+	if (!routing || !routing->local_node || !routing->local_node->providerstore || !routing->local_node->identity || !routing->local_node->identity->peer)
+		return 0;
 	struct ProviderStore* store = routing->local_node->providerstore;
-	if (!store->provider_entries) return 0;
-	for (int i = 0; i < store->provider_entries->total; i++) {
-		struct ProviderEntry* entry = (struct ProviderEntry*)libp2p_utils_vector_get(store->provider_entries, i);
-		if (entry && entry->hash && entry->hash_size > 0) {
-			routing->Provide(routing, entry->hash, entry->hash_size);
-		}
+	unsigned char** hashes = NULL;
+	int* hash_sizes = NULL;
+	int count = libp2p_providerstore_own_hashes(store,
+	                                            (const unsigned char*)routing->local_node->identity->peer->id,
+	                                            routing->local_node->identity->peer->id_size, &hashes, &hash_sizes);
+	for (int i = 0; i < count; i++) {
+		routing->Provide(routing, hashes[i], hash_sizes[i]);
+		free(hashes[i]);
 	}
+	free(hashes);
+	free(hash_sizes);
 	return 1;
 }
 
-struct IpfsRouting* ipfs_routing_new_offline (struct IpfsNode* local_node, struct RsaPrivateKey *private_key)
-{
-    struct IpfsRouting *offlineRouting = malloc (sizeof(struct IpfsRouting));
+struct IpfsRouting* ipfs_routing_new_offline(struct IpfsNode* local_node, struct RsaPrivateKey* private_key) {
+	struct IpfsRouting* offlineRouting = malloc(sizeof(struct IpfsRouting));
 
-    if (offlineRouting) {
-        offlineRouting->local_node     = local_node;
-        offlineRouting->sk            = private_key;
+	if (offlineRouting) {
+		offlineRouting->local_node = local_node;
+		offlineRouting->sk = private_key;
 
-        offlineRouting->PutValue      = ipfs_routing_generic_put_value;
-        offlineRouting->GetValue      = ipfs_routing_generic_get_value;
-        offlineRouting->FindProviders = ipfs_routing_offline_find_providers;
-        offlineRouting->FindPeer      = ipfs_routing_offline_find_peer;
-        offlineRouting->Provide       = ipfs_routing_offline_provide;
-        offlineRouting->Reprovide     = ipfs_routing_offline_reprovide;
-        offlineRouting->Ping          = ipfs_routing_offline_ping;
-        offlineRouting->Bootstrap     = ipfs_routing_offline_bootstrap;
-    }
+		offlineRouting->PutValue = ipfs_routing_generic_put_value;
+		offlineRouting->GetValue = ipfs_routing_generic_get_value;
+		offlineRouting->FindProviders = ipfs_routing_offline_find_providers;
+		offlineRouting->FindPeer = ipfs_routing_offline_find_peer;
+		offlineRouting->Provide = ipfs_routing_offline_provide;
+		offlineRouting->Reprovide = ipfs_routing_offline_reprovide;
+		offlineRouting->Ping = ipfs_routing_offline_ping;
+		offlineRouting->Bootstrap = ipfs_routing_offline_bootstrap;
+	}
 
-    return offlineRouting;
+	return offlineRouting;
 }
 
 int ipfs_routing_offline_free(ipfs_routing* incoming) {
