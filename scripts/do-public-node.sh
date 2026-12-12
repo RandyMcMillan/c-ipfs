@@ -24,9 +24,11 @@ curl() { command curl --disable "$@"; }
 #   destroy    delete the droplet
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE=/tmp/do-public-node.env
 API=https://api.digitalocean.com/v2
 SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+SCP="scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 REGION=syd1
 SIZE=s-1vcpu-2gb
 IMAGE=ubuntu-24-04-x64
@@ -110,81 +112,17 @@ c["Nostr"]["Relay"]["Port"] = 7777
 json.dump(c, open(p, "w"), indent=1)
 PY
 
-# systemd unit
-cat > /etc/systemd/system/c-ipfs.service <<'UNIT'
-[Unit]
-Description=c-ipfs public node
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Environment=IPFS_PATH=/root/.c-ipfs
-ExecStart=/root/c-ipfs/main/ipfs daemon
-Restart=always
-RestartSec=5
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable -q c-ipfs
-systemctl restart c-ipfs
-
-# deploy cron: pull + rebuild + restart on change (serial make: -j races
-# nostril/sha256.o between module builds)
-cat > /root/deploy.sh <<'DEPLOY'
-#!/bin/bash
-cd /root/c-ipfs || exit 0
-git fetch -q origin master || exit 0
-LOCAL=$(git rev-parse HEAD)
-REMOTE=$(git rev-parse origin/master)
-[ "$LOCAL" = "$REMOTE" ] && exit 0
-{
-  echo "$(date -u +%FT%TZ) deploying $LOCAL -> $REMOTE"
-  git pull -q origin master
-  git submodule update --init --recursive -q
-  if make all > /tmp/node_build.log 2>&1; then
-    systemctl restart c-ipfs
-    echo "$(date -u +%FT%TZ) deployed $(git rev-parse --short HEAD)"
-  else
-    echo "$(date -u +%FT%TZ) BUILD FAILED — keeping old binary"
-    git reset -q --hard "$LOCAL"
-  fi
-} >> /var/log/c-ipfs-deploy.log 2>&1
-DEPLOY
-chmod +x /root/deploy.sh
-( crontab -l 2>/dev/null | grep -v deploy.sh; echo "*/15 * * * * /root/deploy.sh" ) | crontab -
-
-# site mirror: import the gh-pages repo.car so the DNSLink root
-# (_dnslink.gnostr.org -> /ipfs/<root>) is servable from THIS node —
-# DNSLink names the CID; this makes us an always-on seeder of it.
-cat > /root/site-mirror.sh <<'MIRROR'
-#!/bin/bash
-set -e
-export IPFS_PATH=/root/.c-ipfs
-M=$(curl -sf -m 30 https://randymcmillan.github.io/c-ipfs/repo-manifest.json) || exit 0
-ROOT=$(echo "$M" | python3 -c 'import sys,json;print(json.load(sys.stdin)["root"])' 2>/dev/null)
-[ -n "$ROOT" ] || exit 0
-MARK=/root/.site-mirror-root
-[ "$(cat $MARK 2>/dev/null)" = "$ROOT" ] && exit 0
-curl -sf -m 600 -o /tmp/repo.car https://randymcmillan.github.io/c-ipfs/repo.car || exit 0
-{
-  echo "$(date -u +%FT%TZ) importing site root $ROOT"
-  /root/c-ipfs/main/ipfs dag import /tmp/repo.car && echo "$ROOT" > $MARK
-  rm -f /tmp/repo.car
-} >> /var/log/site-mirror.log 2>&1
-MIRROR
-chmod +x /root/site-mirror.sh
-( crontab -l 2>/dev/null | grep -v site-mirror.sh; echo "7 * * * * /root/site-mirror.sh" ) | crontab -
-
-sleep 6
-systemctl is-active c-ipfs
-journalctl -u c-ipfs --no-pager -n 5 | grep -a "is ready" || true
-NODE_PEER=$(journalctl -u c-ipfs --no-pager | sed -n 's/.*Daemon for \([^ ]*\) is ready.*/\1/p' | head -1)
-echo "NODE_PEER=$NODE_PEER"
-echo NODE_PROVISIONED
+echo NODE_DEPS_READY
 EOF
+
+    # systemd unit + release self-convergence cron + site mirror + relay seeds
+    # live in scripts/droplet/ (the single source of truth; install.sh runs the
+    # initial release deploy when /opt/c-ipfs/current does not exist yet).
+    echo "== installing tracked droplet ops (scripts/droplet/) on $NODE_IP =="
+    $SSH root@"$NODE_IP" "rm -rf /tmp/c-ipfs-droplet-ops && mkdir -p /tmp/c-ipfs-droplet-ops"
+    $SCP -r "$SCRIPT_DIR/droplet/." root@"$NODE_IP":/tmp/c-ipfs-droplet-ops/
+    $SSH root@"$NODE_IP" 'bash /tmp/c-ipfs-droplet-ops/install.sh && rm -rf /tmp/c-ipfs-droplet-ops'
+    $SSH root@"$NODE_IP" 'systemctl is-active c-ipfs; journalctl -u c-ipfs --no-pager | grep -a "Daemon for" | tail -n 1'
     echo "== provision done — next: $0 verify =="
     ;;
 

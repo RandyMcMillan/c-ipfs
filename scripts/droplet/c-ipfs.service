@@ -1,0 +1,14 @@
+[Unit]
+Description=c-ipfs public node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=IPFS_PATH=/root/.c-ipfs
+ExecStart=/root/c-ipfs/main/ipfs daemon
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

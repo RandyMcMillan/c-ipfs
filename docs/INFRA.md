@@ -71,7 +71,19 @@ ubuntu-24.04, IPv6):
   ```
 
 Lifecycle: `scripts/do-public-node.sh` (create/provision/verify/ssh/destroy;
-TOKEN from keychain `digital-ocean-shared-api-key`).
+TOKEN from keychain `digital-ocean-shared-api-key`). `provision` installs the
+tracked ops bundle in `scripts/droplet/` via `scripts/droplet/install.sh`:
+
+- `deploy.sh` → `/root/deploy.sh` (15-min release self-convergence)
+- `site-mirror.sh` → `/root/site-mirror.sh` (hourly gh-pages `repo.car` import
+  via `/opt/c-ipfs/current/bin/c-ipfs`)
+- `relays.yml` → `/root/relays.yml` (hourly/daily `nostr crawl` seed set)
+- `c-ipfs.service` + `c-ipfs-release-override.conf` → systemd unit + drop-in
+- `crontab` → the four managed cron entries (merged without touching unrelated
+  entries)
+
+To converge a live droplet after editing those files, copy `scripts/droplet/`
+to the host and run `bash install.sh` as root (idempotent; safe on `syd1`).
 
 ## DNS — gnostr.org
 

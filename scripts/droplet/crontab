@@ -1,0 +1,4 @@
+*/15 * * * * /root/deploy.sh
+7 * * * * /root/site-mirror.sh
+23 * * * * IPFS_PATH=/root/.c-ipfs /opt/c-ipfs/current/bin/c-ipfs nostr crawl --relays /root/relays.yml --timeout 6000 >> /var/log/c-ipfs-crawl.log 2>&1
+41 0 * * * IPFS_PATH=/root/.c-ipfs /opt/c-ipfs/current/bin/c-ipfs nostr crawl --export --publish >> /var/log/c-ipfs-crawl.log 2>&1

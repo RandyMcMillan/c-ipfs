@@ -1,0 +1,11 @@
+# c-ipfs nostr crawler relay set (gnostr relays.yml shape: one URL per line)
+wss://offchain.pub
+wss://relay.damus.io
+wss://nos.lol
+wss://relay.nostr.band
+wss://relay.snort.social
+wss://nostr.wine
+wss://eden.nostr.land
+wss://atlas.nostr.land
+wss://relay.nsec.app
+ws://209.38.92.146:7777
