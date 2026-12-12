@@ -56,9 +56,21 @@ json.dump(c, open(p, 'w'), indent=2)
 PYEOF
 }
 
-setup_node "$RA" 4771 5771
-setup_node "$RB" 4772 5772
-setup_node "$RC" 4773 5773
+# Allocate 6 distinct free loopback ports (parallel test runs must not collide).
+read -r PA_S PA_A PB_S PB_A PC_S PC_A < <(python3 - <<'PYEOF'
+import socket
+socks = [socket.socket(socket.AF_INET, socket.SOCK_STREAM) for _ in range(6)]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in socks))
+for s in socks:
+    s.close()
+PYEOF
+)
+
+setup_node "$RA" "$PA_S" "$PA_A"
+setup_node "$RB" "$PB_S" "$PB_A"
+setup_node "$RC" "$PC_S" "$PC_A"
 
 echo "== starting C (provider) =="
 echo "dht-chain-payload-$(date +%s)" > "$RC/payload.txt"
@@ -78,7 +90,7 @@ B_ID=$(grep -m1 "Daemon for" "$RB/daemon.log" | sed 's/.*Daemon for \([^ ]*\) is
 [ -n "$B_ID" ] || fail "B id"
 # C dials B (not B->C): Provide announces to peers in C's peerstore with
 # addresses, which inbound-only connections do not populate yet.
-IPFS_PATH="$RC" "$CIPFS" swarm connect "/ip4/127.0.0.1/tcp/4772/p2p/$B_ID" >/dev/null 2>&1 || fail "C connect B"
+IPFS_PATH="$RC" "$CIPFS" swarm connect "/ip4/127.0.0.1/tcp/$PB_S/p2p/$B_ID" >/dev/null 2>&1 || fail "C connect B"
 echo "C <-> B connected"
 
 echo "== starting A (requester) =="
@@ -86,12 +98,12 @@ IPFS_PATH="$RA" "$CIPFS" daemon > "$RA/daemon.log" 2>&1 & PIDS="$PIDS $!"
 sleep 3
 B_ID=$(grep -m1 "Daemon for" "$RB/daemon.log" | sed 's/.*Daemon for \([^ ]*\) is ready.*/\1/')
 [ -n "$B_ID" ] || fail "B id"
-IPFS_PATH="$RA" "$CIPFS" swarm connect "/ip4/127.0.0.1/tcp/4772/p2p/$B_ID" >/dev/null 2>&1 || fail "A connect B"
+IPFS_PATH="$RA" "$CIPFS" swarm connect "/ip4/127.0.0.1/tcp/$PB_S/p2p/$B_ID" >/dev/null 2>&1 || fail "A connect B"
 echo "A <-> B connected (A and C NOT connected)"
 
 # The CLI add ran offline (no routing); announce now that B is connected so
 # the ADD_PROVIDER reaches it.
-curl -fsS -X POST "http://127.0.0.1:5773/api/v0/dht/provide?arg=$CID" >/dev/null 2>&1 \
+curl -fsS -X POST "http://127.0.0.1:$PC_A/api/v0/dht/provide?arg=$CID" >/dev/null 2>&1 \
     || echo "WARN: dht/provide call failed; relying on reprovide"
 
 echo "== waiting for C's provider record to reach B =="

@@ -37,23 +37,35 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Allocate 6 distinct free loopback ports (parallel test runs must not collide).
+read -r C_SWARM_PORT C_API_PORT C_GW_PORT K_SWARM_PORT K_API_PORT K_GW_PORT < <(python3 - <<'PYEOF'
+import socket
+socks = [socket.socket(socket.AF_INET, socket.SOCK_STREAM) for _ in range(6)]
+for s in socks:
+    s.bind(("127.0.0.1", 0))
+print(" ".join(str(s.getsockname()[1]) for s in socks))
+for s in socks:
+    s.close()
+PYEOF
+)
+
 IPFS_PATH="$RC" "$CIPFS" init >/dev/null 2>&1 || fail "c-ipfs init"
-python3 - "$RC" <<'PYEOF'
+python3 - "$RC" "$C_SWARM_PORT" "$C_API_PORT" "$C_GW_PORT" <<'PYEOF'
 import json, sys
 p = sys.argv[1] + '/config'
 c = json.load(open(p))
 c['Bootstrap'] = []
-c['Addresses']['API'] = '/ip4/127.0.0.1/tcp/15142'
-c['Addresses']['Gateway'] = '/ip4/127.0.0.1/tcp/15143'
-c['Addresses']['Swarm'] = ['/ip4/127.0.0.1/tcp/15141']
+c['Addresses']['API'] = '/ip4/127.0.0.1/tcp/' + sys.argv[3]
+c['Addresses']['Gateway'] = '/ip4/127.0.0.1/tcp/' + sys.argv[4]
+c['Addresses']['Swarm'] = ['/ip4/127.0.0.1/tcp/' + sys.argv[2]]
 c.setdefault('Discovery', {}).setdefault('MDNS', {})['Enabled'] = False
 json.dump(c, open(p, 'w'), indent=2)
 PYEOF
 
 IPFS_PATH="$RK" "$KUBO" init >/dev/null 2>&1 || fail "kubo init"
-IPFS_PATH="$RK" "$KUBO" config Addresses.API /ip4/127.0.0.1/tcp/15152 >/dev/null
-IPFS_PATH="$RK" "$KUBO" config Addresses.Gateway /ip4/127.0.0.1/tcp/15153 >/dev/null
-IPFS_PATH="$RK" "$KUBO" config Addresses.Swarm --json '["/ip4/127.0.0.1/tcp/15151"]' >/dev/null
+IPFS_PATH="$RK" "$KUBO" config Addresses.API "/ip4/127.0.0.1/tcp/$K_API_PORT" >/dev/null
+IPFS_PATH="$RK" "$KUBO" config Addresses.Gateway "/ip4/127.0.0.1/tcp/$K_GW_PORT" >/dev/null
+IPFS_PATH="$RK" "$KUBO" config Addresses.Swarm --json "[\"/ip4/127.0.0.1/tcp/$K_SWARM_PORT\"]" >/dev/null
 IPFS_PATH="$RK" "$KUBO" config Bootstrap --json '[]' >/dev/null
 IPFS_PATH="$RK" "$KUBO" config Discovery.MDNS.Enabled --json 'false' >/dev/null
 
@@ -81,7 +93,7 @@ echo "kubo peer: $KID"
 echo "c-ipfs peer: $CID_PEER"
 
 echo "== 1. Kubo -> c-ipfs (/tls/1.0.0 inbound) =="
-IPFS_PATH="$RK" "$KUBO" swarm connect "/ip4/127.0.0.1/tcp/15141/p2p/$CID_PEER" >/dev/null 2>&1 \
+IPFS_PATH="$RK" "$KUBO" swarm connect "/ip4/127.0.0.1/tcp/$C_SWARM_PORT/p2p/$CID_PEER" >/dev/null 2>&1 \
     || fail "kubo swarm connect to c-ipfs"
 ok=0
 for _ in $(seq 1 20); do
@@ -95,14 +107,14 @@ done
 echo "PASS: inbound /tls/1.0.0 from $KID"
 
 echo "== 2. c-ipfs -> Kubo Bitswap cat over TLS session (256 KiB) =="
-curl -fsS -m 30 -X POST "http://127.0.0.1:15142/api/v0/cat?arg=$KCID" -o "$RC/fetched.bin" \
+curl -fsS -m 30 -X POST "http://127.0.0.1:$C_API_PORT/api/v0/cat?arg=$KCID" -o "$RC/fetched.bin" \
     || fail "cat $KCID from kubo over TLS"
 GOT_SHA=$(shasum -a 256 "$RC/fetched.bin" | awk '{print $1}')
 [ "$GOT_SHA" = "$WANT_SHA" ] || fail "SHA-256 mismatch: got $GOT_SHA want $WANT_SHA"
 echo "PASS: 256 KiB fetched over /tls/1.0.0 + yamux, SHA-256 verified"
 
 echo "== 3. c-ipfs -> Kubo (/tls/1.0.0 outbound) =="
-curl -fsS -m 15 -X POST "http://127.0.0.1:15142/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/15151/p2p/$KID" >/dev/null \
+curl -fsS -m 15 -X POST "http://127.0.0.1:$C_API_PORT/api/v0/swarm/connect?arg=/ip4/127.0.0.1/tcp/$K_SWARM_PORT/p2p/$KID" >/dev/null \
     || fail "c-ipfs swarm connect to kubo"
 ok=0
 for _ in $(seq 1 20); do
