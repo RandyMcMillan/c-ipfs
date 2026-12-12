@@ -247,7 +247,7 @@ Two tracks (bridge first, native second):
 | Browser client | github.com (centralized) | Local `radicle-httpd` / Desktop | gitworkshop.dev (static JS over GRASP) | git.iris.to (static JS over Blossom/Nostr) | **C→WASM node in browser (gh-pages + offline PWA)** |
 | Content-addressed code | No | Partial (Git SHA-1 + RID) | No (Git SHA-1 on GRASP) | Yes (Hashtree CID + CHK) | Yes (CIDv1 + CAR + Blossom + Fractal manifests) |
 | Network resilience | Single provider | Seed nodes (`iris`/`rosa.radicle.network`) | Multi-relay + multi-GRASP (manual config) | Multi-Blossom + multi-relay | Multi-relay outbox + Bitswap DHT + Fractal repair + IPNS |
-| Maturity / risk | Production standard | Bespoke wire; 2 protocol CVEs in 2026 | NIP-34 stable; GRASP server-dependent | Draft spec; small operator set | Protocol gates green; WASM node + GRASP in progress |
+| Maturity / risk | Production standard | Bespoke wire; 2 protocol CVEs in 2026 | NIP-34 stable; GRASP server-dependent | Draft spec; small operator set | Core transport + DHT gates green (native `/tls/1.0.0`, K-buckets, 238 C tests, Kubo 0.43.0 + Helia interop); GRASP + WASM forge browser not started |
 
 ## 9. Why our C→WASM stack can do better than ngit, gitworkshop, and Iris Git
 
@@ -320,16 +320,80 @@ toxiproxy-style local WS proxy to drop 50% of connections, delay `OK` frames
 by 8s, and return 503 on the primary relay; asserts zero event loss, eventual
 readback from a secondary relay, and DM decryption on M1.
 
-## 11. Updated build order
+## 11. Gap-filling roadmap & time-to-completion (protocol stability FIRST)
 
-1. **Nostr outbox + honest CI publish exit codes (§10)** — small, unblocks
-   reliable agent/ops comms during GitHub/relay flakes.
-2. **`scripts/publish_release_iris.sh` (§6a Track 1)** — mirror tagged
-   releases + artifacts to `htree://self/c-ipfs` / Blossom + `release.json`.
-3. **GRASP read + push (§5 G1/G2)** with post-push/pre-push 30618 tolerance
-   and `protocol.*.allow` config helper (§7).
-4. **Clean-room C Hashtree (`htree://`) + `rad-import` bridge (§6a Track 2,
-   §5 R1)** — differential-tested against `mmalmi/hashtree` and a local
-   Radicle RID.
-5. **WASM sparse Git/CAR forge browser on gh-pages (§9)** — verify CIDs +
-   signatures client-side over our content-addressed snapshots.
+Directive (designer, 2026-12-12): **protocol stability outranks every forge
+feature.** No forge phase below starts until Gate 0 is green and tagged.
+Estimates are focused engineering days (1 day ≈ 1 long agent/human session
+with build + unit + interop verification), assuming no new third-party deps
+and differential oracles (`ngit`, `mmalmi/hashtree`, Kubo `0.43.0`) available
+locally. Each phase lands in small, independently revertable commits behind
+its own gate.
+
+### Already done (do not re-estimate)
+
+- Transport: Noise XX, Yamux v2 (flow control, keepalive, GO_AWAY, read
+  deadline, FIN/`reader_stop` EOF), QUIC, WS/WSS, **native bidirectional
+  `/tls/1.0.0`** (#33, Kubo `0.43.0` interop green).
+- Routing/exchange: Bitswap 1.0/1.1/1.2 (HAVE/BLOCK/DONT_HAVE), Kademlia
+  stranger fetch + **K-bucket routing table** + **48h provider TTL** +
+  **no process-global lookup lock**, IPNS v2 over DHT.
+- Content: UnixFS CIDv1 parity, DAG-CBOR, CAR v1 import/export, **Fractal
+  XOR repair** (cross-arch MM verified), Blossom BUD-01/02/04/06.
+- Git transport: `git-remote-ipfs` / `git-remote-ipns` in C and Rust
+  (`git_remote_engine.rs`), MM-tested; signed/notarized releases + Nostr
+  kind 1064 announcements; NIP-04/44/59 DMs.
+- CI: dependency-cache prefix fix (~2× faster `build-c-ipfs`), opt-in
+  self-hosted M1 + Intel macOS runners, dynamic free-port interop scripts.
+
+### Gate 0 — Protocol stability baseline (HARD BLOCKER) — **2–3 days**
+
+| Item | Gap closed | Verification gate | Est. |
+| --- | --- | --- | --- |
+| Cut `v0.6.6` + `syd1` convergence | Ships DHT hang fix, provider TTL, K-buckets, native `/tls/1.0.0`, yamux EOF fix to the public relay/gateway | Release `490…` all 11 jobs green; crates.io `0.6.6`; `syd1` `deploy.sh` converges + relay readback green | 0.25 d |
+| `lsquic` shutdown teardown hardening | Clean daemon/FFI exit with live QUIC sessions (no use-after-free / hang in `lsquic_engine_destroy`) | `test_ffi_*` + daemon start/stop loop under QUIC traffic ×100, ASan/UBSan clean | 0.5–1 d |
+| Serial `api_kubo_rpc` head-of-line blocking | Slow `cat` (missing CID, 60s) / `swarm/connect` on `5011` stalls `/api/v0/id` and health checks | Slow-verb concurrency test: `/api/v0/id` p99 < 200ms while a 30s `cat` is in flight | 0.5 d |
+| DHT pipelined `alpha=10` + IP-group diversity + `/ipfs/lan/kad/1.0.0` serving | Round-parallel `alpha=3` → pipelined `alpha=10`; Amino `MaxPeersPerIPGroup=3`/`PerCpl=2`; serve LAN kad for loopback/private Kubo auto-mode peers | `test_dht_chain.sh` + `test_kubo_ipns_dht.sh` against Kubo auto-mode (no `dhtserver` pin) + lookup wall-clock bench | 1 d |
+| Full MM/MR + Nostr comms soak on `v0.6.6` | Cross-arch + cross-region regression sweep before building forge state on top | BPro + M1 (Rosetta) + Intel + 3-region fleet: comms, fractal, git-remote, watch-topic, TLS dial all green | 0.5 d |
+
+### Forge phases (strictly sequential after Gate 0; F1/F3a may parallelize)
+
+| Phase | Gap filled (vs §8 matrix) | Deliverables & gate | Est. |
+| --- | --- | --- | --- |
+| **F1. Durable Nostr outbox (§10)** | "Multi-relay outbox" resilience; honest CI publish | `nostr/outbox.c` LMDB store-and-forward, multi-relay fan-out + jittered backoff, second-relay readback (anti-shadow-drop), daemon drain + NIP-77 fleet sync, IPFS pubsub/CAR fallback, non-zero/`queued=1` CI exit. Gate: `test_nostr_flaky_outbox.sh` (50% drops, 503 primary, 8s delayed `OK`) + M1 DM decrypt | **1–1.5 d** |
+| **F2. GRASP server + unified `nostr://` helper (§5 G1/G2, §7)** | GRASP storage/transport; `nostr://` resolution; gitworkshop/ngit clone+push interop | G1: `info/refs` + `git-upload-pack` on relay HTTP port from `<repo>/git/<npub>/<name>.git`. G2: NIP-98 kind 27235 auth + kind 30617 maintainer check on `git-receive-pack`, pre/post-push 30618 tolerance, post-receive CAR + Fractal parity + fleet pin + 30618/1064 publish. `cipfs git init` writes `protocol.{ipfs,nostr,htree}.allow=always` + SSRF guard. Gate: `ngit` push → c-ipfs GRASP → `git clone nostr://…` via `git-remote-ipfs` + gateway clone, MM across M1/Intel | **2–3 d** |
+| **F3a. Release mirror to `git.iris.to` (§6a Track 1)** | Tagged-release publishing to Iris Git / Blossom | `scripts/publish_release_iris.sh` (`git-remote-htree` push of signed tag + Blossom BUD-02 `releases/c-ipfs/<tag>/` + `release.json` + kind 1064 / NIP-33 event, verified from a clean `htree` profile). Gate: independent fetch + SHA-256 match on BPro + M1 | **0.5 d** |
+| **F3b. Clean-room C `htree://` (§6a Track 2)** | Native `htree://` without Rust `git-remote-htree` | `nostr/htree.c` Merkle chunk tree + CHK modes (unencrypted, public, link-visible `#k=`, private NIP-44) over `core/blossom.c` + C `git-remote-htree` shim + `cipfs git`. Gate: golden vectors + differential chunk/encrypt/decrypt against `mmalmi/hashtree` + MM clone/push | **2–3 d** |
+| **F3c. Radicle `rad-import` bridge (§5 R1)** | `rad://` read/import without bespoke Noise XK wire | Verify local `<storage>/<rid>` `refs/rad/id` SHA-1 → `rad:<base58>` + `refs/rad/sigrefs`, export canonical + namespace refs to CAR, publish 30617/1064. Gate: local Radicle RID → CAR → Kubo `dag import` / `cat` | **0.5–1 d** |
+| **F4. NIP-34 issues / PRs / review + signed git notes (§8 collab row)** | Issues, PRs, code review, `PLAN_GIT_NOTES_CHAT` | `ipfs git issue` / `ipfs git pr` verbs (kinds 1617–1619, 1621–1624, 1630–1633) + signed git notes anchored as CIDs + NIP-77 sync; optional NIP-46 bunker signing (`PLAN_KEYS.md`). Gate: cross-machine issue/PR lifecycle BPro ↔ M1 ↔ `syd1` readable by `ngit` | **2 d** (+0.5–1 d if NIP-46 included) |
+| **F5. C→WASM sparse forge browser + verifiable releases (§9)** | Browser client that needs no GRASP/Blossom host trust | Extend `wasm/cipfs-codec.wasm` with UnixFS DAG walk, Git loose/pack/delta decode, Fractal repair, NIP-01 REQ + Schnorr verify; static gh-pages SPA resolving `nostr://`/`ipns://`/`htree://` client-side; in-browser SHA-256 + signature check for releases; offline PWA. Gate: CDP headless-Chrome suite on gh-pages (sparse clone + release verify + offline reload) | **3–4 d** |
+| **F6. Private repos + capability-scoped CAR keys (§8 private row)** | Link-visible + author-only private Git repos | Encrypted CAR/UnixFS snapshots (link-visible `#k=` + NIP-44 author-only), Blossom NIP-98 auth, key rotation/revocation notes. Gate: unauthorized peer cannot read blocks; authorized link clone green MM | **1.5–2 d** |
+
+### Total time-to-completion
+
+- **Protocol stability baseline (Gate 0):** **2–3 focused days** — ships as
+  `v0.6.6` + hardening.
+- **Usable decentralized forge (Gate 0 + F1 + F2 + F3a):** **+4–5.5 days**
+  (**~6.5–8.5 focused days total**). At this point `c-ipfs` matches
+  gitworkshop/ngit + Iris Git release publishing, with content-addressed
+  CAR snapshots and fleet replication.
+- **Full parity across all four forges (Gate 0 + F1–F5):** **+9.5–13.5 days**
+  (**~12–16 focused days total** ≈ 2.5–3.5 calendar weeks sequential, or
+  ~2 weeks with F3b/F4/F5 parallelized after F2).
+- **With private repos (F6):** **~14–18 focused days total.**
+
+### Risk register (what could stretch estimates)
+
+1. **Hashtree draft spec churn (F3b):** chunking/CHK details are only
+   specified by `mmalmi/hashtree` code; mitigate by pinning a commit hash as
+   the differential oracle before writing C.
+2. **GRASP pre/post-push 30618 ordering (F2):** different `ngit`/GRASP
+   versions disagree on whether 30618 precedes push; our receiver must
+   validate the ref transaction directly against 30617 + NIP-98 rather than
+   trusting a client-supplied 30618.
+3. **WASM packfile memory (F5):** large Git packfiles in browser WASM need
+   streaming delta resolution against gateway range requests rather than
+   whole-pack buffering; cap initial browser support at repos ≤ 100 MiB.
+4. **Radicle wire drift (F3c):** we deliberately do not implement Noise XK
+   gossip; `rad-import` only reads local Radicle storage, so Radicle wire
+   changes cannot break it.
