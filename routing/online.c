@@ -7,7 +7,7 @@
  * header above, so including it here is a silent no-op. Declare the two
  * c-multiaddr functions used for peer-id distance math directly. */
 extern size_t multiaddr_encoding_base58_decode_max_size(const unsigned char* base58_string);
-extern int multiaddr_encoding_base58_decode(const char* base58, size_t base58_size, unsigned char** binary_data, size_t *binary_data_size);
+extern int multiaddr_encoding_base58_decode(const char* base58, size_t base58_size, unsigned char** binary_data, size_t* binary_data_size);
 extern int multiaddr_encoding_base58_encode(const unsigned char* binary_data, size_t binary_data_size, unsigned char** base58, size_t* base58_size);
 #include "ipfs/routing/routing.h"
 #include "ipfs/core/null.h"
@@ -22,8 +22,8 @@ extern int multiaddr_encoding_base58_encode(const unsigned char* binary_data, si
 #include "varint.h"
 #include "multiaddr/multiaddr.h"
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
-struct IpfsNode; /* file-scope: keeps the extern's parameter tag global (gcc-14 errors otherwise) */
-extern int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][128], int max); /* v2_listen.h drags quic.h; hand-declared like the other v2 symbols above */
+struct IpfsNode;                                                                              /* file-scope: keeps the extern's parameter tag global (gcc-14 errors otherwise) */
+extern int ipfs_v2_listen_sessions_snapshot(struct IpfsNode* node, char ids[][128], int max); /* v2_listen.h drags quic.h; hand-declared like the other v2 symbols above */
 #include "ipfs/core/null.h"
 
 /* v2 client stack, hand-declared like core/ping.c: the v2 headers redefine
@@ -36,7 +36,7 @@ extern void libp2p_yamux_stream_set_read_timeout(struct Libp2pV2Stream* stream, 
 extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream* stream, const char* protocol);
 extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, char* buffer, size_t max_len);
 extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
-extern int libp2p_routing_dht_protobuf_message(struct KademliaMessage* message, unsigned char** buffer, size_t *buffer_size);
+extern int libp2p_routing_dht_protobuf_message(struct KademliaMessage* message, unsigned char** buffer, size_t* buffer_size);
 
 /**
  * Implements the routing interface for communicating with network clients
@@ -117,115 +117,123 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	 * attempt 1 drops it and dials fresh — the same pattern bitswap's
 	 * network.c uses. */
 	for (int attempt = 0; attempt <= n_addrs + 1; attempt++) {
-	struct YamuxSession* session = NULL;
-	if (attempt == 0) {
-		if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
-		                        routing->local_node, &session) != 0)
-			session = NULL;
-		if (session == NULL) {
-			DBG_SCOPE("online", "dht_v2: dial_cached failed for %s (%s)\n", pid, peer_ma);
+		struct YamuxSession* session = NULL;
+		if (attempt == 0) {
+			if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
+			                        routing->local_node, &session) != 0)
+				session = NULL;
+			if (session == NULL) {
+				DBG_SCOPE("online", "dht_v2: dial_cached failed for %s (%s)\n", pid, peer_ma);
+				return NULL;
+			}
+		} else {
+			/* walk the remaining addrs with fresh dials — the head addr may be
+		 * bogus (ephemeral port learned into the peerstore) */
+			if (attempt > n_addrs) /* attempts: 0=cached, 1..n_addrs=fresh per addr */
+				return NULL;
+			const char* try_ma = attempt <= n_addrs ? addrs[attempt - 1] : NULL;
+			if (try_ma == NULL)
+				return NULL;
+			DBG_SCOPE("online", "dht_v2: fresh dial %s at %s (attempt %d)\n", pid, try_ma, attempt);
+			if (ipfs_v2_dial_fresh(try_ma, pid, &routing->local_node->identity->private_key,
+			                       routing->local_node, &session) != 0)
+				session = NULL;
+			if (session == NULL)
+				continue;
+		}
+		struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
+		if (s == NULL) {
+			DBG_SCOPE("online", "dht_v2: stream_open failed for %s\n", pid);
 			return NULL;
 		}
-	} else {
-		/* walk the remaining addrs with fresh dials — the head addr may be
-		 * bogus (ephemeral port learned into the peerstore) */
-		if (attempt > n_addrs) /* attempts: 0=cached, 1..n_addrs=fresh per addr */
-			return NULL;
-		const char* try_ma = attempt <= n_addrs ? addrs[attempt - 1] : NULL;
-		if (try_ma == NULL)
-			return NULL;
-		DBG_SCOPE("online", "dht_v2: fresh dial %s at %s (attempt %d)\n", pid, try_ma, attempt);
-		if (ipfs_v2_dial_fresh(try_ma, pid, &routing->local_node->identity->private_key,
-		                       routing->local_node, &session) != 0)
-			session = NULL;
-		if (session == NULL)
-			continue;
-	}
-	struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
-	if (s == NULL) {
-		DBG_SCOPE("online", "dht_v2: stream_open failed for %s\n", pid);
-		return NULL;
-	}
-	/* Bound multistream + reply reads: an unresponsive public DHT peer must
+		/* Bound multistream + reply reads: an unresponsive public DHT peer must
 	 * never park yamux_stream_read forever (observed live on syd1: one dead
 	 * peer blocked dht/provide -> the serial RPC accept loop indefinitely). */
-	libp2p_yamux_stream_set_read_timeout(s, 10000);
-	struct KademliaMessage* ret = NULL;
-	char proto[256];
-	if (libp2p_net_multistream_write_protocol(s, "/multistream/1.0.0\n") &&
-	    libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) &&
-	    strcmp(proto, "/multistream/1.0.0\n") == 0 &&
-	    ({
-	        /* kubo's go-kad-dht registers ONLY /ipfs/lan/kad/1.0.0 when the
+		libp2p_yamux_stream_set_read_timeout(s, 10000);
+		struct KademliaMessage* ret = NULL;
+		char proto[256];
+		if (libp2p_net_multistream_write_protocol(s, "/multistream/1.0.0\n") &&
+		    libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) &&
+		    strcmp(proto, "/multistream/1.0.0\n") == 0 &&
+		    ({
+			    /* kubo's go-kad-dht registers ONLY /ipfs/lan/kad/1.0.0 when the
 	         * node's addresses are all private/loopback (the LAN DHT split);
 	         * WAN nodes serve /ipfs/kad/1.0.0. multistream-select allows a
 	         * second proposal on the same stream after an "na". (#11: the
 	         * loopback IPNS PUT_VALUE died right here.) */
-	        int kad_ok = 0;
-	        if (libp2p_net_multistream_write_protocol(s, "/ipfs/kad/1.0.0\n") &&
-	            libp2p_net_multistream_read_protocol(s, proto, sizeof(proto))) {
-	            if (strcmp(proto, "/ipfs/kad/1.0.0\n") == 0)
-	                kad_ok = 1;
-	            else if (libp2p_net_multistream_write_protocol(s, "/ipfs/lan/kad/1.0.0\n") &&
-	                     libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) &&
-	                     strcmp(proto, "/ipfs/lan/kad/1.0.0\n") == 0)
-	                kad_ok = 1;
-	        }
-	        kad_ok;
-	    })) {
-		unsigned char* buf = NULL;
-		size_t buf_size = 0;
-		if (libp2p_routing_dht_protobuf_message(message, &buf, &buf_size)) {
-			{
-				char hex[256] = {0};
-				size_t hn = 0;
-				for (size_t hi = 0; hi < buf_size && hn < sizeof(hex) - 4; hi++)
-					hn += snprintf(hex + hn, sizeof(hex) - hn, "%02x ", buf[hi]);
-				DBG_SCOPE("online", "dht_v2: encoded kad msg %zu bytes: %s\n", buf_size, hex);
-			}
-			uint8_t prefix[12];
-			size_t prefix_len = 0;
-			varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
-			if (s->write(s, prefix, prefix_len) == (ssize_t)prefix_len &&
-			    s->write(s, buf, buf_size) == (ssize_t)buf_size) {
-				DBG_SCOPE("online", "dht_v2: wrote %zu-byte kad msg to %s, reading reply\n", buf_size, pid);
-				uint64_t v = 0;
-				int shift = 0, ok = 1;
-				for (;;) {
-					uint8_t b;
-					if (s->read(s, &b, 1) != 1) { ok = 0; break; }
-					v |= (uint64_t)(b & 0x7F) << shift;
-					if (!(b & 0x80)) break;
-					shift += 7;
-					if (shift >= 64) { ok = 0; break; }
+			    int kad_ok = 0;
+			    if (libp2p_net_multistream_write_protocol(s, "/ipfs/kad/1.0.0\n") &&
+			        libp2p_net_multistream_read_protocol(s, proto, sizeof(proto))) {
+				    if (strcmp(proto, "/ipfs/kad/1.0.0\n") == 0)
+					    kad_ok = 1;
+				    else if (libp2p_net_multistream_write_protocol(s, "/ipfs/lan/kad/1.0.0\n") &&
+				             libp2p_net_multistream_read_protocol(s, proto, sizeof(proto)) &&
+				             strcmp(proto, "/ipfs/lan/kad/1.0.0\n") == 0)
+					    kad_ok = 1;
+			    }
+			    kad_ok;
+		    })) {
+			unsigned char* buf = NULL;
+			size_t buf_size = 0;
+			if (libp2p_routing_dht_protobuf_message(message, &buf, &buf_size)) {
+				{
+					char hex[256] = {0};
+					size_t hn = 0;
+					for (size_t hi = 0; hi < buf_size && hn < sizeof(hex) - 4; hi++)
+						hn += snprintf(hex + hn, sizeof(hex) - hn, "%02x ", buf[hi]);
+					DBG_SCOPE("online", "dht_v2: encoded kad msg %zu bytes: %s\n", buf_size, hex);
 				}
-				DBG_SCOPE("online", "dht_v2: reply varint ok=%d len=%llu\n", ok, (unsigned long long)v);
-				if (ok && v > 0 && v <= 4 * 1024 * 1024) {
-					uint8_t* frame = (uint8_t*)malloc((size_t)v);
-					if (frame != NULL) {
-						size_t got = 0;
-						while (got < (size_t)v) {
-							ssize_t r = s->read(s, frame + got, (size_t)v - got);
-							if (r <= 0) break;
-							got += (size_t)r;
+				uint8_t prefix[12];
+				size_t prefix_len = 0;
+				varint_encode((unsigned long long)buf_size, prefix, sizeof(prefix), &prefix_len);
+				if (s->write(s, prefix, prefix_len) == (ssize_t)prefix_len &&
+				    s->write(s, buf, buf_size) == (ssize_t)buf_size) {
+					DBG_SCOPE("online", "dht_v2: wrote %zu-byte kad msg to %s, reading reply\n", buf_size, pid);
+					uint64_t v = 0;
+					int shift = 0, ok = 1;
+					for (;;) {
+						uint8_t b;
+						if (s->read(s, &b, 1) != 1) {
+							ok = 0;
+							break;
 						}
-						if (got == (size_t)v) {
-							if (!libp2p_message_protobuf_decode(frame, got, &ret))
-								DBG_SCOPE("online", "dht_v2: reply frame (%zu bytes) failed to decode\n", got);
-						} else {
-							DBG_SCOPE("online", "dht_v2: reply frame short read %zu/%llu\n", got, (unsigned long long)v);
+						v |= (uint64_t)(b & 0x7F) << shift;
+						if (!(b & 0x80))
+							break;
+						shift += 7;
+						if (shift >= 64) {
+							ok = 0;
+							break;
 						}
-						free(frame);
+					}
+					DBG_SCOPE("online", "dht_v2: reply varint ok=%d len=%llu\n", ok, (unsigned long long)v);
+					if (ok && v > 0 && v <= 4 * 1024 * 1024) {
+						uint8_t* frame = (uint8_t*)malloc((size_t)v);
+						if (frame != NULL) {
+							size_t got = 0;
+							while (got < (size_t)v) {
+								ssize_t r = s->read(s, frame + got, (size_t)v - got);
+								if (r <= 0)
+									break;
+								got += (size_t)r;
+							}
+							if (got == (size_t)v) {
+								if (!libp2p_message_protobuf_decode(frame, got, &ret))
+									DBG_SCOPE("online", "dht_v2: reply frame (%zu bytes) failed to decode\n", got);
+							} else {
+								DBG_SCOPE("online", "dht_v2: reply frame short read %zu/%llu\n", got, (unsigned long long)v);
+							}
+							free(frame);
+						}
 					}
 				}
+				free(buf);
 			}
-			free(buf);
 		}
-	}
-	s->close(s);
-	if (ret != NULL)
-		return ret;
-	DBG_SCOPE("online", "dht_v2: kad exchange with %s yielded no reply (attempt %d)\n", pid, attempt);
+		s->close(s);
+		if (ret != NULL)
+			return ret;
+		DBG_SCOPE("online", "dht_v2: kad exchange with %s yielded no reply (attempt %d)\n", pid, attempt);
 	} /* attempts */
 	return NULL;
 }
@@ -300,7 +308,7 @@ int ipfs_routing_online_announce_nearest(struct IpfsRouting* routing, struct Kad
 	if (nearest == NULL)
 		return 0;
 	int found = libp2p_routing_dht_find_closest_peers(routing->local_node->peerstore,
-			(const unsigned char*)msg->key, msg->key_size, num, nearest);
+	                                                  (const unsigned char*)msg->key, msg->key_size, num, nearest);
 	int sent = 0;
 	for (int i = 0; i < found; i++) {
 		struct Libp2pPeer* remote = nearest[i];
@@ -373,29 +381,33 @@ static size_t dht_id_raw_bytes(const struct Libp2pPeer* p, unsigned char* buf, s
 	return n;
 }
 
-static int dht_alpha_compare_peers(const void *a, const void *b) {
-    const struct Libp2pPeer **pa = (const struct Libp2pPeer **)a;
-    const struct Libp2pPeer **pb = (const struct Libp2pPeer **)b;
-    if (*pa == NULL) return (*pb == NULL) ? 0 : 1;
-    if (*pb == NULL) return -1;
-    if (dht_alpha_target == NULL) return 0;
+static int dht_alpha_compare_peers(const void* a, const void* b) {
+	const struct Libp2pPeer** pa = (const struct Libp2pPeer**)a;
+	const struct Libp2pPeer** pb = (const struct Libp2pPeer**)b;
+	if (*pa == NULL)
+		return (*pb == NULL) ? 0 : 1;
+	if (*pb == NULL)
+		return -1;
+	if (dht_alpha_target == NULL)
+		return 0;
 
-    /* XOR each candidate's raw multihash with the target and compare as
+	/* XOR each candidate's raw multihash with the target and compare as
      * big-endian integers: the first differing byte decides. */
-    unsigned char ra[64] = {0}, rb[64] = {0};
-    size_t la = dht_id_raw_bytes(*pa, ra, sizeof(ra));
-    size_t lb = dht_id_raw_bytes(*pb, rb, sizeof(rb));
-    size_t n = dht_alpha_target_size < sizeof(ra) ? dht_alpha_target_size : sizeof(ra);
-    for (size_t i = 0; i < n; i++) {
-        unsigned char da = (unsigned char)((i < la ? ra[i] : 0) ^ dht_alpha_target[i]);
-        unsigned char db = (unsigned char)((i < lb ? rb[i] : 0) ^ dht_alpha_target[i]);
-        if (da != db)
-            return da < db ? -1 : 1;
-    }
-    return 0;
+	unsigned char ra[64] = {0}, rb[64] = {0};
+	size_t la = dht_id_raw_bytes(*pa, ra, sizeof(ra));
+	size_t lb = dht_id_raw_bytes(*pb, rb, sizeof(rb));
+	size_t n = dht_alpha_target_size < sizeof(ra) ? dht_alpha_target_size : sizeof(ra);
+	for (size_t i = 0; i < n; i++) {
+		unsigned char da = (unsigned char)((i < la ? ra[i] : 0) ^ dht_alpha_target[i]);
+		unsigned char db = (unsigned char)((i < lb ? rb[i] : 0) ^ dht_alpha_target[i]);
+		if (da != db)
+			return da < db ? -1 : 1;
+	}
+	return 0;
 }
 static int peer_id_in_vector(struct Libp2pVector* vec, const unsigned char* peer_id, size_t peer_id_size) {
-	if (vec == NULL) return 0;
+	if (vec == NULL)
+		return 0;
 	for (int i = 0; i < vec->total; i++) {
 		struct Libp2pPeer* p = (struct Libp2pPeer*)libp2p_utils_vector_get(vec, i);
 		if (p != NULL && p->id_size == peer_id_size && memcmp(p->id, peer_id, peer_id_size) == 0)
@@ -517,8 +529,10 @@ static int find_remote_providers_inner(struct IpfsRouting* routing, const unsign
 			struct KademliaMessage* return_message = jobs[i].reply;
 			if (return_message != NULL) {
 				int nprov = 0, ncloser = 0;
-				for (struct Libp2pLinkedList* p = return_message->provider_peer_head; p != NULL; p = p->next) nprov++;
-				for (struct Libp2pLinkedList* p = return_message->closer_peer_head; p != NULL; p = p->next) ncloser++;
+				for (struct Libp2pLinkedList* p = return_message->provider_peer_head; p != NULL; p = p->next)
+					nprov++;
+				for (struct Libp2pLinkedList* p = return_message->closer_peer_head; p != NULL; p = p->next)
+					ncloser++;
 				DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> reply (providers=%d closer=%d)\n",
 				          libp2p_peer_id_to_string(peer), nprov, ncloser);
 			} else {
@@ -534,12 +548,14 @@ static int find_remote_providers_inner(struct IpfsRouting* routing, const unsign
 				struct Libp2pPeer* current_peer = (struct Libp2pPeer*)prov->item;
 				if (current_peer != NULL) {
 					int naddrs = 0;
-					for (struct Libp2pLinkedList* a = current_peer->addr_head; a != NULL; a = a->next) naddrs++;
+					for (struct Libp2pLinkedList* a = current_peer->addr_head; a != NULL; a = a->next)
+						naddrs++;
 					DBG_SCOPE("dht_lookup", "provider record %s: %d addr(s)%s\n",
 					          libp2p_peer_id_to_string(current_peer), naddrs,
 					          (naddrs > 0 && ((struct MultiAddress*)current_peer->addr_head->item) != NULL &&
-					           ((struct MultiAddress*)current_peer->addr_head->item)->string != NULL)
-					              ? ((struct MultiAddress*)current_peer->addr_head->item)->string : "");
+					           ((struct MultiAddress*)current_peer->addr_head->item)->string != NULL) ?
+					                  ((struct MultiAddress*)current_peer->addr_head->item)->string :
+					                  "");
 				}
 				if (current_peer != NULL && !peer_id_in_vector(result_peers, (unsigned char*)current_peer->id, current_peer->id_size)) {
 					struct Libp2pPeer* peerstorePeer = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)current_peer->id, current_peer->id_size);
@@ -597,10 +613,10 @@ static int find_remote_providers_inner(struct IpfsRouting* routing, const unsign
 		/* Keep only the alpha=3 closest candidates for the next round. */
 		{
 			int total = next_candidates->total;
-			struct Libp2pPeer **ranked = (total > 0) ? calloc((size_t)total, sizeof(*ranked)) : NULL;
+			struct Libp2pPeer** ranked = (total > 0) ? calloc((size_t)total, sizeof(*ranked)) : NULL;
 			if (ranked) {
 				for (int ci = 0; ci < total; ci++)
-					ranked[ci] = (struct Libp2pPeer *)libp2p_utils_vector_get(next_candidates, ci);
+					ranked[ci] = (struct Libp2pPeer*)libp2p_utils_vector_get(next_candidates, ci);
 				qsort(ranked, (size_t)total, sizeof(*ranked), dht_alpha_compare_peers);
 				libp2p_utils_vector_free(next_candidates);
 				next_candidates = libp2p_utils_vector_new(1);
@@ -639,7 +655,7 @@ static int find_remote_providers_inner(struct IpfsRouting* routing, const unsign
 int ipfs_routing_online_find_providers(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers) {
 	unsigned char* peer_id;
 	int peer_id_size;
-	struct Libp2pPeer *peer;
+	struct Libp2pPeer* peer;
 
 	// see if we can find the key, and retrieve the peer who has it
 	if (!libp2p_providerstore_get(routing->local_node->providerstore, key, key_size, &peer_id, &peer_id_size)) {
@@ -668,7 +684,7 @@ int ipfs_routing_online_find_providers(struct IpfsRouting* routing, const unsign
  * helper method. Connect to a peer and ask it for information
  * about another peer
  */
-int ipfs_routing_online_ask_peer_for_peer(struct IpfsRouting* routing, struct Libp2pPeer* whoToAsk, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result) {
+int ipfs_routing_online_ask_peer_for_peer(struct IpfsRouting* routing, struct Libp2pPeer* whoToAsk, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result) {
 	int retVal = 0;
 	struct KademliaMessage *message = NULL, *return_message = NULL;
 
@@ -693,7 +709,7 @@ int ipfs_routing_online_ask_peer_for_peer(struct IpfsRouting* routing, struct Li
 			libp2p_logger_error("online", "Connection to %s is broken\n", id);
 			goto exit;
 		}
-		if ( return_message->provider_peer_head == NULL || return_message->provider_peer_head->item == NULL)
+		if (return_message->provider_peer_head == NULL || return_message->provider_peer_head->item == NULL)
 			goto exit;
 
 		*result = libp2p_peer_copy(return_message->provider_peer_head->item);
@@ -703,7 +719,7 @@ int ipfs_routing_online_ask_peer_for_peer(struct IpfsRouting* routing, struct Li
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (return_message != NULL)
 		libp2p_message_free(return_message);
 	if (message != NULL)
@@ -720,15 +736,15 @@ int ipfs_routing_online_ask_peer_for_peer(struct IpfsRouting* routing, struct Li
  * @param peer the result of the search
  * @returns true(1) on success, otherwise false(0)
  */
-static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result);
-int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result) {
+static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result);
+int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result) {
 	pthread_mutex_lock(&dht_lookup_lock);
 	int r = find_peer_inner(routing, peer_id, peer_id_size, result);
 	pthread_mutex_unlock(&dht_lookup_lock);
 	return r;
 }
 
-static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer **result) {
+static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result) {
 	/* The wire key and distance math need the RAW multihash; callers pass
 	 * the base58 peer id string (peerstore convention). */
 	unsigned char raw_id[64];
@@ -752,8 +768,8 @@ static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* pee
 	struct Libp2pVector* candidates = libp2p_utils_vector_new(1);
 
 	// Seed candidates: any dialable non-local peer (see find_remote_providers)
-	struct Libp2pLinkedList *current = peerstore->head_entry;
-	while(current != NULL) {
+	struct Libp2pLinkedList* current = peerstore->head_entry;
+	while (current != NULL) {
 		struct PeerEntry* entry = (struct PeerEntry*)current->item;
 		if (entry != NULL && entry->peer != NULL && !entry->peer->is_local &&
 		    (entry->peer->connection_type == CONNECTION_TYPE_CONNECTED ||
@@ -822,10 +838,10 @@ static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* pee
 		/* Keep only the alpha=3 closest candidates for the next round. */
 		{
 			int total = next_candidates->total;
-			struct Libp2pPeer **ranked = (total > 0) ? calloc((size_t)total, sizeof(*ranked)) : NULL;
+			struct Libp2pPeer** ranked = (total > 0) ? calloc((size_t)total, sizeof(*ranked)) : NULL;
 			if (ranked) {
 				for (int ci = 0; ci < total; ci++)
-					ranked[ci] = (struct Libp2pPeer *)libp2p_utils_vector_get(next_candidates, ci);
+					ranked[ci] = (struct Libp2pPeer*)libp2p_utils_vector_get(next_candidates, ci);
 				qsort(ranked, (size_t)total, sizeof(*ranked), dht_alpha_compare_peers);
 				libp2p_utils_vector_free(next_candidates);
 				next_candidates = libp2p_utils_vector_new(1);
@@ -881,7 +897,8 @@ struct Libp2pPeer* ipfs_routing_online_build_local_peer(struct IpfsRouting* rout
 		if (strstr(base, "0.0.0.0") != NULL || strstr(base, "/::/") != NULL || strcmp(base, "/ip6/::") == 0) {
 			libp2p_logger_debug("online",
 			                    "build_local_peer: swarm addr %s is an unspecified bind; advertising loopback. "
-			                    "Observed-address tracking not yet implemented (P1 #14).\n", base);
+			                    "Observed-address tracking not yet implemented (P1 #14).\n",
+			                    base);
 			char substituted[512];
 			snprintf(substituted, sizeof(substituted), "%s", base);
 			char* p = strstr(substituted, "0.0.0.0");
@@ -922,7 +939,7 @@ struct Libp2pPeer* ipfs_routing_online_build_local_peer(struct IpfsRouting* rout
 	if (local_peer->addr_head == NULL) {
 		/* fall back to loopback on the first configured port, if any */
 		struct MultiAddress* temp_ma = multiaddress_new_from_string(
-			(char*)routing->local_node->repo->config->addresses->swarm_head->item);
+		        (char*)routing->local_node->repo->config->addresses->swarm_head->item);
 		int port = multiaddress_get_ip_port(temp_ma);
 		multiaddress_free(temp_ma);
 		char str[255];
@@ -989,7 +1006,6 @@ int ipfs_routing_online_ping(struct IpfsRouting* routing, struct Libp2pPeer* pee
 			goto exit;
 	}
 	if (peer->connection_type == CONNECTION_TYPE_CONNECTED) {
-
 		// build the message
 		outMsg = libp2p_message_new();
 		if (outMsg == NULL)
@@ -1007,7 +1023,7 @@ int ipfs_routing_online_ping(struct IpfsRouting* routing, struct Libp2pPeer* pee
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (inMsg != NULL)
 		libp2p_message_free(inMsg);
 	if (outMsg != NULL)
@@ -1026,7 +1042,7 @@ int ipfs_routing_online_ping(struct IpfsRouting* routing, struct Libp2pPeer* pee
  * @param buffer_length the size of the buffer
  * @returns true(1) on success
  */
-int ipfs_routing_online_get_peer_value(ipfs_routing* routing, const struct Libp2pPeer* peer, const unsigned char* key, size_t key_size, void** buffer, size_t *buffer_size) {
+int ipfs_routing_online_get_peer_value(ipfs_routing* routing, const struct Libp2pPeer* peer, const unsigned char* key, size_t key_size, void** buffer, size_t* buffer_size) {
 	// build message
 	struct KademliaMessage* msg = libp2p_message_new();
 	msg->key_size = key_size;
@@ -1077,9 +1093,8 @@ int ipfs_routing_online_get_peer_value(ipfs_routing* routing, const struct Libp2
  * @param buffer_size the length of the buffer
  * @returns true(1) on success, false(0) otherwise
  */
-int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *key, size_t key_size, void **buffer, size_t *buffer_size)
-{
-	struct Libp2pVector *peers = NULL;
+int ipfs_routing_online_get_value(ipfs_routing* routing, const unsigned char* key, size_t key_size, void** buffer, size_t* buffer_size) {
+	struct Libp2pVector* peers = NULL;
 	int retVal = 0;
 
 	// just to be sure
@@ -1140,7 +1155,10 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 			for (int i = 0; i < n_v2 && asked < 20; i++) {
 				int dup = 0;
 				for (int j = 0; j < asked && j < 10; j++)
-					if (strcmp(asked_ids[j], v2_ids[i]) == 0) { dup = 1; break; }
+					if (strcmp(asked_ids[j], v2_ids[i]) == 0) {
+						dup = 1;
+						break;
+					}
 				if (dup)
 					continue;
 				struct Libp2pPeer vp;
@@ -1160,7 +1178,7 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 
 	libp2p_logger_debug("online", "FindProviders returned %d providers\n", peers->total);
 
-	for(int i = 0; i < peers->total; i++) {
+	for (int i = 0; i < peers->total; i++) {
 		struct Libp2pPeer* current_peer = libp2p_peerstore_get_or_add_peer(routing->local_node->peerstore, libp2p_utils_vector_get(peers, i));
 		if (current_peer->is_local) {
 			// it's a local fetch. Retrieve it
@@ -1180,7 +1198,7 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 	}
 	if (!retVal) {
 		// we didn't get the file. Try to connect to the peers we're not connected to, and ask for the file
-		for(int i = 0; i < peers->total; i++) {
+		for (int i = 0; i < peers->total; i++) {
 			struct Libp2pPeer* current_peer = (struct Libp2pPeer*)libp2p_utils_vector_get(peers, i);
 			if (current_peer->is_local) {
 				// we tried this once, it didn't work. Skip it.
@@ -1206,7 +1224,7 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 	}
 
 	retVal = 1;
-	exit:
+exit:
 	if (peers != NULL) {
 		/* Free the vector, not the items
 		for (int i = 0; i < peers->total; i++) {
@@ -1216,7 +1234,7 @@ int ipfs_routing_online_get_value (ipfs_routing* routing, const unsigned char *k
 		*/
 		libp2p_utils_vector_free(peers);
 	}
-    return retVal;
+	return retVal;
 }
 
 
@@ -1229,11 +1247,11 @@ int ipfs_routing_online_bootstrap(struct IpfsRouting* routing) {
 	char* peer_id = NULL;
 	int peer_id_size = 0;
 	struct MultiAddress* address = NULL;
-	struct Libp2pPeer *peer = NULL;
+	struct Libp2pPeer* peer = NULL;
 
 	// for each address in our bootstrap list, add info into the peerstore
 	struct Libp2pVector* bootstrap_peers = routing->local_node->repo->config->bootstrap_peers;
-	for(int i = 0; i < bootstrap_peers->total; i++) {
+	for (int i = 0; i < bootstrap_peers->total; i++) {
 		address = (struct MultiAddress*)libp2p_utils_vector_get(bootstrap_peers, i);
 		// attempt to get the peer ID
 		peer_id = multiaddress_get_peer_id(address);
@@ -1289,7 +1307,8 @@ int ipfs_routing_online_bootstrap(struct IpfsRouting* routing) {
 					struct YamuxSession* vs = NULL;
 					if (ipfs_v2_dial_cached(ma_buf, pidbuf,
 					                        &routing->local_node->identity->private_key,
-					                        routing->local_node, &vs) == 0 && vs != NULL) {
+					                        routing->local_node, &vs) == 0 &&
+					    vs != NULL) {
 						peer->connection_type = CONNECTION_TYPE_CONNECTED;
 						DBG_SCOPE("dht_lookup", "bootstrap: v2 connected to %s (%s)\n", pidbuf, ma_buf);
 					} else {
@@ -1310,29 +1329,29 @@ int ipfs_routing_online_bootstrap(struct IpfsRouting* routing) {
  * @param private_key the local private key
  * @reurns the ipfs_routing struct that handles messages
  */
-ipfs_routing* ipfs_routing_new_online (struct IpfsNode* local_node, struct RsaPrivateKey *private_key) {
-    ipfs_routing *onlineRouting = malloc (sizeof(ipfs_routing));
+ipfs_routing* ipfs_routing_new_online(struct IpfsNode* local_node, struct RsaPrivateKey* private_key) {
+	ipfs_routing* onlineRouting = malloc(sizeof(ipfs_routing));
 
-    if (onlineRouting) {
-        onlineRouting->local_node     = local_node;
-        onlineRouting->sk            = private_key;
+	if (onlineRouting) {
+		onlineRouting->local_node = local_node;
+		onlineRouting->sk = private_key;
 
-        onlineRouting->PutValue      = ipfs_routing_generic_put_value;
-        onlineRouting->GetValue      = ipfs_routing_online_get_value;
-        onlineRouting->FindProviders = ipfs_routing_online_find_providers;
-        onlineRouting->FindPeer      = ipfs_routing_online_find_peer;
-        onlineRouting->Provide       = ipfs_routing_online_provide;
-        onlineRouting->Ping          = ipfs_routing_online_ping;
-        onlineRouting->Bootstrap     = ipfs_routing_online_bootstrap;
-        onlineRouting->Listen        = ipfs_null_listen;
-        onlineRouting->Shutdown      = ipfs_null_shutdown;
-    }
+		onlineRouting->PutValue = ipfs_routing_generic_put_value;
+		onlineRouting->GetValue = ipfs_routing_online_get_value;
+		onlineRouting->FindProviders = ipfs_routing_online_find_providers;
+		onlineRouting->FindPeer = ipfs_routing_online_find_peer;
+		onlineRouting->Provide = ipfs_routing_online_provide;
+		onlineRouting->Ping = ipfs_routing_online_ping;
+		onlineRouting->Bootstrap = ipfs_routing_online_bootstrap;
+		onlineRouting->Listen = ipfs_null_listen;
+		onlineRouting->Shutdown = ipfs_null_shutdown;
+	}
 
-    onlineRouting->local_node->mode = MODE_ONLINE;
+	onlineRouting->local_node->mode = MODE_ONLINE;
 
-    onlineRouting->Bootstrap(onlineRouting);
+	onlineRouting->Bootstrap(onlineRouting);
 
-    return onlineRouting;
+	return onlineRouting;
 }
 
 int ipfs_routing_online_free(ipfs_routing* incoming) {
