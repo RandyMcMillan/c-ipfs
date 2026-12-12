@@ -595,3 +595,114 @@ int test_api_kubo_rpc_origin_check(void) {
 	ipfs_node_free(node);
 	return ok;
 }
+
+/* Kubo 0.43.0 CORS preflight (OPTIONS /api/v0/...) + streaming expose headers
+ * + arbitrary Host parity (LAN / SSH-tunnel clients are not Host-filtered). */
+int test_api_kubo_rpc_cors_preflight(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc_preflight";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	free(peer_id);
+	struct IpfsNode* node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &node))
+		return 0;
+	if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(node);
+		return 0;
+	}
+	char bound[128];
+	unsigned int port = 0;
+	int ok = ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+	         sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+
+	const char* saved_allow = getenv("CIPFS_API_ALLOW_ORIGIN");
+	char* saved_copy = saved_allow ? strdup(saved_allow) : NULL;
+	unsetenv("CIPFS_API_ALLOW_ORIGIN");
+	char resp[4096];
+
+	/* 1. Valid loopback preflight -> 204 + echoed origin/method/headers/Vary. */
+	if (ok) {
+		const char* req =
+		        "OPTIONS /api/v0/add HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: http://localhost:8080\r\n"
+		        "Access-Control-Request-Method: POST\r\n"
+		        "Access-Control-Request-Headers: content-type\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "204 No Content") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin: http://localhost:8080\r\n") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Methods: POST\r\n") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Headers: content-type\r\n") != NULL &&
+		     strstr(resp, "Access-Control-Max-Age: 600\r\n") != NULL &&
+		     strstr(resp, "Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers\r\n") != NULL;
+	}
+	/* 2. Evil Origin preflight is rejected with 403 before dispatch. */
+	if (ok) {
+		const char* req =
+		        "OPTIONS /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: https://evil.example\r\n"
+		        "Access-Control-Request-Method: POST\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "403 Forbidden") != NULL;
+	}
+	/* 3. Unlisted request header suppresses ACAO (rs/cors/Kubo behavior). */
+	if (ok) {
+		const char* req =
+		        "OPTIONS /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: http://localhost:8080\r\n"
+		        "Access-Control-Request-Method: POST\r\n"
+		        "Access-Control-Request-Headers: content-type,x-evil\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "204 No Content") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin") == NULL;
+	}
+	/* 4. Non-browser OPTIONS (no Origin) -> 204 without ACAO. */
+	if (ok) {
+		const char* req =
+		        "OPTIONS /api/v0/id HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Access-Control-Request-Method: POST\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "204 No Content") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin") == NULL;
+	}
+	/* 5. POST with accepted Origin emits Kubo's streaming expose headers. */
+	if (ok) {
+		const char* req =
+		        "POST /api/v0/version HTTP/1.1\r\n"
+		        "Host: localhost\r\n"
+		        "Origin: http://localhost:8080\r\n"
+		        "Content-Length: 0\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL &&
+		     strstr(resp, "Access-Control-Allow-Origin: http://localhost:8080\r\n") != NULL &&
+		     strstr(resp, "Access-Control-Expose-Headers: X-Stream-Output, X-Chunked-Output, X-Content-Length\r\n") != NULL;
+	}
+	/* 6. Arbitrary Host without Origin is accepted (Kubo 0.43.0 parity). */
+	if (ok) {
+		const char* req =
+		        "POST /api/v0/version HTTP/1.1\r\n"
+		        "Host: lan-alias.internal:5011\r\n"
+		        "Content-Length: 0\r\n\r\n";
+		ok = rpc_request((int)port, req, resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL;
+	}
+
+	if (saved_copy) {
+		setenv("CIPFS_API_ALLOW_ORIGIN", saved_copy, 1);
+		free(saved_copy);
+	} else {
+		unsetenv("CIPFS_API_ALLOW_ORIGIN");
+	}
+	ipfs_http_rpc_stop(node);
+	ipfs_node_free(node);
+	return ok;
+}

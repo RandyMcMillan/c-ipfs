@@ -259,10 +259,15 @@ static int check_request_origin(int client_fd, char* hdrs, size_t hdrs_len) {
 
 static int send_json_response(int client_fd, int status_code, const char* content_type,
                               const uint8_t* body, size_t body_len) {
-	char header[768];
-	char cors[300] = "";
+	char header[1024];
+	char cors[512] = "";
 	if (tls_cors_origin[0])
-		snprintf(cors, sizeof(cors), "Access-Control-Allow-Origin: %s\r\nVary: Origin\r\n", tls_cors_origin);
+		snprintf(cors, sizeof(cors),
+		         "Access-Control-Allow-Origin: %s\r\n"
+		         "Access-Control-Allow-Headers: X-Stream-Output, X-Chunked-Output, X-Content-Length\r\n"
+		         "Access-Control-Expose-Headers: X-Stream-Output, X-Chunked-Output, X-Content-Length\r\n"
+		         "Vary: Origin\r\n",
+		         tls_cors_origin);
 	const char* status_text = (status_code == 200) ? "200 OK" :
 	                          (status_code == 400) ? "400 Bad Request" :
 	                          (status_code == 500) ? "500 Internal Server Error" :
@@ -281,6 +286,105 @@ static int send_json_response(int client_fd, int status_code, const char* conten
 	if (body_len > 0 && write(client_fd, body, body_len) != (ssize_t)body_len)
 		return 0;
 	return 1;
+}
+
+/* Headers rs/cors (Kubo) accepts in Access-Control-Request-Headers by default
+ * plus our streaming/RPC headers. */
+static int preflight_header_allowed(const char* name, size_t len) {
+	static const char* const allowed[] = {
+	        "origin",
+	        "accept",
+	        "content-type",
+	        "x-requested-with",
+	        "x-stream-output",
+	        "x-chunked-output",
+	        "x-content-length",
+	        "authorization",
+	        "cache-control",
+	        "pragma",
+	};
+	for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++)
+		if (strlen(allowed[i]) == len && strncasecmp(name, allowed[i], len) == 0)
+			return 1;
+	return 0;
+}
+
+/* Kubo 0.43.0 parity for browser CORS preflight (OPTIONS /api/v0/...):
+ * 204 No Content with Vary: Origin, Access-Control-Request-Method,
+ * Access-Control-Request-Headers and the accepted origin echoed (never "*").
+ * Like rs/cors, an unlisted Access-Control-Request-Headers token suppresses
+ * Access-Control-Allow-Origin so the browser blocks the actual request. */
+static int send_options_preflight_response(int client_fd, char* hdrs, size_t hdrs_len) {
+	char allow_methods[64] = "POST, GET, OPTIONS";
+	char allow_headers[256] = "";
+	int origin_ok = tls_cors_origin[0] != '\0';
+
+	const char* end = hdrs + hdrs_len;
+	const char* rm = header_value(hdrs, hdrs_len, "Access-Control-Request-Method");
+	if (rm && rm < end) {
+		size_t n = 0;
+		while (rm + n < end && rm[n] != '\r' && rm[n] != '\n') {
+			if (n >= sizeof(allow_methods) - 1)
+				return 0;
+			allow_methods[n] = rm[n];
+			n++;
+		}
+		allow_methods[n] = '\0';
+	}
+
+	const char* rh = header_value(hdrs, hdrs_len, "Access-Control-Request-Headers");
+	if (rh && rh < end) {
+		size_t n = 0;
+		while (rh + n < end && rh[n] != '\r' && rh[n] != '\n') {
+			if (n >= sizeof(allow_headers) - 1)
+				return 0;
+			allow_headers[n] = rh[n];
+			n++;
+		}
+		allow_headers[n] = '\0';
+		const char* p = allow_headers;
+		while (*p) {
+			while (*p == ' ' || *p == '\t')
+				p++;
+			const char* tok = p;
+			while (*p && *p != ',')
+				p++;
+			const char* tend = p;
+			while (tend > tok && (tend[-1] == ' ' || tend[-1] == '\t'))
+				tend--;
+			if (tend == tok || !preflight_header_allowed(tok, (size_t)(tend - tok)))
+				origin_ok = 0;
+			if (*p == ',')
+				p++;
+		}
+	}
+
+	char resp[1024];
+	int len = 0;
+	if (!origin_ok) {
+		len = snprintf(resp, sizeof(resp),
+		               "HTTP/1.1 204 No Content\r\n"
+		               "Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers\r\n"
+		               "Content-Length: 0\r\n"
+		               "Connection: close\r\n\r\n");
+	} else {
+		char acrh[320] = "";
+		if (allow_headers[0])
+			snprintf(acrh, sizeof(acrh), "Access-Control-Allow-Headers: %s\r\n", allow_headers);
+		len = snprintf(resp, sizeof(resp),
+		               "HTTP/1.1 204 No Content\r\n"
+		               "Access-Control-Allow-Origin: %s\r\n"
+		               "Access-Control-Allow-Methods: %s\r\n"
+		               "%s"
+		               "Access-Control-Max-Age: 600\r\n"
+		               "Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers\r\n"
+		               "Content-Length: 0\r\n"
+		               "Connection: close\r\n\r\n",
+		               tls_cors_origin, allow_methods, acrh);
+	}
+	if (len <= 0 || (size_t)len >= sizeof(resp))
+		return 0;
+	return write(client_fd, resp, (size_t)len) == len;
 }
 
 static void http_request_from_query(struct HttpRequest* request, const char* query) {
@@ -355,7 +459,10 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 		return;
 	}
 
-	/* Reject cross-site browser requests before any dispatch (incl. pubsub/sub). */
+	/* Reject cross-site browser requests before any dispatch (incl. pubsub/sub).
+	 * Host is intentionally not filtered: Kubo 0.43.0 accepts arbitrary Host on
+	 * /api/v0 (LAN/SSH-tunnel/Tailscale clients), and a browser DNS-rebinding
+	 * POST always carries the attacker's non-loopback Origin, blocked above. */
 	{
 		char* hdrs = line_end + 2;
 		size_t hdrs_len = (size_t)(buffer + bytes - hdrs);
@@ -363,6 +470,12 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 		if (he)
 			hdrs_len = (size_t)(he - hdrs) + 2;
 		if (!check_request_origin(client_fd, hdrs, hdrs_len)) {
+			free(buffer);
+			close(client_fd);
+			return;
+		}
+		if (strcmp(method, "OPTIONS") == 0) {
+			send_options_preflight_response(client_fd, hdrs, hdrs_len);
 			free(buffer);
 			close(client_fd);
 			return;
