@@ -9,6 +9,9 @@
 #include <pthread.h>
 #include <sys/wait.h>
 #include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
 #include <unistd.h>
 #include <time.h>
 
@@ -1604,16 +1607,105 @@ static git_repo_handle_t** git_repos = NULL;
 static size_t git_repos_capacity = 0;
 static uint64_t git_next_handle = 1;
 
-static int run_git(const char* fmt, ...) {
-	char cmd[2048];
-	va_list args;
-	va_start(args, fmt);
-	vsnprintf(cmd, sizeof(cmd), fmt, args);
-	va_end(args);
-	int ret = system(cmd);
-	if (ret == -1)
+/* Resolve `git` via PATH in the parent so posix_spawn() can take an explicit
+ * envp without mutating the process environment (calling setenv in a forked
+ * child is not async-signal-safe when the host is multi-threaded, e.g.
+ * Rust/Tokio embedders). */
+static int find_git_binary(char* out, size_t out_size) {
+	const char* path_env = getenv("PATH");
+	if (path_env == NULL || path_env[0] == '\0')
+		path_env = "/usr/bin:/bin:/usr/local/bin";
+	const char* p = path_env;
+	while (*p != '\0') {
+		const char* colon = strchr(p, ':');
+		size_t dir_len = colon ? (size_t)(colon - p) : strlen(p);
+		char candidate[1024];
+		int n = (dir_len == 0)
+		            ? snprintf(candidate, sizeof(candidate), "./git")
+		            : snprintf(candidate, sizeof(candidate), "%.*s/git", (int)(dir_len < 900 ? dir_len : 900), p);
+		if (n > 0 && (size_t)n < sizeof(candidate) && access(candidate, X_OK) == 0) {
+			size_t len = strlen(candidate);
+			if (len >= out_size)
+				return 0;
+			memcpy(out, candidate, len + 1);
+			return 1;
+		}
+		if (colon == NULL)
+			break;
+		p = colon + 1;
+	}
+	return 0;
+}
+
+/* Spawn git with no shell, stdin/stderr on /dev/null, optional stdout pipe,
+ * and a child-only environment that blocks ext:: transports and terminal
+ * credential prompts. Returns 1 and the child pid on successful spawn. */
+static int spawn_git(char* const argv[], int stdout_fd, int close_fd, pid_t* out_pid) {
+	char git_bin[1024];
+	if (!find_git_binary(git_bin, sizeof(git_bin)))
 		return 0;
-	return WIFEXITED(ret) && WEXITSTATUS(ret) == 0;
+
+	extern char** environ;
+	size_t env_count = 0;
+	while (environ[env_count] != NULL)
+		env_count++;
+	char** child_env = (char**)malloc((env_count + 3) * sizeof(char*));
+	if (child_env == NULL)
+		return 0;
+	for (size_t i = 0; i < env_count; i++)
+		child_env[i] = environ[i];
+	child_env[env_count] = "GIT_ALLOW_PROTOCOL=https:http:ssh:git:file";
+	child_env[env_count + 1] = "GIT_TERMINAL_PROMPT=0";
+	child_env[env_count + 2] = NULL;
+
+	posix_spawn_file_actions_t fa;
+	if (posix_spawn_file_actions_init(&fa) != 0) {
+		free(child_env);
+		return 0;
+	}
+	int null_fd = open("/dev/null", O_RDWR);
+	if (null_fd >= 0) {
+		posix_spawn_file_actions_adddup2(&fa, null_fd, STDIN_FILENO);
+		if (stdout_fd < 0)
+			posix_spawn_file_actions_adddup2(&fa, null_fd, STDOUT_FILENO);
+		posix_spawn_file_actions_adddup2(&fa, null_fd, STDERR_FILENO);
+	}
+	if (stdout_fd >= 0)
+		posix_spawn_file_actions_adddup2(&fa, stdout_fd, STDOUT_FILENO);
+	if (close_fd > STDERR_FILENO)
+		posix_spawn_file_actions_addclose(&fa, close_fd);
+	if (null_fd > STDERR_FILENO && null_fd != close_fd)
+		posix_spawn_file_actions_addclose(&fa, null_fd);
+
+	int rc = posix_spawn(out_pid, git_bin, &fa, NULL, argv, child_env);
+	if (null_fd >= 0)
+		close(null_fd);
+	posix_spawn_file_actions_destroy(&fa);
+	free(child_env);
+	return rc == 0;
+}
+
+static int run_git_argv(char* const argv[]) {
+	pid_t pid;
+	if (!spawn_git(argv, -1, -1, &pid))
+		return 0;
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno != EINTR)
+			return 0;
+	}
+	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static int git_url_allowed(const char* url) {
+	static const char* const schemes[] = {"https://", "http://", "ssh://", "git://", "file://"};
+	for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); i++) {
+		if (strncmp(url, schemes[i], strlen(schemes[i])) == 0)
+			return 1;
+	}
+	/* scp-like (user@host:path) and local paths are fine as long as they
+	 * cannot be parsed as an option or an ext:: transport. */
+	return url[0] != '\0' && url[0] != '-' && strstr(url, "::") == NULL;
 }
 
 int64_t ipfs_ffi_git_clone(const char* url, const char* path, uint8_t bare) {
@@ -1621,7 +1713,13 @@ int64_t ipfs_ffi_git_clone(const char* url, const char* path, uint8_t bare) {
 		set_error("url or path is null");
 		return -1;
 	}
-	if (!run_git("git clone %s%s \"%s\" %s", bare ? "--bare " : "", url, path, ">/dev/null 2>&1")) {
+	if (!git_url_allowed(url)) {
+		set_error("git clone: url not allowed");
+		return -1;
+	}
+	char* bare_argv[] = {"git", "clone", "--bare", "--", (char*)url, (char*)path, NULL};
+	char* argv[] = {"git", "clone", "--", (char*)url, (char*)path, NULL};
+	if (!run_git_argv(bare ? bare_argv : argv)) {
 		set_error("git clone failed");
 		return -1;
 	}
@@ -1677,21 +1775,42 @@ char* ipfs_ffi_git_repo_head(uint64_t handle) {
 	char* path = strdup(git_repos[handle - 1]->path);
 	pthread_mutex_unlock(&git_repos_mutex);
 
-	char cmd[2048];
-	snprintf(cmd, sizeof(cmd), "git -C \"%s\" rev-parse HEAD 2>/dev/null", path);
-	FILE* fp = popen(cmd, "r");
+	int pfd[2];
+	if (!path || pipe(pfd) != 0) {
+		free(path);
+		set_error("failed to run git rev-parse");
+		return NULL;
+	}
+	char* argv[] = {"git", "-C", path, "rev-parse", "HEAD", NULL};
+	pid_t pid;
+	if (!spawn_git(argv, pfd[1], pfd[1], &pid)) {
+		close(pfd[0]);
+		close(pfd[1]);
+		free(path);
+		set_error("failed to run git rev-parse");
+		return NULL;
+	}
+	close(pfd[1]);
 	free(path);
+	FILE* fp = fdopen(pfd[0], "r");
 	if (!fp) {
+		close(pfd[0]);
+		waitpid(pid, NULL, 0);
 		set_error("failed to run git rev-parse");
 		return NULL;
 	}
 	char buf[128];
-	if (!fgets(buf, sizeof(buf), fp)) {
-		pclose(fp);
+	char* line = fgets(buf, sizeof(buf), fp);
+	fclose(fp);
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0) {
+		if (errno != EINTR)
+			break;
+	}
+	if (!line || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 		set_error("git rev-parse returned no output");
 		return NULL;
 	}
-	pclose(fp);
 	size_t len = strlen(buf);
 	if (len > 0 && buf[len - 1] == '\n')
 		buf[len - 1] = '\0';
@@ -1725,7 +1844,9 @@ int64_t ipfs_ffi_git_init(const char* path, uint8_t bare) {
 		set_error("path is null");
 		return -1;
 	}
-	if (!run_git("git init %s\"%s\" >/dev/null 2>&1", bare ? "--bare " : "", path)) {
+	char* bare_argv[] = {"git", "init", "--bare", "--", (char*)path, NULL};
+	char* argv[] = {"git", "init", "--", (char*)path, NULL};
+	if (!run_git_argv(bare ? bare_argv : argv)) {
 		set_error("git init failed");
 		return -1;
 	}

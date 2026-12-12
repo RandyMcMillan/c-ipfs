@@ -6,8 +6,11 @@
 #include <string.h>
 #include <netdb.h>
 #include <resolv.h>
+#include <ftw.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 #include "ipfs/ffi/ffi.h"
 #include "ipfs/transport/dnsaddr_resolver.h"
@@ -495,6 +498,77 @@ int test_ffi_git_clone(void) {
 	rmrf(src);
 	rmrf(dst);
 	return 1;
+}
+
+static int rmrf_literal_cb(const char* fpath, const struct stat* sb, int typeflag, struct FTW* ftwbuf) {
+	(void)sb;
+	(void)typeflag;
+	(void)ftwbuf;
+	return remove(fpath);
+}
+
+/* Shell-free recursive remove: never pass a path containing $(...) to system("rm -rf ..."). */
+static void rmrf_literal(const char* path) {
+	nftw(path, rmrf_literal_cb, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+int test_ffi_git_no_shell_injection(void) {
+	const char* marker_init = "./ffi_pwned_init";
+	const char* marker_head = "./ffi_pwned_head";
+	const char* marker_ext = "./ffi_pwned_ext";
+	const char* marker_url = "./ffi_pwned_url";
+	remove(marker_init);
+	remove(marker_head);
+	remove(marker_ext);
+	remove(marker_url);
+
+	/* $(...) inside system("git init \"%s\"") used to execute. */
+	const char* inject_dir = "./tmp/ffi-git-$(touch ffi_pwned_init)";
+	rmrf_literal(inject_dir);
+	int ok = 0;
+	if (ipfs_ffi_git_init(inject_dir, 0) != 0)
+		goto exit;
+	if (access(marker_init, F_OK) == 0)
+		goto exit;
+
+	/* popen("git -C \"%s\" rev-parse HEAD") used to expand $(...) too. */
+	uint64_t h = ipfs_ffi_git_open("./tmp/ffi-head-$(touch ffi_pwned_head)");
+	if (h == 0)
+		goto exit;
+	char* head = ipfs_ffi_git_repo_head(h);
+	ipfs_ffi_git_repo_free(h);
+	if (head != NULL) {
+		ipfs_ffi_free_string(head);
+		goto exit;
+	}
+	if (access(marker_head, F_OK) == 0)
+		goto exit;
+
+	/* Unquoted url in system("git clone %s ...") used to split on ';'. */
+	if (ipfs_ffi_git_clone("nonexistent-dir;touch ffi_pwned_url", "./tmp/ffi-clone-dst", 0) == 0)
+		goto exit;
+	if (access(marker_url, F_OK) == 0)
+		goto exit;
+
+	/* ext:: transport and leading-option URLs are rejected before spawn. */
+	if (ipfs_ffi_git_clone("ext::sh -c 'touch ffi_pwned_ext'", "./tmp/ffi-clone-dst", 0) == 0)
+		goto exit;
+	if (access(marker_ext, F_OK) == 0)
+		goto exit;
+	if (ipfs_ffi_git_clone("--upload-pack=touch ffi_pwned_ext", "./tmp/ffi-clone-dst", 0) == 0)
+		goto exit;
+	if (access(marker_ext, F_OK) == 0)
+		goto exit;
+
+	ok = 1;
+exit:
+	rmrf_literal(inject_dir);
+	rmrf("./tmp/ffi-clone-dst");
+	remove(marker_init);
+	remove(marker_head);
+	remove(marker_ext);
+	remove(marker_url);
+	return ok;
 }
 
 int test_ffi_libp2p_host_new_close(void) {
