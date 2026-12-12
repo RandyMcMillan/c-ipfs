@@ -149,6 +149,38 @@ topologies, distributed asmap/crawler snapshots, Nostr+IPFS benchmark
 syndication, shell completions + man pages):
 `docs/PLAN_MMMR_EXPANSION.md`.
 
+## Self-hosted macOS runners (M1 + Intel, opt-in dispatch)
+
+`.github/workflows/ci.yml` exposes two `workflow_dispatch` booleans —
+`selfhosted_m1` (labels `self-hosted,macOS,ARM64,m1`) and
+`selfhosted_intel` (labels `self-hosted,macOS,X64,intel`) — that run the
+`HAS_LSQUIC=true` build, smoke test, and full C `test_ipfs` suite on the
+local Macs. They are strictly dispatch-only: pushes and pull requests never
+schedule work on local machines, so an asleep Mac never stalls CI.
+
+One-time registration (from BPro; uses local `gh` auth to mint short-lived
+registration tokens, verifies the `actions/runner` tarball SHA-256, installs
+into `~/actions-runner-c-ipfs` on each Mac, and starts launchd or a detached
+`run.sh`):
+
+```bash
+scripts/gh-runner-setup.sh all
+```
+
+Prerequisites on each Mac: Homebrew, `git`, `curl`, `python3` (Xcode Command
+Line Tools). `install-build-deps` installs `libtool`, `autoconf`, `automake`,
+`coreutils`, and `cmake` via `brew`.
+
+Trigger a run with local runners (either flag can be used alone):
+
+```bash
+gh workflow run ci.yml -f selfhosted_m1=true -f selfhosted_intel=true
+```
+
+```bash
+gh workflow run ci.yml -f macos_build=true -f selfhosted_m1=true
+```
+
 ## Credentials map (keychain)
 
 - `digital-ocean-shared-api-key` — DO API (droplets + the inert DO DNS zone)

@@ -18,6 +18,16 @@ on:
         type: string
         required: false
         default: ''
+      selfhosted_m1:
+        description: Also run build + full C test suite on local self-hosted M1 (macOS arm64)
+        type: boolean
+        required: false
+        default: false
+      selfhosted_intel:
+        description: Also run build + full C test suite on local self-hosted Intel (macOS x86_64)
+        type: boolean
+        required: false
+        default: false
   workflow_call:
     inputs:
       clang_build:
@@ -35,6 +45,16 @@ on:
         type: string
         required: false
         default: ''
+      selfhosted_m1:
+        description: Also run build + full C test suite on local self-hosted M1 (macOS arm64)
+        type: boolean
+        required: false
+        default: false
+      selfhosted_intel:
+        description: Also run build + full C test suite on local self-hosted Intel (macOS x86_64)
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [master, main]
   pull_request:
@@ -212,6 +232,88 @@ jobs:
           else
             echo "Skipping git server push/pull outside Linux and act-ci"
           fi
+
+  # Opt-in self-hosted macOS runners (designer's M1 arm64 + Intel x86_64).
+  # workflow_dispatch only: never runs on push or pull_request, so an asleep
+  # or busy local Mac never stalls normal CI. Register runners once with
+  # scripts/gh-runner-setup.sh (labels: self-hosted, macOS, ARM64|X64, m1|intel).
+  selfhosted-matrix:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.selfhosted_m1 == true || inputs.selfhosted_intel == true) }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.emit.outputs.matrix }}
+    steps:
+      - id: emit
+        env:
+          WANT_M1: ${{ inputs.selfhosted_m1 }}
+          WANT_INTEL: ${{ inputs.selfhosted_intel }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          targets = []
+          if os.environ.get("WANT_M1") == "true":
+              targets.append({"name": "m1-arm64", "runs_on": ["self-hosted", "macOS", "ARM64", "m1"]})
+          if os.environ.get("WANT_INTEL") == "true":
+              targets.append({"name": "intel-x64", "runs_on": ["self-hosted", "macOS", "X64", "intel"]})
+          print("matrix=" + json.dumps({"include": targets}, separators=(",", ":")))
+          PY
+
+  build-selfhosted:
+    needs: selfhosted-matrix
+    if: ${{ needs.selfhosted-matrix.result == 'success' }}
+    name: build-selfhosted (${{ matrix.name }})
+    timeout-minutes: 30
+    env:
+      CLANG_BUILD: false
+      HAS_LSQUIC: true
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.selfhosted-matrix.outputs.matrix) }}
+    runs-on: ${{ matrix.runs_on }}
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - uses: ./.github/actions/prepare-repo
+
+      - name: Ensure Homebrew is on PATH (launchd runner)
+        shell: bash
+        run: |
+          if ! command -v brew >/dev/null 2>&1; then
+            for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+              if [ -x "$candidate" ]; then
+                eval "$("$candidate" shellenv)"
+                break
+              fi
+            done
+          fi
+          if ! command -v brew >/dev/null 2>&1; then
+            echo "::error::Homebrew not found on this self-hosted Mac — install https://brew.sh first"
+            exit 1
+          fi
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      - uses: ./.github/actions/install-build-deps
+
+      - name: Restore shared cache
+        id: shared-cache
+        uses: ./.github/actions/restore-deps-cache
+        with:
+          key: ${{ runner.os }}-shared-cache-${{ github.sha }}
+
+      - uses: ./.github/actions/build-c-ipfs
+        with:
+          has-shared-cache: ${{ steps.shared-cache.outputs.cache-hit }}
+          build-tests: true
+
+      - uses: ./.github/actions/smoke-test-ipfs
+
+      - name: Run full C test suite on self-hosted runner
+        uses: ./.github/actions/run-test-suite
+        with:
+          timeout: '600'
 
   # CI-outcome nostr event: master pushes only (fork PRs must never reach
   # the key), only when the build job is green, and only when the secret is
