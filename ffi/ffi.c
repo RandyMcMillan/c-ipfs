@@ -1620,9 +1620,7 @@ static int find_git_binary(char* out, size_t out_size) {
 		const char* colon = strchr(p, ':');
 		size_t dir_len = colon ? (size_t)(colon - p) : strlen(p);
 		char candidate[1024];
-		int n = (dir_len == 0)
-		            ? snprintf(candidate, sizeof(candidate), "./git")
-		            : snprintf(candidate, sizeof(candidate), "%.*s/git", (int)(dir_len < 900 ? dir_len : 900), p);
+		int n = (dir_len == 0) ? snprintf(candidate, sizeof(candidate), "./git") : snprintf(candidate, sizeof(candidate), "%.*s/git", (int)(dir_len < 900 ? dir_len : 900), p);
 		if (n > 0 && (size_t)n < sizeof(candidate) && access(candidate, X_OK) == 0) {
 			size_t len = strlen(candidate);
 			if (len >= out_size)
