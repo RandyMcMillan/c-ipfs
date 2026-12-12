@@ -542,7 +542,7 @@ webui-test:
 #   make mm-watch MM_PEER_ADDR=... ipfswatch --topic announce + remote cat
 #   make mm-matrix [PIPE_DEBUG=1]  comms + git (+ watch when MM_PEER_ADDR set)
 PIPE_DEBUG ?= 0
-MM_SSH ?= git@192.168.1.75
+MM_SSH ?= git@DeepSpaceM1.local
 MM_API_REMOTE ?= 127.0.0.1:15511
 mm-comms: main
 	PIPE_DEBUG=$(PIPE_DEBUG) ./test/scripts/test_multimachine_comms.sh

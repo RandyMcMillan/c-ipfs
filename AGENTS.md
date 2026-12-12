@@ -179,7 +179,8 @@ clean-room C codec in `nostr/asmap.c`, byte-exact vs `asmap.py`):
 make asmap ASMAP_ARGS='--prefix-map prefixes.csv --raw asmap.raw --lookup 1.2.3.4'
 ```
 
-Multi-machine gates (BPro ↔ M1 `git@192.168.1.75`, WAN droplet `syd1`):
+Multi-machine gates (BPro ↔ M1 `git@DeepSpaceM1.local` — mDNS survives DHCP
+lease changes, WAN droplet `syd1`):
 
 ```bash
 make mm-comms PIPE_DEBUG=1
@@ -190,7 +191,7 @@ make mm-git
 ```
 
 ```bash
-make mm-watch MM_PEER_ADDR=/ip4/192.168.1.75/tcp/47401/p2p/<peer>
+make mm-watch MM_PEER_ADDR=/ip4/<m1-ip>/tcp/47401/p2p/<peer>
 ```
 
 ```bash
@@ -221,7 +222,7 @@ Note M1's `.bashrc` prints banner noise on non-interactive SSH and breaks
 `scp` — stream files via ssh instead:
 
 ```bash
-ssh git@192.168.1.75 'cat > /tmp/f' < local-file
+ssh git@DeepSpaceM1.local 'cat > /tmp/f' < local-file
 ```
 
 ## GitHub automation (gnostr-mcp-agent)
