@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <sys/time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -704,5 +705,149 @@ int test_api_kubo_rpc_cors_preflight(void) {
 	}
 	ipfs_http_rpc_stop(node);
 	ipfs_node_free(node);
+	return ok;
+}
+
+static long rpc_now_ms(void) {
+	struct timeval tv;
+	gettimeofday(&tv, NULL);
+	return (long)tv.tv_sec * 1000L + tv.tv_usec / 1000L;
+}
+
+/* A stalled request body must not head-of-line block /api/v0/id or pubsub,
+ * and ipfs_node_free() must stop the RPC listener and drain an open pubsub/sub
+ * stream without leaking the detached stream thread into freed node state. */
+int test_api_kubo_rpc_concurrent_stop(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc_conc";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	free(peer_id);
+	struct IpfsNode* node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &node))
+		return 0;
+	if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(node);
+		return 0;
+	}
+	char bound[128];
+	unsigned int port = 0;
+	int ok = ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+	         sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+	addr.sin_port = htons(port);
+
+	int sub_fd = -1;
+	if (ok) {
+		sub_fd = socket(AF_INET, SOCK_STREAM, 0);
+		struct timeval tv = {2, 0};
+		setsockopt(sub_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		ok = connect(sub_fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
+	}
+	if (ok) {
+		const char* req = "GET /api/v0/pubsub/sub?arg=conc-topic HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+		char hdrs[1024];
+		size_t hl = 0;
+		ok = write(sub_fd, req, strlen(req)) == (ssize_t)strlen(req);
+		while (ok && hl < sizeof(hdrs) - 1) {
+			ssize_t n = read(sub_fd, hdrs + hl, sizeof(hdrs) - 1 - hl);
+			if (n <= 0) {
+				ok = 0;
+				break;
+			}
+			hl += (size_t)n;
+			hdrs[hl] = '\0';
+			if (strstr(hdrs, "\r\n\r\n") != NULL)
+				break;
+		}
+		ok = ok && strstr(hdrs, "200 OK") != NULL;
+	}
+
+	/* Stall a POST body: Content-Length says 100 bytes, only 5 arrive. */
+	int stalled_fd = -1;
+	if (ok) {
+		stalled_fd = socket(AF_INET, SOCK_STREAM, 0);
+		ok = connect(stalled_fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
+	}
+	if (ok) {
+		const char* partial =
+		        "POST /api/v0/pubsub/pub?arg=conc-topic HTTP/1.1\r\n"
+		        "Host: 127.0.0.1\r\n"
+		        "Content-Length: 100\r\n\r\n"
+		        "short";
+		ok = write(stalled_fd, partial, strlen(partial)) == (ssize_t)strlen(partial);
+		usleep(100 * 1000);
+	}
+
+	/* /api/v0/id must answer promptly despite the stalled body. */
+	if (ok) {
+		char resp[4096];
+		long t0 = rpc_now_ms();
+		ok = rpc_request((int)port, "GET /api/v0/id HTTP/1.1\r\nHost: localhost\r\n\r\n",
+		                 resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL;
+		long dt = rpc_now_ms() - t0;
+		if (!ok || dt > 1000) {
+			fprintf(stderr, "concurrent /api/v0/id blocked behind stalled body: ok=%d dt=%ldms\n", ok, dt);
+			ok = 0;
+		}
+	}
+
+	/* pubsub/pub + pubsub/sub must also work while that body is stalled.
+	 * Wire envelopes multibase-u base64url-encode data: "conc-ping" -> "uY29uYy1waW5n". */
+	if (ok) {
+		char resp[2048];
+		long t1 = rpc_now_ms();
+		ok = rpc_pubsub_post(port, "conc-topic", "application/octet-stream", "conc-ping", resp, sizeof(resp)) &&
+		     strstr(resp, "200 OK") != NULL;
+		char stream[4096];
+		size_t sl = 0;
+		while (ok && sl < sizeof(stream) - 1) {
+			ssize_t n = read(sub_fd, stream + sl, sizeof(stream) - 1 - sl);
+			if (n <= 0) {
+				ok = 0;
+				break;
+			}
+			sl += (size_t)n;
+			stream[sl] = '\0';
+			if (strstr(stream, "\"data\":\"uY29uYy1waW5n\"") != NULL)
+				break;
+		}
+		long dt = rpc_now_ms() - t1;
+		ok = ok && strstr(stream, "\"data\":\"uY29uYy1waW5n\"") != NULL && dt <= 1000;
+		if (!ok)
+			fprintf(stderr, "concurrent pubsub roundtrip failed (dt=%ldms): %s\n", dt, stream);
+	}
+
+	/* Free the node directly with BOTH connections still open. */
+	long t_stop = rpc_now_ms();
+	ipfs_node_free(node);
+	long stop_dt = rpc_now_ms() - t_stop;
+	if (stop_dt > 3000) {
+		fprintf(stderr, "ipfs_node_free with active pubsub/sub + stalled POST took %ldms\n", stop_dt);
+		ok = 0;
+	}
+
+	int probe = socket(AF_INET, SOCK_STREAM, 0);
+	if (probe >= 0) {
+		if (connect(probe, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+			fprintf(stderr, "RPC port %u still accepting after ipfs_node_free\n", port);
+			ok = 0;
+		}
+		close(probe);
+	}
+	if (sub_fd >= 0)
+		close(sub_fd);
+	if (stalled_fd >= 0)
+		close(stalled_fd);
 	return ok;
 }

@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <pthread.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <curl/curl.h>
 #include "libp2p/utils/debug.h"
@@ -1660,19 +1661,27 @@ static int ipfs_core_http_process_pubsub_peers(struct IpfsNode* local_node, stru
  * api_send_resp_chunks() is NOT usable here: it appends the terminating
  * zero-chunk on every call. Kubo alignment: NO body keepalives on idle —
  * bare "\n" chunks break strict NDJSON deserializers; dead peers are
- * detected via TCP SO_KEEPALIVE instead. Requires SIGPIPE ignored
- * (daemon.c does; Rust embedders ignore it by default). */
+ * detected via TCP SO_KEEPALIVE instead. Uses MSG_NOSIGNAL so embedders
+ * that do not ignore SIGPIPE process-wide are never killed by a disconnect. */
+
+static ssize_t pubsub_send_nosignal(int fd, const void* buf, size_t len) {
+#ifdef MSG_NOSIGNAL
+	return send(fd, buf, len, MSG_NOSIGNAL);
+#else
+	return send(fd, buf, len, 0);
+#endif
+}
 
 static int pubsub_stream_chunk(int fd, const void* buf, size_t len) {
 	char head[16];
 	int l = snprintf(head, sizeof(head), "%zx\r\n", len);
 	if (l <= 0)
 		return 0;
-	if (write(fd, head, (size_t)l) != l)
+	if (pubsub_send_nosignal(fd, head, (size_t)l) != l)
 		return 0;
-	if (len > 0 && write(fd, buf, len) != (ssize_t)len)
+	if (len > 0 && pubsub_send_nosignal(fd, buf, len) != (ssize_t)len)
 		return 0;
-	return write(fd, "\r\n", 2) == 2;
+	return pubsub_send_nosignal(fd, "\r\n", 2) == 2;
 }
 
 int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpRequest* request, int fd) {
@@ -1718,8 +1727,19 @@ int ipfs_core_http_pubsub_sub_stream(struct IpfsNode* local_node, struct HttpReq
 		int64_t r = ipfs_pubsub_local_next(sid, 1000, &data, &data_len, &from, seqno, &has_seqno);
 		if (r < 0)
 			break; /* unsubscribed under us */
-		if (r == 0)
-			continue; /* idle: emit nothing (kubo NDJSON contract) */
+		if (r == 0) {
+			/* idle: emit nothing (kubo NDJSON contract), but detect a
+			 * disconnected client via poll + zero-byte peek so an abandoned
+			 * stream does not pin its worker thread and subscription. */
+			struct pollfd pfd = {.fd = fd, .events = POLLIN};
+			if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
+				char probe;
+				ssize_t pn = recv(fd, &probe, 1, MSG_PEEK);
+				if (pn == 0 || (pn < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+					break;
+			}
+			continue;
+		}
 		/* the envelope carries the publisher's ORIGINAL seqno; only
 		 * seqno-less messages (never produced by kubo signers) get a
 		 * synthesized one */

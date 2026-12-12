@@ -13,6 +13,7 @@
 #include "libp2p/yamux/yamux.h"
 #include "libp2p/crypto/key.h"
 #include "ipfs/core/api.h"
+#include "ipfs/core/api_kubo_rpc.h"
 #include "ipfs/core/client_api.h"
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/relay.h"
@@ -328,6 +329,9 @@ int ipfs_node_offline_new(const char* repo_path, struct IpfsNode** node) {
  */
 int ipfs_node_free(struct IpfsNode* node) {
 	if (node != NULL) {
+		/* stop the Kubo RPC listener and drain in-flight workers (incl.
+		 * pubsub/sub streams) before freeing repo/peerstore/exchange */
+		ipfs_http_rpc_stop(node);
 		/* detach topic associations first: the assoc loop thread
 		 * dereferences node->routing every 60s (UAF SEGV otherwise) */
 		ipfs_topic_assoc_leave_node(node);

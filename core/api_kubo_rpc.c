@@ -183,23 +183,13 @@ static int multipart_first_part(char* head, size_t head_len, char* body, size_t 
 	return 1;
 }
 
-struct pubsub_sub_thread_arg {
-	int fd;
-	struct IpfsNode* node;
-	struct HttpRequest* request;
-};
-
-/* pubsub/sub is a long-lived stream; this listener is serial, so each
- * stream runs on its own detached thread (owns fd + request). SIGPIPE is
- * ignored daemon-wide (core/daemon.c). */
-static void* pubsub_sub_thread(void* p) {
-	struct pubsub_sub_thread_arg* a = (struct pubsub_sub_thread_arg*)p;
-	ipfs_core_http_pubsub_sub_stream(a->node, a->request, a->fd);
-	ipfs_core_http_request_free(a->request);
-	close(a->fd);
-	free(a);
-	return NULL;
-}
+/* Bounded per-connection workers: a slow upload, slow reader, or pubsub/sub
+ * stream must not block /api/v0/id behind it on the accept thread. */
+#define HTTP_RPC_MAX_WORKERS 64
+/* 8MB: /api/v0/add runs the unixfs importer on the worker thread; the default
+ * secondary-thread stack (512KB on macOS) overflows on large imports
+ * (SIGBUS via the chkstk guard page — observed 2026-12-05) */
+#define HTTP_RPC_STACK_SIZE (8L * 1024L * 1024L)
 
 /* CORS: the RPC API is unauthenticated, so only loopback origins (or the
  * operator's CIPFS_API_ALLOW_ORIGIN, "*" to disable the check) may call it
@@ -257,6 +247,14 @@ static int check_request_origin(int client_fd, char* hdrs, size_t hdrs_len) {
 	return 1;
 }
 
+static ssize_t rpc_send(int fd, const void* buf, size_t len) {
+#ifdef MSG_NOSIGNAL
+	return send(fd, buf, len, MSG_NOSIGNAL);
+#else
+	return send(fd, buf, len, 0);
+#endif
+}
+
 static int send_json_response(int client_fd, int status_code, const char* content_type,
                               const uint8_t* body, size_t body_len) {
 	char header[1024];
@@ -281,9 +279,9 @@ static int send_json_response(int client_fd, int status_code, const char* conten
 	                          status_text, content_type, body_len, cors);
 	if (header_len <= 0 || (size_t)header_len >= sizeof(header))
 		return 0;
-	if (write(client_fd, header, header_len) != header_len)
+	if (rpc_send(client_fd, header, (size_t)header_len) != header_len)
 		return 0;
-	if (body_len > 0 && write(client_fd, body, body_len) != (ssize_t)body_len)
+	if (body_len > 0 && rpc_send(client_fd, body, body_len) != (ssize_t)body_len)
 		return 0;
 	return 1;
 }
@@ -384,7 +382,7 @@ static int send_options_preflight_response(int client_fd, char* hdrs, size_t hdr
 	}
 	if (len <= 0 || (size_t)len >= sizeof(resp))
 		return 0;
-	return write(client_fd, resp, (size_t)len) == len;
+	return rpc_send(client_fd, resp, (size_t)len) == len;
 }
 
 static void http_request_from_query(struct HttpRequest* request, const char* query) {
@@ -422,6 +420,8 @@ static void http_request_from_query(struct HttpRequest* request, const char* que
 	free(q);
 }
 
+/* Handles one request on the calling worker thread. The caller owns
+ * client_fd and closes it after removing it from the instance's fd table. */
 static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 	struct timeval tv = {.tv_sec = 10, .tv_usec = 0};
 	setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -429,7 +429,6 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 	size_t bytes = 0;
 	char* buffer = read_full_request(client_fd, &bytes);
 	if (!buffer) {
-		close(client_fd);
 		return;
 	}
 
@@ -437,7 +436,6 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 	if (!line_end) {
 		write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
 		free(buffer);
-		close(client_fd);
 		return;
 	}
 	*line_end = '\0';
@@ -448,14 +446,12 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 	if (sscanf(buffer, "%15s %4095s %15s", method, path, version) != 3) {
 		write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
 		free(buffer);
-		close(client_fd);
 		return;
 	}
 
 	if (strncmp(path, "/api/v0/", 8) != 0) {
 		write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
 		free(buffer);
-		close(client_fd);
 		return;
 	}
 
@@ -471,13 +467,11 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 			hdrs_len = (size_t)(he - hdrs) + 2;
 		if (!check_request_origin(client_fd, hdrs, hdrs_len)) {
 			free(buffer);
-			close(client_fd);
 			return;
 		}
 		if (strcmp(method, "OPTIONS") == 0) {
 			send_options_preflight_response(client_fd, hdrs, hdrs_len);
 			free(buffer);
-			close(client_fd);
 			return;
 		}
 	}
@@ -491,7 +485,6 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 	if (!cmd_dup) {
 		write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
 		free(buffer);
-		close(client_fd);
 		return;
 	}
 
@@ -500,7 +493,6 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 		free(cmd_dup);
 		write(client_fd, HTTP_RESP_404, strlen(HTTP_RESP_404));
 		free(buffer);
-		close(client_fd);
 		return;
 	}
 
@@ -533,7 +525,6 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 					                   (const uint8_t*)err_body, strlen(err_body));
 					ipfs_core_http_request_free(request);
 					free(buffer);
-					close(client_fd);
 					return;
 				}
 				if (mp > 0) {
@@ -551,23 +542,14 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 		}
 	}
 
-	/* pubsub/sub streams on its own thread; it takes fd + request. */
+	/* pubsub/sub is a long-lived stream; it runs on this connection's worker
+	 * so ipfs_http_rpc_stop() waits for it before the node is torn down. */
 	if (request->command && strcmp(request->command, "pubsub") == 0 &&
 	    request->sub_command && strcmp(request->sub_command, "sub") == 0) {
-		struct pubsub_sub_thread_arg* a = (struct pubsub_sub_thread_arg*)calloc(1, sizeof(*a));
-		if (a) {
-			a->fd = client_fd;
-			a->node = local_node;
-			a->request = request;
-			pthread_t th;
-			if (pthread_create(&th, NULL, pubsub_sub_thread, a) == 0) {
-				pthread_detach(th);
-				free(buffer);
-				return;
-			}
-			free(a);
-		}
-		/* fall through to the normal error path on thread failure */
+		ipfs_core_http_pubsub_sub_stream(local_node, request, client_fd);
+		ipfs_core_http_request_free(request);
+		free(buffer);
+		return;
 	}
 
 	struct HttpResponse* response = NULL;
@@ -584,7 +566,6 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 
 	ipfs_core_http_request_free(request);
 	free(buffer);
-	close(client_fd);
 }
 
 /* ---------------------------------------------------------------------------
@@ -607,10 +588,100 @@ struct http_rpc_instance {
 	uint16_t bound_port;
 	pthread_t thread;
 	int own_thread; /* 1: accept loop runs on inst->thread; 0: caller's thread (legacy) */
+	pthread_mutex_t conn_lock;
+	pthread_cond_t conn_cond;
+	int active_conns;
+	int client_fds[HTTP_RPC_MAX_WORKERS];
+	int stopping;
 };
 
 static struct http_rpc_instance* rpc_instances[HTTP_RPC_MAX_INSTANCES];
 static pthread_mutex_t rpc_registry_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct http_rpc_instance* rpc_instance_alloc(struct IpfsNode* node, int own_thread) {
+	struct http_rpc_instance* inst = (struct http_rpc_instance*)calloc(1, sizeof(*inst));
+	if (!inst)
+		return NULL;
+	inst->node = node;
+	inst->own_thread = own_thread;
+	inst->server_fd = -1;
+	pthread_mutex_init(&inst->conn_lock, NULL);
+	pthread_cond_init(&inst->conn_cond, NULL);
+	return inst;
+}
+
+static void rpc_instance_free(struct http_rpc_instance* inst) {
+	if (!inst)
+		return;
+	pthread_mutex_destroy(&inst->conn_lock);
+	pthread_cond_destroy(&inst->conn_cond);
+	free(inst);
+}
+
+static int rpc_worker_acquire(struct http_rpc_instance* inst, int client_fd) {
+	pthread_mutex_lock(&inst->conn_lock);
+	if (inst->stopping || inst->active_conns >= HTTP_RPC_MAX_WORKERS) {
+		pthread_mutex_unlock(&inst->conn_lock);
+		return 0;
+	}
+	inst->client_fds[inst->active_conns++] = client_fd;
+	pthread_mutex_unlock(&inst->conn_lock);
+	return 1;
+}
+
+/* Must run BEFORE close(client_fd) so stop() can never shutdown() a recycled
+ * descriptor number. */
+static void rpc_worker_release(struct http_rpc_instance* inst, int client_fd) {
+	pthread_mutex_lock(&inst->conn_lock);
+	for (int i = 0; i < inst->active_conns; i++) {
+		if (inst->client_fds[i] == client_fd) {
+			inst->client_fds[i] = inst->client_fds[inst->active_conns - 1];
+			inst->active_conns--;
+			break;
+		}
+	}
+	if (inst->active_conns == 0)
+		pthread_cond_broadcast(&inst->conn_cond);
+	pthread_mutex_unlock(&inst->conn_lock);
+}
+
+struct rpc_worker_arg {
+	struct http_rpc_instance* inst;
+	int client_fd;
+};
+
+static void* rpc_worker_main(void* arg) {
+	struct rpc_worker_arg* wa = (struct rpc_worker_arg*)arg;
+	struct http_rpc_instance* inst = wa->inst;
+	int client_fd = wa->client_fd;
+	free(wa);
+
+	handle_http_client(client_fd, inst->node);
+
+	rpc_worker_release(inst, client_fd);
+	close(client_fd);
+	return NULL;
+}
+
+/* shutdown() (never close()) wakes blocked read/write/poll on the listener
+ * and on in-flight workers while leaving descriptor ownership with them. */
+static void rpc_signal_stop(struct http_rpc_instance* inst) {
+	pthread_mutex_lock(&inst->conn_lock);
+	inst->shutting_down = 1;
+	inst->stopping = 1;
+	if (inst->server_fd >= 0)
+		shutdown(inst->server_fd, SHUT_RDWR);
+	for (int i = 0; i < inst->active_conns; i++)
+		shutdown(inst->client_fds[i], SHUT_RDWR);
+	pthread_mutex_unlock(&inst->conn_lock);
+}
+
+static void rpc_wait_workers(struct http_rpc_instance* inst) {
+	pthread_mutex_lock(&inst->conn_lock);
+	while (inst->active_conns > 0)
+		pthread_cond_wait(&inst->conn_cond, &inst->conn_lock);
+	pthread_mutex_unlock(&inst->conn_lock);
+}
 
 static struct http_rpc_instance* rpc_instance_for_node_locked(struct IpfsNode* node) {
 	for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
@@ -685,7 +756,32 @@ static void* rpc_accept_loop(void* arg) {
 
 		int client_fd = accept(inst->server_fd, NULL, NULL);
 		if (client_fd >= 0) {
-			handle_http_client(client_fd, inst->node);
+			if (!rpc_worker_acquire(inst, client_fd)) {
+				if (!inst->shutting_down) {
+					static const char busy[] =
+					        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+					(void)!write(client_fd, busy, sizeof(busy) - 1);
+				}
+				close(client_fd);
+				continue;
+			}
+			struct rpc_worker_arg* wa = (struct rpc_worker_arg*)malloc(sizeof(*wa));
+			pthread_t th;
+			int created = 0;
+			if (wa) {
+				wa->inst = inst;
+				wa->client_fd = client_fd;
+				pthread_attr_t attr;
+				pthread_attr_init(&attr);
+				pthread_attr_setstacksize(&attr, HTTP_RPC_STACK_SIZE);
+				created = (pthread_create(&th, &attr, rpc_worker_main, wa) == 0);
+				pthread_attr_destroy(&attr);
+			}
+			if (!created) {
+				free(wa);
+				rpc_worker_release(inst, client_fd);
+				close(client_fd);
+			}
 		} else if (inst->shutting_down) {
 			break;
 		}
@@ -694,7 +790,9 @@ static void* rpc_accept_loop(void* arg) {
 	/* The owning thread closes — stop() only shutdown()s, so the fd number
      * can never be reused under a poller on another thread. */
 	close(inst->server_fd);
+	pthread_mutex_lock(&inst->conn_lock);
 	inst->server_fd = -1;
+	pthread_mutex_unlock(&inst->conn_lock);
 	return NULL;
 }
 
@@ -718,18 +816,16 @@ int ipfs_http_rpc_start(struct IpfsNode* node, const char* addr, int loopback_on
 		return 0;
 	}
 
-	struct http_rpc_instance* inst = (struct http_rpc_instance*)calloc(1, sizeof(*inst));
+	struct http_rpc_instance* inst = rpc_instance_alloc(node, 1);
 	if (!inst)
 		return 0;
-	inst->node = node;
-	inst->own_thread = 1;
 	snprintf(inst->bound_ip, sizeof(inst->bound_ip), "%s", ip);
 
 	pthread_mutex_lock(&rpc_registry_lock);
 	if (rpc_instance_for_node_locked(node) != NULL) {
 		pthread_mutex_unlock(&rpc_registry_lock);
 		libp2p_logger_error("api", "http rpc: node already has an API listener\n");
-		free(inst);
+		rpc_instance_free(inst);
 		return 0;
 	}
 	int slot = -1;
@@ -741,7 +837,7 @@ int ipfs_http_rpc_start(struct IpfsNode* node, const char* addr, int loopback_on
 	if (slot < 0) {
 		pthread_mutex_unlock(&rpc_registry_lock);
 		libp2p_logger_error("api", "http rpc: instance registry full (max %d)\n", HTTP_RPC_MAX_INSTANCES);
-		free(inst);
+		rpc_instance_free(inst);
 		return 0;
 	}
 
@@ -749,7 +845,7 @@ int ipfs_http_rpc_start(struct IpfsNode* node, const char* addr, int loopback_on
 	if (inst->server_fd < 0) {
 		pthread_mutex_unlock(&rpc_registry_lock);
 		libp2p_logger_error("api", "http rpc: bind/listen on %s:%u failed (in use?)\n", ip, port);
-		free(inst);
+		rpc_instance_free(inst);
 		return 0;
 	}
 	rpc_instances[slot] = inst;
@@ -757,10 +853,7 @@ int ipfs_http_rpc_start(struct IpfsNode* node, const char* addr, int loopback_on
 
 	pthread_attr_t rpc_attr;
 	pthread_attr_init(&rpc_attr);
-	/* 8MB: /api/v0/add runs the unixfs importer on this thread; the default
-     * secondary-thread stack (512KB on macOS) overflows on large imports
-     * (SIGBUS via the chkstk guard page — observed 2026-12-05) */
-	pthread_attr_setstacksize(&rpc_attr, 8L * 1024L * 1024L);
+	pthread_attr_setstacksize(&rpc_attr, HTTP_RPC_STACK_SIZE);
 	if (pthread_create(&inst->thread, &rpc_attr, rpc_accept_loop, inst) != 0) {
 		pthread_mutex_lock(&rpc_registry_lock);
 		for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
@@ -769,7 +862,7 @@ int ipfs_http_rpc_start(struct IpfsNode* node, const char* addr, int loopback_on
 		pthread_mutex_unlock(&rpc_registry_lock);
 		pthread_attr_destroy(&rpc_attr);
 		close(inst->server_fd);
-		free(inst);
+		rpc_instance_free(inst);
 		return 0;
 	}
 	pthread_attr_destroy(&rpc_attr);
@@ -790,12 +883,11 @@ int ipfs_http_rpc_stop(struct IpfsNode* node) {
 	if (!inst)
 		return 0;
 
-	inst->shutting_down = 1;
-	if (inst->server_fd >= 0)
-		shutdown(inst->server_fd, SHUT_RDWR); /* wakes poll; owner closes */
+	rpc_signal_stop(inst);
 	if (inst->own_thread)
 		pthread_join(inst->thread, NULL);
-	free(inst);
+	rpc_wait_workers(inst);
+	rpc_instance_free(inst);
 	return 1;
 }
 
@@ -817,11 +909,9 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
 	if (!local_node)
 		return -1;
 
-	struct http_rpc_instance* inst = (struct http_rpc_instance*)calloc(1, sizeof(*inst));
+	struct http_rpc_instance* inst = rpc_instance_alloc(local_node, 0);
 	if (!inst)
 		return -1;
-	inst->node = local_node;
-	inst->own_thread = 0;
 	/* SECURITY-REVIEW.md Finding 1 (Copilot audit, 2026-12-08): the legacy
      * RPC listener defaulted to 0.0.0.0 with no authentication, exposing
      * writable /api/v0 endpoints (and, before the config/show redaction,
@@ -844,7 +934,7 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
 	pthread_mutex_lock(&rpc_registry_lock);
 	if (rpc_instance_for_node_locked(local_node) != NULL) {
 		pthread_mutex_unlock(&rpc_registry_lock);
-		free(inst);
+		rpc_instance_free(inst);
 		return -1;
 	}
 	int slot = -1;
@@ -855,7 +945,7 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
 		}
 	if (slot < 0) {
 		pthread_mutex_unlock(&rpc_registry_lock);
-		free(inst);
+		rpc_instance_free(inst);
 		return -1;
 	}
 
@@ -863,7 +953,7 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
 	inst->server_fd = rpc_bind_listen(inst->bound_ip, want, &inst->bound_port);
 	if (inst->server_fd < 0) {
 		pthread_mutex_unlock(&rpc_registry_lock);
-		free(inst);
+		rpc_instance_free(inst);
 		return -1;
 	}
 	rpc_instances[slot] = inst;
@@ -872,13 +962,14 @@ int ipfs_start_http_rpc_server(struct IpfsNode* local_node, uint16_t port) {
 	printf("[HTTP RPC] Listening for Kubo API requests on port %d\n", inst->bound_port);
 
 	rpc_accept_loop(inst);
+	rpc_wait_workers(inst);
 
 	pthread_mutex_lock(&rpc_registry_lock);
 	for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++)
 		if (rpc_instances[i] == inst)
 			rpc_instances[i] = NULL;
 	pthread_mutex_unlock(&rpc_registry_lock);
-	free(inst);
+	rpc_instance_free(inst);
 	return 0;
 }
 
@@ -889,11 +980,8 @@ void ipfs_stop_http_rpc_server(void) {
 	pthread_mutex_lock(&rpc_registry_lock);
 	for (int i = 0; i < HTTP_RPC_MAX_INSTANCES; i++) {
 		struct http_rpc_instance* inst = rpc_instances[i];
-		if (inst && !inst->own_thread) {
-			inst->shutting_down = 1;
-			if (inst->server_fd >= 0)
-				shutdown(inst->server_fd, SHUT_RDWR);
-		}
+		if (inst && !inst->own_thread)
+			rpc_signal_stop(inst);
 	}
 	pthread_mutex_unlock(&rpc_registry_lock);
 }
