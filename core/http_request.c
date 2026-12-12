@@ -173,12 +173,13 @@ int ipfs_core_http_process_name(struct IpfsNode* local_node, struct HttpRequest*
 			*response = ipfs_core_http_response_new();
 			struct HttpResponse* res = *response;
 			res->content_type = "application/json";
-			res->bytes = (uint8_t*)malloc(strlen(local_node->identity->peer->id) + strlen(path) + 30);
+			size_t res_len = strlen(result) + 30;
+			res->bytes = (uint8_t*)malloc(res_len);
 			if (res->bytes == NULL) {
 				free(result);
 				return 0;
 			}
-			sprintf((char*)res->bytes, "{ \"Path\": \"%s\" }", result);
+			snprintf((char*)res->bytes, res_len, "{ \"Path\": \"%s\" }", result);
 			res->bytes_size = strlen((char*)res->bytes);
 		}
 		free(result);
@@ -188,10 +189,11 @@ int ipfs_core_http_process_name(struct IpfsNode* local_node, struct HttpRequest*
 			*response = ipfs_core_http_response_new();
 			struct HttpResponse* res = *response;
 			res->content_type = "application/json";
-			res->bytes = (uint8_t*)malloc(strlen(local_node->identity->peer->id) + strlen(path) + 30);
+			size_t res_len = strlen(local_node->identity->peer->id) + strlen(path) + 40;
+			res->bytes = (uint8_t*)malloc(res_len);
 			if (res->bytes == NULL)
 				return 0;
-			sprintf((char*)res->bytes, "{ \"Name\": \"%s\"\n \"Value\": \"%s\" }", local_node->identity->peer->id, path);
+			snprintf((char*)res->bytes, res_len, "{ \"Name\": \"%s\"\n \"Value\": \"%s\" }", local_node->identity->peer->id, path);
 			res->bytes_size = strlen((char*)res->bytes);
 		}
 	}

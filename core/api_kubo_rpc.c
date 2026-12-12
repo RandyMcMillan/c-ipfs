@@ -200,9 +200,39 @@ static void* pubsub_sub_thread(void* p) {
 	return NULL;
 }
 
+/* CORS: the API is unauthenticated, so only loopback origins (or the
+ * operator's CIPFS_API_ALLOW_ORIGIN, "*" to disable the check) may call it
+ * from a browser. The accepted Origin is echoed back per request thread. */
+static __thread char tls_cors_origin[256];
+
+static int origin_allowed(const char* origin) {
+	const char* allow = getenv("CIPFS_API_ALLOW_ORIGIN");
+	if (allow && strcmp(allow, "*") == 0)
+		return 1;
+	if (allow && *allow && strcmp(allow, origin) == 0)
+		return 1;
+	const char* h = NULL;
+	if (strncmp(origin, "http://", 7) == 0)
+		h = origin + 7;
+	else if (strncmp(origin, "https://", 8) == 0)
+		h = origin + 8;
+	if (!h)
+		return 0;
+	static const char* const hosts[] = {"localhost", "127.0.0.1", "[::1]"};
+	for (size_t i = 0; i < sizeof(hosts) / sizeof(hosts[0]); i++) {
+		size_t n = strlen(hosts[i]);
+		if (strncmp(h, hosts[i], n) == 0 && (h[n] == '\0' || h[n] == ':'))
+			return 1;
+	}
+	return 0;
+}
+
 static int send_json_response(int client_fd, int status_code, const char* content_type,
                               const uint8_t* body, size_t body_len) {
-	char header[512];
+	char header[768];
+	char cors[300] = "";
+	if (tls_cors_origin[0])
+		snprintf(cors, sizeof(cors), "Access-Control-Allow-Origin: %s\r\nVary: Origin\r\n", tls_cors_origin);
 	const char* status_text = (status_code == 200) ? "200 OK" :
 	                          (status_code == 400) ? "400 Bad Request" :
 	                          (status_code == 500) ? "500 Internal Server Error" :
@@ -211,9 +241,9 @@ static int send_json_response(int client_fd, int status_code, const char* conten
 	                          "HTTP/1.1 %s\r\n"
 	                          "Content-Type: %s\r\n"
 	                          "Content-Length: %zu\r\n"
-	                          "Access-Control-Allow-Origin: *\r\n"
+	                          "%s"
 	                          "Connection: close\r\n\r\n",
-	                          status_text, content_type, body_len);
+	                          status_text, content_type, body_len, cors);
 	if (header_len <= 0 || (size_t)header_len >= sizeof(header))
 		return 0;
 	if (write(client_fd, header, header_len) != header_len)
@@ -293,6 +323,34 @@ static void handle_http_client(int client_fd, struct IpfsNode* local_node) {
 		free(buffer);
 		close(client_fd);
 		return;
+	}
+
+	/* Reject cross-site browser requests (CSRF / DNS rebinding POSTs carry Origin). */
+	tls_cors_origin[0] = '\0';
+	{
+		char* hdrs = line_end + 2;
+		size_t hdrs_len = (size_t)(buffer + bytes - hdrs);
+		char* he = find_bytes(hdrs, hdrs_len, "\r\n\r\n", 4);
+		if (he)
+			hdrs_len = (size_t)(he - hdrs) + 2;
+		const char* ov = header_value(hdrs, hdrs_len, "Origin");
+		if (ov) {
+			char origin[256];
+			size_t n = 0;
+			while (ov + n < hdrs + hdrs_len && ov[n] != '\r' && n < sizeof(origin) - 1) {
+				origin[n] = ov[n];
+				n++;
+			}
+			origin[n] = '\0';
+			if (!origin_allowed(origin) || strpbrk(origin, "\r\n")) {
+				static const char forbidden[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+				write(client_fd, forbidden, sizeof(forbidden) - 1);
+				free(buffer);
+				close(client_fd);
+				return;
+			}
+			snprintf(tls_cors_origin, sizeof(tls_cors_origin), "%s", origin);
+		}
 	}
 
 	char* query = strchr(path, '?');
