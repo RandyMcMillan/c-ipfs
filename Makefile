@@ -343,6 +343,12 @@ libwebsockets:
 		Darwin) SSL_INC=$$(brew --prefix openssl@3)/include; \
 			SSL_LIBS="$$(brew --prefix openssl@3)/lib/libssl.dylib;$$(brew --prefix openssl@3)/lib/libcrypto.dylib" ;; \
 		*) SSL_INC=/usr/include; \
+			if [ ! -f "$$SSL_INC/openssl/ssl.h" ] && command -v pkg-config >/dev/null 2>&1; then \
+				SSL_INC=$$(pkg-config --variable=includedir openssl 2>/dev/null || echo /usr/include); \
+			fi; \
+			if [ ! -f "$$SSL_INC/openssl/ssl.h" ]; then \
+				echo "error: openssl/ssl.h not found — install libssl-dev (or build with HAS_LSQUIC=true)" >&2; exit 1; \
+			fi; \
 			SSL_LIBS="$$(cc -print-file-name=libssl.so);$$(cc -print-file-name=libcrypto.so)" ;; \
 		esac; \
 		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF \
