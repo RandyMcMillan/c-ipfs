@@ -334,7 +334,7 @@ jobs:
       - name: Install cipfs (cargo binstall)
         uses: ./.github/actions/install-cipfs
         with:
-          version: '0.4.1'
+          version: '0.6.6'
 
       - name: Broadcast CI outcome (nostr)
         uses: ./.github/actions/nostr-ci-event
