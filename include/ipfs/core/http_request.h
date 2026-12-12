@@ -6,7 +6,7 @@
  * A name/value pair of http parameters
  */
 struct HttpParam {
-	char* name; // the name of the parameter
+	char* name;  // the name of the parameter
 	char* value; // the value of the parameter
 };
 
@@ -14,11 +14,11 @@ struct HttpParam {
  * A struct to help with incoming http requests
  */
 struct HttpRequest {
-	char* command; // the command
-	char* sub_command; // the sub command
-	struct Libp2pVector* params; // a collection of HttpParam structs
+	char* command;                  // the command
+	char* sub_command;              // the sub command
+	struct Libp2pVector* params;    // a collection of HttpParam structs
 	struct Libp2pVector* arguments; // a collection of chars that are arguments
-	uint8_t* data; // POST body or multipart file data
+	uint8_t* data;                  // POST body or multipart file data
 	size_t data_size;
 	char* filename; // multipart file part's filename (owned), or NULL
 };
@@ -28,7 +28,7 @@ struct HttpRequest {
  */
 struct HttpResponse {
 	char* content_type; // a const char, not dynamically allocated
-	uint8_t* bytes; // dynamically allocated
+	uint8_t* bytes;     // dynamically allocated
 	size_t bytes_size;
 };
 
@@ -103,4 +103,4 @@ int ipfs_core_http_request_get(struct IpfsNode* local_node, struct HttpRequest* 
  * @param data_size the data length
  * @returns true(1) on success, false(0) on error
  */
-int ipfs_core_http_request_post(struct IpfsNode* local_node, struct HttpRequest* request, char** result, size_t* result_size, char *data, size_t data_size);
+int ipfs_core_http_request_post(struct IpfsNode* local_node, struct HttpRequest* request, char** result, size_t* result_size, char* data, size_t data_size);
