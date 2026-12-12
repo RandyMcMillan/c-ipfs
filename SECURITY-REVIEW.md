@@ -35,6 +35,15 @@
 - `/api/v0/config/show` redacts the identity `PrivKey` value to `<redacted>` in-flight and fails closed (HTTP 500) if the value cannot be redacted safely. All other config fields pass through verbatim.
 - Regression gate: `test_api_kubo_rpc_config_show_redacted` (opt-in via `IPFS_RPC_PROOF_REPO`, loopback only) asserts the field is present but redacted. The proof test above is kept for the audit record; note it now captures the redacted response when run against v0.4.4+.
 
+## Follow-up audit (PR #21, 2026-12-12)
+
+Three issues from the `security/audit-rpc-and-git-ffi` review were remediated on `master`:
+
+- **`name/resolve` heap overflow (`f039fed`):** `ipfs_core_http_process_name` sized its JSON buffer from the input path + peer id and `sprintf`'d the longer resolved path. It now sizes from `strlen(result)` and uses `snprintf` (`test_core_http_name_resolve_long_path`).
+- **Git FFI shell command injection (`1cfec55`):** `ipfs_ffi_git_clone`, `ipfs_ffi_git_init`, and `ipfs_ffi_git_repo_head` passed URL/path arguments through `system()`/`popen()`. They now use `posix_spawn()` with no shell, a parent-resolved `git` binary, and an explicit child `envp` (`GIT_ALLOW_PROTOCOL=https:http:ssh:git:file`, `GIT_TERMINAL_PROMPT=0`); stdin/stderr go to `/dev/null` so credential prompts cannot hang a headless node; clone URLs reject `ext::` transports and leading `-` options (`test_ffi_git_no_shell_injection`).
+- **Browser CSRF / wildcard CORS on the Kubo RPC listener (`894ddcb`):** requests carrying an `Origin` header must match `localhost`, `127.0.0.1`, or `[::1]` (any port), or the exact `CIPFS_API_ALLOW_ORIGIN` value (`*` disables the check). Disallowed origins receive HTTP 403 before any dispatch, including `pubsub/sub`; allowed origins are echoed with `Vary: Origin` instead of `Access-Control-Allow-Origin: *`. Requests without `Origin` (curl, reqwest, CLI) are unchanged (`test_api_kubo_rpc_origin_check`).
+  - **Remaining limits:** this is not authentication and does not validate `Host` (non-browser DNS rebinding). `api_kubo_rpc.c` still does not implement `OPTIONS` preflight, and the shared streaming/pubsub/gateway writers in `core/http_request.c`, `core/blossom.c`, and `core/api.c` still emit `Access-Control-Allow-Origin: *`.
+
 ## Scope and limitations
 
 The source review examined daemon/API listeners and routes, gateway request handling and static-file serving, libp2p/Yamux/multistream/Secio parsing, DHT/IPNS and pubsub verification, and repository/filesystem plus CID/CAR/IPLD handling.
