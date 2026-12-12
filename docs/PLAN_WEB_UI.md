@@ -128,6 +128,22 @@ We lift that exact state machine into a transport-agnostic handler:
   **bandwidth/peers chart**, and **repo/storage stats** (`stats/repo`).
 - Add a "Open full node WebUI" link in Settings for power users.
 
+### 2.5 CSS & styling reference (`../ipfs-gh-pages`)
+
+The exact styling sources to carry over (referenced for W1; do not invent a
+new palette or CSS framework):
+
+| Concern | Source in `../ipfs-gh-pages` | Convention to preserve in `web/forge/` |
+| --- | --- | --- |
+| Base design system | `package.json` (`"@primer/css": "^22.3.3"`), imported at `main.js:1` (`import '@primer/css/dist/primer.css';`) | Same `@primer/css` version; no Tailwind/Bootstrap alongside it |
+| Token compatibility shim | `index.html:13-45+` (`:root { --color-canvas-default: var(--bgColor-default); ... }`) | Keep the legacy `--color-*` → Primer v21/v22 `--bgColor-*` / `--fgColor-*` / `--borderColor-*` / `--button-*` alias map so adapted components and inline styles render identically |
+| Light/dark theming without FOUC | `index.html:2` (`data-color-mode="light" data-light-theme="light" data-dark-theme="dark"`) + `public/theme-init.js` (restores `localStorage.theme` before first paint) | Copy `public/theme-init.js` verbatim as an external `<script src="/theme-init.js">` so CSP `script-src 'self'` holds |
+| Chrome & tab styling | `index.html:12-1029` (`<style>` block; active tab `border-bottom: 2px solid var(--color-primer-border-active, #fd8c73)`) | Split into `web/forge/styles/{tokens,layout,components,commands}.css`; keep the Primer orange `#fd8c73` 2px active-tab underline, repo header, badges, and `.ref-table` styles |
+| Runnable command idiom | `index.html:508-525` (`/* DESIGN IDIOM — commands */`: `pre:has(> code)`, `pre code`, `code.kubo-chip`) | Every runnable command gets its **own `<pre><code>` line**, renders **yellow/attention** (`var(--fgColor-attention)`), copies with **one click anywhere on the box** (`cursor: pointer`), and prints **full live CIDs/hashes only** (never placeholders or truncated values) |
+| Dynamic component styles | `main.js` `style.cssText` calls using `var(--color-*)` tokens (popovers, CID links, issue rows, comment threads) | Replace repeated inline `cssText` strings with named classes in `components.css` using the same tokens |
+| TUI palette parity | `src/theme.rs` (Primer dark palette for the Ratzilla TUI) | Keep TUI and web colors aligned when adding forge status colors (TLS/QUIC transport, Fractal repaired, outbox queued) |
+| Content Security Policy | `index.html:9` (`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https: ws: wss: http://127.0.0.1:...`) | Keep `script-src 'self'` (external scripts only, DOMPurify on Markdown); serve the UI from the daemon's loopback origin where possible so `'self'` covers `/api/v0`, and template only the ephemeral loopback RPC port into `connect-src` when served statically |
+
 ## 3. Repository layout
 
 Keep the forge UI **in this repo under `web/forge/`** (new directory) so the
@@ -137,6 +153,9 @@ cross-repo lockstep pain `ipfs-gh-pages` has with `actions-test`.
 
 - `web/forge/` — Vite + vanilla ESM + `@primer/css` (MIT; components adapted
   from `RandyMcMillan/ipfs-gh-pages` with attribution in `NOTICE`).
+- `web/forge/styles/` — `tokens.css` (Primer v20→v22 aliases), `layout.css`,
+  `components.css`, `commands.css` (the yellow one-click command idiom).
+- `web/forge/public/theme-init.js` — pre-paint light/dark theme restore.
 - `web/forge/js/backend/` — `contract.js` (state/op schema),
   `cipfs-wasm.js` (browser), `cipfs-rpc.js` (loopback daemon / wry).
 - `web/forge/tests/` — `node:test` unit suites + raw-CDP headless Chrome
