@@ -6,7 +6,7 @@
 #include <string.h>
 #include <netdb.h>
 #include <resolv.h>
-#include <ftw.h>
+#include <dirent.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -500,16 +500,30 @@ int test_ffi_git_clone(void) {
 	return 1;
 }
 
-static int rmrf_literal_cb(const char* fpath, const struct stat* sb, int typeflag, struct FTW* ftwbuf) {
-	(void)sb;
-	(void)typeflag;
-	(void)ftwbuf;
-	return remove(fpath);
-}
-
-/* Shell-free recursive remove: never pass a path containing $(...) to system("rm -rf ..."). */
+/* Shell-free recursive remove (no symlinks followed): never pass a path
+ * containing $(...) to system("rm -rf ..."). Uses lstat/opendir rather than
+ * nftw so glibc/musl feature-test macros never hide the declaration. */
 static void rmrf_literal(const char* path) {
-	nftw(path, rmrf_literal_cb, 16, FTW_DEPTH | FTW_PHYS);
+	struct stat st;
+	if (lstat(path, &st) != 0)
+		return;
+	if (!S_ISDIR(st.st_mode)) {
+		remove(path);
+		return;
+	}
+	DIR* d = opendir(path);
+	if (d != NULL) {
+		struct dirent* ent;
+		while ((ent = readdir(d)) != NULL) {
+			if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+				continue;
+			char child[1024];
+			if (snprintf(child, sizeof(child), "%s/%s", path, ent->d_name) < (int)sizeof(child))
+				rmrf_literal(child);
+		}
+		closedir(d);
+	}
+	rmdir(path);
 }
 
 int test_ffi_git_no_shell_injection(void) {
