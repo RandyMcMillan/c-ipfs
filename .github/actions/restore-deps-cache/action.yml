@@ -18,8 +18,13 @@ inputs:
 
 outputs:
   cache-hit:
-    description: Whether the cache was restored
-    value: ${{ steps.restore.outputs.cache-hit }}
+    # actions/cache sets cache-hit=true ONLY on an exact key match. Our key
+    # includes ${{ github.sha }}, so every push is a prefix restore via
+    # restore-keys — treating that as a miss made build-c-ipfs run
+    # `make clean all` and rebuild BoringSSL/lsquic/lws from scratch on
+    # every run despite restoring them. Count any matched key as a hit.
+    description: Whether the dependency cache was restored (exact or restore-key prefix match)
+    value: ${{ steps.restore.outputs.cache-matched-key != '' && 'true' || 'false' }}
 
 runs:
   using: composite
