@@ -314,7 +314,8 @@ libwebsockets: boringssl
 		[ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ] || \
 		! grep -q "LWS_WITH_SSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
 		! grep -q "LWS_WITH_SHARED:[A-Z]*=OFF" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
-		! grep -q "LWS_WITH_BORINGSSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+		! grep -q "LWS_WITH_BORINGSSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
+		! grep -q "LWS_OPENSSL_LIBRARIES:[A-Z]*=.*boringssl/build-c-ipfs/libssl" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
 	}; then \
 		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
 		rm -rf libwebsockets/build-c-ipfs; \
@@ -333,7 +334,8 @@ libwebsockets:
 		[ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ] || \
 		! grep -q "LWS_WITH_SSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
 		! grep -q "LWS_WITH_SHARED:[A-Z]*=OFF" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
-		grep -q "LWS_WITH_BORINGSSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+		grep -q "LWS_WITH_BORINGSSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
+		grep -q "LWS_OPENSSL_LIBRARIES:[A-Z]*=.*boringssl/build-c-ipfs/libssl" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
 	}; then \
 		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
 		rm -rf libwebsockets/build-c-ipfs; \
