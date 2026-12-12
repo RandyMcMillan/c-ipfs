@@ -16,6 +16,7 @@
 #include "ipfs/core/api_kubo_rpc.h"
 #include "ipfs/core/client_api.h"
 #include "ipfs/core/ipfs_node.h"
+#include "ipfs/core/null.h"
 #include "ipfs/core/relay.h"
 #include "ipfs/core/autonat.h"
 #include "ipfs/core/topic_assoc.h"
@@ -332,6 +333,9 @@ int ipfs_node_free(struct IpfsNode* node) {
 		/* stop the Kubo RPC listener and drain in-flight workers (incl.
 		 * pubsub/sub streams) before freeing repo/peerstore/exchange */
 		ipfs_http_rpc_stop(node);
+		/* stop and join QUIC listeners so they cannot accept or pump on a
+		 * freed node/peerstore/repo */
+		ipfs_null_stop_quic_listeners(node);
 		/* detach topic associations first: the assoc loop thread
 		 * dereferences node->routing every 60s (UAF SEGV otherwise) */
 		ipfs_topic_assoc_leave_node(node);

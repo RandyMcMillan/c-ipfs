@@ -884,8 +884,12 @@ void ipfs_v2_quic_listen_handler(struct Libp2pQuicListener* listener, struct Ipf
 	libp2p_v2_logger_info("v2-quic-listen", "QUIC listener handler started\n");
 
 	for (;;) {
+		if (libp2p_net_quic_listener_is_shutting_down(listener))
+			break;
 		struct Libp2pV2Stream* inbound = libp2p_net_quic_listener_accept(listener);
 		if (!inbound) {
+			if (libp2p_net_quic_listener_is_shutting_down(listener))
+				break;
 			libp2p_v2_logger_info("v2-quic-listen", "No inbound QUIC stream, retrying\n");
 			continue;
 		}
