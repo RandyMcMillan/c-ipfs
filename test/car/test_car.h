@@ -153,6 +153,24 @@ int test_car_import_rejects_bad_input() {
 		fprintf(stderr, "test_car_import_rejects_bad_input: garbage accepted\n");
 		goto exit;
 	}
+	fclose(f);
+	f = NULL;
+
+	/* A 64-bit CBOR byte-string length must not wrap the header cursor. */
+	f = tmpfile();
+	if (f == NULL)
+		goto exit;
+	unsigned char wrapped_length[] = {
+	        29, 0xa2, 0x65, 'r', 'o', 'o', 't', 's', 0x81, 0xd8, 0x2a, 0x5b,
+	        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
+	        0x67, 'v', 'e', 'r', 's', 'i', 'o', 'n', 0x01};
+	if (fwrite(wrapped_length, 1, sizeof(wrapped_length), f) != sizeof(wrapped_length))
+		goto exit;
+	rewind(f);
+	if (ipfs_car_import(node->repo, f, NULL, NULL, NULL)) {
+		fprintf(stderr, "test_car_import_rejects_bad_input: wrapping CBOR length accepted\n");
+		goto exit;
+	}
 
 	retVal = 1;
 exit:
