@@ -137,12 +137,21 @@ patterns already exist in `scripts/do-nat-test.sh` (create droplet with
 ssh key + tags, run remote script, destroy). The fleet tool:
 
 ```bash
-scripts/do-fleet.sh up 3 syd1,fra1,nyc3   # N droplets across regions
-scripts/do-fleet.sh deploy                 # install latest release via
-                                           # install-act.sh/deploy.sh flow
+export TOKEN="$(security find-generic-password -s digital-ocean-shared-api-key -w)"
+scripts/do-fleet.sh regions                # live region/size support matrix
+scripts/do-fleet.sh up                     # 1 droplet in all 11 s-1vcpu-1gb regions
+scripts/do-fleet.sh up 3 syd1,fra1,nyc3    # N droplets across regions (round-robin)
+scripts/do-fleet.sh deploy                 # install latest release + relay on each
 scripts/do-fleet.sh run test/scripts/test_multimachine_comms.sh
 scripts/do-fleet.sh down
 ```
+
+Default `s-1vcpu-1gb` regions (`REGIONS_DEFAULT`):
+`nyc1,nyc2,nyc3,sfo2,tor1,lon1,ams3,fra1,syd1,sgp1,blr1` (11 regions).
+Available regions without `s-1vcpu-1gb` (`sfo3`, `atl1`, `ric1`, `mkc1`,
+`mem1`) require a size override such as `FLEET_SIZE=s-1vcpu-2gb`.
+`up` creates all droplets first so they boot in parallel, then collects
+their public IPv4 addresses into `$FLEET_STATE` (default `/tmp/do-fleet.env`).
 
 - Droplets run the release binary + relay (7777) + swarm-connect mesh.
 - The existing MM gates (comms, watch-topic, git-remote) run MR by

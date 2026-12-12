@@ -7,6 +7,9 @@
 # evidence. Droplets are the state of record (tagged "fleet"); the local
 # state file is just a convenience.
 #
+#   do-fleet.sh regions [size]     # list DO regions + support for SIZE
+#   do-fleet.sh up                 # 1 droplet in each of the 11 s-1vcpu-1gb regions
+#   do-fleet.sh up all [regions]   # 1 droplet in each listed region
 #   do-fleet.sh up 3 "syd1,fra1"   # create N droplets, regions round-robin
 #   do-fleet.sh deploy             # install latest release + relay on each
 #   do-fleet.sh status             # list fleet members (from the DO API)
@@ -28,7 +31,9 @@ SCP="scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 SIZE=${FLEET_SIZE:-s-1vcpu-1gb}
 IMAGE=ubuntu-24-04-x64
 SSH_KEY_ID=${FLEET_SSH_KEY_ID:-61345287}
-REGIONS_DEFAULT="syd1,fra1,nyc3"
+# Available regions offering s-1vcpu-1gb (verified via GET /v2/regions 2026-12-12).
+# sfo3, atl1, ric1, mkc1, mem1 do not offer s-1vcpu-1gb (use FLEET_SIZE=s-1vcpu-2gb).
+REGIONS_DEFAULT="nyc1,nyc2,nyc3,sfo2,tor1,lon1,ams3,fra1,syd1,sgp1,blr1"
 
 die() { echo "ERROR: $1" >&2; exit 1; }
 need_token() { [ -n "${TOKEN:-}" ] || die "TOKEN env var not set (DigitalOcean API token)"; }
@@ -131,19 +136,49 @@ REMOTE
 case "${1:-}" in
 up)
     need_token
-    n="${2:?usage: do-fleet.sh up <count> [regions]}"
     regions="${3:-$REGIONS_DEFAULT}"
+    if [ -z "${2:-}" ] || [ "${2:-}" = "all" ]; then
+        n=$(awk -F, '{print NF}' <<< "$regions")
+    else
+        n="$2"
+    fi
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "count must be a positive integer or 'all'"
+    nregions=$(awk -F, '{print NF}' <<< "$regions")
+    ts=$(date +%s)
     : > "$STATE"
     for i in $(seq 1 "$n"); do
-        r=$(echo "$regions" | cut -d, -f $(( (i - 1) % $(echo "$regions" | tr -cd ',' | wc -c | awk '{print $1+1}') + 1 )))
-        name="c-ipfs-fleet-$(date +%s)-$i"
+        r=$(echo "$regions" | cut -d, -f $(( (i - 1) % nregions + 1 )))
+        name="c-ipfs-fleet-${ts}-$i"
         echo "creating $name in $r ..."
         id=$(create_one "$name" "$r")
-        ip=$(droplet_ip "$id")
-        echo "$id $name $r $ip" >> "$STATE"
-        echo "  $name -> $ip"
+        echo "$id $name $r -" >> "$STATE"
     done
+    tmp_state="${STATE}.tmp.$$"
+    : > "$tmp_state"
+    while read -r id name r _; do
+        ip=$(droplet_ip "$id") || die "timed out waiting for $name ($id) in $r"
+        echo "$id $name $r $ip" >> "$tmp_state"
+        echo "  $name ($r) -> $ip"
+    done < "$STATE"
+    mv "$tmp_state" "$STATE"
     echo "fleet up: $(wc -l < "$STATE" | tr -d ' ') member(s). 'deploy' next."
+    ;;
+regions)
+    need_token
+    size="${2:-$SIZE}"
+    api GET "/regions?per_page=200" | python3 -c '
+import sys, json
+size = sys.argv[1]
+default = set(sys.argv[2].split(","))
+rows = json.load(sys.stdin)["regions"]
+print("%-6s %-9s %-15s %-11s %s" % ("SLUG", "AVAILABLE", size, "IN-DEFAULT", "NAME"))
+for r in sorted(rows, key=lambda x: x["slug"]):
+    slug = r["slug"]
+    avail = str(r["available"])
+    has = str(size in r.get("sizes", []))
+    mark = "yes" if slug in default else "-"
+    print("%-6s %-9s %-15s %-11s %s" % (slug, avail, has, mark, r["name"]))
+' "$size" "$REGIONS_DEFAULT"
     ;;
 deploy)
     [ -s "$STATE" ] || die "no fleet state ($STATE) — run 'up' first (or use 'status')"
@@ -181,7 +216,7 @@ down)
     echo "fleet down"
     ;;
 *)
-    sed -n '2,20p' "$0"
+    sed -n '2,22p' "$0"
     exit 1
     ;;
 esac
