@@ -10,6 +10,7 @@
 #include <sys/wait.h>
 #include <arpa/inet.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <time.h>
 
 #include "ipfs/ffi/ffi.h"
@@ -1604,16 +1605,37 @@ static git_repo_handle_t** git_repos = NULL;
 static size_t git_repos_capacity = 0;
 static uint64_t git_next_handle = 1;
 
-static int run_git(const char* fmt, ...) {
-	char cmd[2048];
-	va_list args;
-	va_start(args, fmt);
-	vsnprintf(cmd, sizeof(cmd), fmt, args);
-	va_end(args);
-	int ret = system(cmd);
-	if (ret == -1)
+/* Run git without a shell: argv is passed verbatim so URL/path cannot inject commands. */
+static int run_git_argv(char* const argv[]) {
+	pid_t pid = fork();
+	if (pid < 0)
 		return 0;
-	return WIFEXITED(ret) && WEXITSTATUS(ret) == 0;
+	if (pid == 0) {
+		int fd = open("/dev/null", O_RDWR);
+		if (fd >= 0) {
+			dup2(fd, STDOUT_FILENO);
+			dup2(fd, STDERR_FILENO);
+			if (fd > STDERR_FILENO)
+				close(fd);
+		}
+		setenv("GIT_ALLOW_PROTOCOL", "https:http:ssh:git:file", 1);
+		execvp("git", argv);
+		_exit(127);
+	}
+	int status = 0;
+	if (waitpid(pid, &status, 0) < 0)
+		return 0;
+	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static int git_url_allowed(const char* url) {
+	static const char* const schemes[] = {"https://", "http://", "ssh://", "git://", "file://"};
+	for (size_t i = 0; i < sizeof(schemes) / sizeof(schemes[0]); i++) {
+		if (strncmp(url, schemes[i], strlen(schemes[i])) == 0)
+			return 1;
+	}
+	/* scp-like (user@host:path) and local paths are fine as long as they cannot be parsed as an option or ext:: transport */
+	return url[0] != '\0' && url[0] != '-' && strstr(url, "::") == NULL;
 }
 
 int64_t ipfs_ffi_git_clone(const char* url, const char* path, uint8_t bare) {
@@ -1621,7 +1643,13 @@ int64_t ipfs_ffi_git_clone(const char* url, const char* path, uint8_t bare) {
 		set_error("url or path is null");
 		return -1;
 	}
-	if (!run_git("git clone %s%s \"%s\" %s", bare ? "--bare " : "", url, path, ">/dev/null 2>&1")) {
+	if (!git_url_allowed(url)) {
+		set_error("git clone: url not allowed");
+		return -1;
+	}
+	char* bare_argv[] = {"git", "clone", "--bare", "--", (char*)url, (char*)path, NULL};
+	char* argv[] = {"git", "clone", "--", (char*)url, (char*)path, NULL};
+	if (!run_git_argv(bare ? bare_argv : argv)) {
 		set_error("git clone failed");
 		return -1;
 	}
@@ -1677,21 +1705,48 @@ char* ipfs_ffi_git_repo_head(uint64_t handle) {
 	char* path = strdup(git_repos[handle - 1]->path);
 	pthread_mutex_unlock(&git_repos_mutex);
 
-	char cmd[2048];
-	snprintf(cmd, sizeof(cmd), "git -C \"%s\" rev-parse HEAD 2>/dev/null", path);
-	FILE* fp = popen(cmd, "r");
+	int pfd[2];
+	if (!path || pipe(pfd) != 0) {
+		free(path);
+		set_error("failed to run git rev-parse");
+		return NULL;
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pfd[0]);
+		close(pfd[1]);
+		free(path);
+		set_error("failed to run git rev-parse");
+		return NULL;
+	}
+	if (pid == 0) {
+		close(pfd[0]);
+		dup2(pfd[1], STDOUT_FILENO);
+		int nul = open("/dev/null", O_WRONLY);
+		if (nul >= 0)
+			dup2(nul, STDERR_FILENO);
+		close(pfd[1]);
+		execvp("git", (char* []){"git", "-C", path, "rev-parse", "HEAD", NULL});
+		_exit(127);
+	}
+	close(pfd[1]);
 	free(path);
+	FILE* fp = fdopen(pfd[0], "r");
 	if (!fp) {
+		close(pfd[0]);
+		waitpid(pid, NULL, 0);
 		set_error("failed to run git rev-parse");
 		return NULL;
 	}
 	char buf[128];
 	if (!fgets(buf, sizeof(buf), fp)) {
-		pclose(fp);
+		fclose(fp);
+		waitpid(pid, NULL, 0);
 		set_error("git rev-parse returned no output");
 		return NULL;
 	}
-	pclose(fp);
+	fclose(fp);
+	waitpid(pid, NULL, 0);
 	size_t len = strlen(buf);
 	if (len > 0 && buf[len - 1] == '\n')
 		buf[len - 1] = '\0';
@@ -1725,7 +1780,9 @@ int64_t ipfs_ffi_git_init(const char* path, uint8_t bare) {
 		set_error("path is null");
 		return -1;
 	}
-	if (!run_git("git init %s\"%s\" >/dev/null 2>&1", bare ? "--bare " : "", path)) {
+	char* bare_argv[] = {"git", "init", "--bare", "--", (char*)path, NULL};
+	char* argv[] = {"git", "init", "--", (char*)path, NULL};
+	if (!run_git_argv(bare ? bare_argv : argv)) {
 		set_error("git init failed");
 		return -1;
 	}
