@@ -396,29 +396,69 @@ int ipfs_core_http_process_object(struct IpfsNode* local_node, struct HttpReques
 	return retVal;
 }
 
+struct dht_provide_work {
+	struct IpfsNode* node;
+	struct Cid** cids;
+	size_t count;
+};
+
+static void* dht_provide_worker(void* arg) {
+	struct dht_provide_work* w = (struct dht_provide_work*)arg;
+	if (w != NULL) {
+		for (size_t i = 0; i < w->count; i++) {
+			if (w->cids[i] != NULL) {
+				w->node->routing->Provide(w->node->routing, w->cids[i]->hash, w->cids[i]->hash_length);
+				ipfs_cid_free(w->cids[i]);
+			}
+		}
+		free(w->cids);
+		free(w);
+	}
+	return NULL;
+}
+
 int ipfs_core_http_process_dht_provide(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	int failedCount = 0;
-	for (int i = 0; i < request->arguments->total; i++) {
+	/* Validate CIDs synchronously (pure CPU, preserves "partial failure"),
+	 * then run the network Provide() calls on a detached worker — walking
+	 * public DHT peers can take seconds per peer and must not hold the
+	 * serial RPC accept loop hostage (same pattern as ipns_dht_put_thread). */
+	size_t total = (size_t)request->arguments->total;
+	struct Cid** cids = total > 0 ? (struct Cid**)calloc(total, sizeof(struct Cid*)) : NULL;
+	size_t valid = 0;
+	for (size_t i = 0; i < total; i++) {
 		char* hash = (char*)libp2p_utils_vector_get(request->arguments, i);
-		/* NULL-init: on a decode failure cid may be left untouched, and
-		 * freeing stack garbage aborted the whole daemon (one bad
-		 * /api/v0/dht/get key killed the node — found via the webui CAR
-		 * get path falling through to dht/get) */
 		struct Cid* cid = NULL;
-		if (!ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
+		if (cids == NULL || !ipfs_cid_decode_hash_from_base58((unsigned char*)hash, strlen(hash), &cid)) {
 			if (cid != NULL)
 				ipfs_cid_free(cid);
-			cid = NULL;
 			failedCount++;
 			continue;
 		}
-		if (!local_node->routing->Provide(local_node->routing, cid->hash, cid->hash_length)) {
-			ipfs_cid_free(cid);
-			cid = NULL;
-			failedCount++;
-			continue;
+		cids[valid++] = cid;
+	}
+	if (valid > 0 && local_node->routing != NULL) {
+		struct dht_provide_work* w = (struct dht_provide_work*)calloc(1, sizeof(*w));
+		pthread_t tid;
+		if (w != NULL) {
+			w->node = local_node;
+			w->cids = cids;
+			w->count = valid;
 		}
-		ipfs_cid_free(cid);
+		if (w == NULL || pthread_create(&tid, NULL, dht_provide_worker, w) != 0) {
+			free(w);
+			for (size_t i = 0; i < valid; i++) {
+				local_node->routing->Provide(local_node->routing, cids[i]->hash, cids[i]->hash_length);
+				ipfs_cid_free(cids[i]);
+			}
+			free(cids);
+		} else {
+			pthread_detach(tid);
+		}
+	} else {
+		for (size_t i = 0; i < valid; i++)
+			ipfs_cid_free(cids[i]);
+		free(cids);
 	}
 	*response = ipfs_core_http_response_new();
 	struct HttpResponse* res = *response;

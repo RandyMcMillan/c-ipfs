@@ -32,6 +32,7 @@ extern int ipfs_v2_listen_sessions_snapshot(struct IpfsNode *node, char ids[][12
 #include "../c-libp2p/v2/include/libp2p/net/tcp.h"
 struct YamuxSession;
 extern struct Libp2pV2Stream* libp2p_yamux_stream_open(struct YamuxSession* session);
+extern void libp2p_yamux_stream_set_read_timeout(struct Libp2pV2Stream* stream, int timeout_ms);
 extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream* stream, const char* protocol);
 extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, char* buffer, size_t max_len);
 extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
@@ -145,6 +146,10 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 		DBG_SCOPE("online", "dht_v2: stream_open failed for %s\n", pid);
 		return NULL;
 	}
+	/* Bound multistream + reply reads: an unresponsive public DHT peer must
+	 * never park yamux_stream_read forever (observed live on syd1: one dead
+	 * peer blocked dht/provide -> the serial RPC accept loop indefinitely). */
+	libp2p_yamux_stream_set_read_timeout(s, 10000);
 	struct KademliaMessage* ret = NULL;
 	char proto[256];
 	if (libp2p_net_multistream_write_protocol(s, "/multistream/1.0.0\n") &&

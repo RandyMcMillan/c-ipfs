@@ -554,3 +554,48 @@ int test_yamux_v2_teardown_wakes_blocked_readers(void)
 
     return variant_a && variant_b;
 }
+
+/* A stream read parked on a silent peer must wake with <0 once its read
+ * deadline expires (guards DHT queries against dead public peers). */
+int test_yamux_v2_read_timeout(void)
+{
+    yamux_test_ignore_sigpipe();
+    int ok = 0;
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+        return 0;
+    struct yamux_server_ctx server_ctx = { fds[1], 0 };
+    pthread_t tid;
+    if (pthread_create(&tid, NULL, yamux_silent_server, &server_ctx) != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return 0;
+    }
+    struct Libp2pV2Stream* raw = libp2p_net_tcp_wrap_fd(fds[0]);
+    if (raw) {
+        struct YamuxSession* session = libp2p_yamux_session_new(raw, 0);
+        if (session) {
+            struct Libp2pV2Stream* stream = libp2p_yamux_stream_open(session);
+            if (stream) {
+                struct yamux_blocked_reader_ctx br;
+                memset(&br, 0, sizeof(br));
+                br.stream = stream;
+                pthread_mutex_init(&br.m, NULL);
+                pthread_cond_init(&br.c, NULL);
+                pthread_t rtid;
+                if (pthread_create(&rtid, NULL, yamux_blocked_reader, &br) == 0) {
+                    usleep(100 * 1000); /* let the read park with no deadline */
+                    libp2p_yamux_stream_set_read_timeout(stream, 250);
+                    ok = yamux_blocked_read_result(&br, rtid);
+                }
+                pthread_mutex_destroy(&br.m);
+                pthread_cond_destroy(&br.c);
+                stream->close(stream);
+            }
+            libp2p_yamux_session_goaway(session, 0);
+            libp2p_yamux_session_free(session);
+        }
+    }
+    pthread_join(tid, NULL);
+    return ok && server_ctx.ok;
+}
