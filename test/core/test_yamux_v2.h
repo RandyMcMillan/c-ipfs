@@ -591,3 +591,106 @@ int test_yamux_v2_read_timeout(void) {
 	pthread_join(tid, NULL);
 	return ok && server_ctx.ok;
 }
+
+/* Regression (CI 49020839344 / 49022788464 on ubuntu-latest):
+ * a peer that sends DATA+FIN and immediately shutdown()s causes our
+ * reader's WINDOW_UPDATE send to fail with EPIPE. Previously
+ * yamux_route_data_to_stream returned 0 before FIN was applied, and
+ * yamux_stream_read ignored session->reader_stop, parking forever. */
+int test_yamux_v2_fin_then_peer_shutdown_wakes_reader(void) {
+	yamux_test_ignore_sigpipe();
+	int ok = 0;
+	int fds[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+		return 0;
+
+	struct Libp2pV2Stream* raw = libp2p_net_tcp_wrap_fd(fds[1]);
+	if (!raw) {
+		close(fds[0]);
+		close(fds[1]);
+		return 0;
+	}
+	struct YamuxSession* session = libp2p_yamux_session_new(raw, 1);
+	if (!session) {
+		raw->close(raw);
+		close(fds[0]);
+		return 0;
+	}
+
+	/* Raw peer opens stream 1 with WINDOW_UPDATE+SYN (no payload). */
+	const unsigned char syn[12] = {0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00};
+	if (write(fds[0], syn, sizeof(syn)) != (ssize_t)sizeof(syn))
+		goto done;
+
+	struct Libp2pV2Stream* stream = libp2p_yamux_stream_accept(session);
+	if (!stream)
+		goto done;
+
+	/* Bound any regression to 2s instead of wedging the whole suite. */
+	libp2p_yamux_stream_set_read_timeout(stream, 2000);
+
+	struct yamux_blocked_reader_ctx br;
+	memset(&br, 0, sizeof(br));
+	br.stream = stream;
+	pthread_mutex_init(&br.m, NULL);
+	pthread_cond_init(&br.c, NULL);
+	pthread_t rtid;
+	if (pthread_create(&rtid, NULL, yamux_blocked_reader, &br) == 0) {
+		struct timespec t0, t1;
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		/* DATA+FIN on stream 1, then immediate full shutdown -> peer's
+		 * WINDOW_UPDATE send is guaranteed to fail with EPIPE. */
+		const unsigned char fin[12] = {0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00};
+		if (write(fds[0], fin, sizeof(fin)) == (ssize_t)sizeof(fin)) {
+			shutdown(fds[0], SHUT_RDWR);
+			if (yamux_blocked_read_result(&br, rtid)) {
+				clock_gettime(CLOCK_MONOTONIC, &t1);
+				long elapsed_ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+				ok = elapsed_ms < 1500;
+			}
+		} else {
+			pthread_join(rtid, NULL);
+		}
+	}
+	pthread_mutex_destroy(&br.m);
+	pthread_cond_destroy(&br.c);
+	stream->close(stream);
+
+done:
+	libp2p_yamux_session_free(session);
+	close(fds[0]);
+	return ok;
+}
+
+/* Closing every stream and calling session_free (without an explicit
+ * goaway) must tear down the wire, join the reader, and close both fds. */
+int test_yamux_v2_session_free_closes_idle_session(void) {
+	yamux_test_ignore_sigpipe();
+	int fds[2];
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+		return 0;
+
+	struct yamux_server_ctx server_ctx = {fds[1], 0};
+	pthread_t tid;
+	if (pthread_create(&tid, NULL, yamux_silent_server, &server_ctx) != 0) {
+		close(fds[0]);
+		close(fds[1]);
+		return 0;
+	}
+
+	int ok = 0;
+	struct Libp2pV2Stream* raw = libp2p_net_tcp_wrap_fd(fds[0]);
+	if (raw) {
+		struct YamuxSession* session = libp2p_yamux_session_new(raw, 0);
+		if (session) {
+			struct Libp2pV2Stream* stream = libp2p_yamux_stream_open(session);
+			if (stream) {
+				stream->close(stream);
+				ok = 1;
+			}
+			libp2p_yamux_session_free(session);
+		}
+	}
+	pthread_join(tid, NULL);
+	return ok && server_ctx.ok;
+}
