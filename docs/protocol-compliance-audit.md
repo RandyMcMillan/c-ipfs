@@ -74,7 +74,7 @@ The legacy identify handler in `core/ipfs_node.c` advertises a different set (in
 
 ## Absent
 
-- No `/tls/1.0.0` on TCP. TCP security is `/noise` only (`core/v2_listen.c`, `transport/swarm_dialer_v2_bridge.c`). QUIC is a separate `/quic-v1` branch.
+- ~~No `/tls/1.0.0` on TCP~~ (resolved 2026-12-12: `/tls/1.0.0` is negotiated first on TCP/WS with `/noise` fallback on `na`; see `c-libp2p/v2/src/conn/tls_stream.c`, `core/v2_listen.c`, `transport/swarm_dialer_v2_bridge.c`).
 - No `/meshsub/1.2.0` and no IDONTWANT.
 - No `/ipfs/lan/kad/1.0.0`.
 - Identity generation is RSA-only (`repo/config/identity.c`). Noise verify accepts Ed25519 peers (`c-libp2p/v2/src/conn/noise_callbacks.c`). This node never presents an Ed25519 identity.

@@ -151,7 +151,18 @@ unit tests for the LRU; CI variant in kubo-relay-interop job.
 
 ---
 
-## 5. TLS 1.3 transport `/tls/1.0.0` — #33 (P3, ~2 sessions)
+## 5. TLS 1.3 transport `/tls/1.0.0` — #33 — DONE 2026-12-12
+
+Shipped as designed below: `c-libp2p/v2/src/conn/tls_stream.c` (BIO-pair
+`Libp2pV2Stream` over BoringSSL TLS 1.3, ALPN `libp2p`, IANA OID
+`1.3.6.1.4.1.53594.1.1`, single-cert check + SignedKey peer-ID verification),
+wired into both `core/v2_listen.c` (inbound) and
+`transport/swarm_dialer_v2_bridge.c` (outbound, `/tls/1.0.0` preferred with
+`/noise` fallback on `na`). Gates: `test_tls_stream_v2_loopback` (mutual
+Ed25519 auth, echo, wrong-peer rejection) and
+`test/scripts/test_kubo_tls_stream.sh` (Kubo 0.43.0 inbound + outbound +
+256 KiB Bitswap fetch over TLS + yamux, SHA-256 verified), wired into
+`helia-interop.yml`. Kept for the record.
 
 **Why:** go/js libp2p prefer TLS before noise; we answer `na` and fall back
 (works everywhere today). Implementing it matches modern preference and

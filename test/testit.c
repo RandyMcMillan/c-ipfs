@@ -58,6 +58,7 @@
 #include "transport/test_transport.h"
 #include "transport/test_dnsaddr_resolver.h"
 #include "transport/test_swarm_dialer_v2_bridge.h"
+#include "transport/test_tls_stream.h"
 #include "core/test_yamux_v2.h"
 #include "identify/test_identify_v2.h"
 #include "repo/test_repo_lock.h"
@@ -381,6 +382,9 @@ int build_test_collection() {
 	add_test("test_yamux_v2_fin_then_peer_shutdown_wakes_reader", test_yamux_v2_fin_then_peer_shutdown_wakes_reader, 3);
 	add_test("test_yamux_v2_session_free_closes_idle_session", test_yamux_v2_session_free_closes_idle_session, 3);
 	add_test("test_yamux_v2_window_update", test_yamux_v2_window_update, 1);
+#ifdef HAS_LSQUIC
+	add_test("test_tls_stream_v2_loopback", test_tls_stream_v2_loopback, 3);
+#endif
 	add_test("test_identify_v2_roundtrip", test_identify_v2_roundtrip, 1);
 	add_test("test_repo_lock_create_free", test_repo_lock_create_free, 1);
 	add_test("test_repo_lock_unlock_cycle", test_repo_lock_unlock_cycle, 1);

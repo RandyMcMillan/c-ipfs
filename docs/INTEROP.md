@@ -71,14 +71,16 @@ delete the entry.
 - **What:** the wss transport does not verify the server certificate chain
   or hostname.
 - **Why:** libp2p's WebSocket transport does not derive peer authentication
-  from TLS — the noise handshake that runs over the stream authenticates the
-  peer's libp2p identity key, so a wrong TLS cert cannot impersonate a peer.
-  TLS here is only the CDN-friendly carrier. go-libp2p verifies by default
-  (with system roots); we carry no CA bundle in the lws client context, and
-  public pinning providers rotate through CDNs with varying chains.
-- **Cost:** a network attacker can terminate the TLS layer and observe or
-  drop (but not forge) traffic — equivalent to the threat model of plain
-  `/ws`, which is also legal libp2p. Traffic content stays noise-encrypted.
+  from the carrier TLS — the libp2p security handshake (`/tls/1.0.0` or
+  `/noise`) that runs over the stream authenticates the peer's libp2p
+  identity key, so a wrong carrier TLS cert cannot impersonate a peer.
+  Carrier TLS here is only the CDN-friendly transport. go-libp2p verifies
+  by default (with system roots); we carry no CA bundle in the lws client
+  context, and public pinning providers rotate through CDNs with varying chains.
+- **Cost:** a network attacker can terminate the carrier TLS layer and
+  observe metadata or drop (but not read or forge) traffic — equivalent to
+  the threat model of plain `/ws`, which is also legal libp2p. Traffic
+  content stays end-to-end encrypted by `/tls/1.0.0` or `/noise`.
 - **Removal criteria:** plumb a system CA bundle into the lws client context
   (`client_ssl_ca_filepath`) and verify by default, keeping the relaxed
   flags behind an env/config opt-out for exotic provider setups.

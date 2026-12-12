@@ -12,6 +12,9 @@
 #include "libp2p/net/quic.h"
 #include "libp2p/conn/yamux.h"
 #include "libp2p/conn/noise.h"
+#ifdef HAS_LSQUIC
+#include "libp2p/conn/tls.h"
+#endif
 #include "libp2p/conn/multistream.h"
 #include "libp2p/identify/identify_v2_ipfs.h"
 #include "libp2p/crypto/key.h"
@@ -342,45 +345,77 @@ int ipfs_swarm_connect_v2_bridge(const char* multiaddr_str,
 		return -ECONNREFUSED;
 	}
 
-	/* Multistream: /noise */
 	if (!libp2p_v2_net_multistream_connect(transport_stream)) {
-		libp2p_logger_error("v2_bridge", "Multistream handshake failed for /noise\n");
+		libp2p_logger_error("v2_bridge", "Multistream handshake failed\n");
 		transport_stream->close(transport_stream);
 		return -EPROTO;
 	}
 
-	if (!libp2p_net_multistream_negotiate_protocol(transport_stream, "/noise")) {
-		libp2p_logger_error("v2_bridge", "Peer did not accept /noise\n");
-		transport_stream->close(transport_stream);
-		return -EPROTONOSUPPORT;
+	char expected_peer_id[128] = {0};
+	const char* p2p_tag = strstr(multiaddr_str, "/p2p/");
+	if (!p2p_tag)
+		p2p_tag = strstr(multiaddr_str, "/ipfs/");
+	if (p2p_tag) {
+		p2p_tag += 5;
+		size_t n = strcspn(p2p_tag, "/");
+		if (n > 0 && n < sizeof(expected_peer_id)) {
+			memcpy(expected_peer_id, p2p_tag, n);
+			expected_peer_id[n] = '\0';
+		}
 	}
 
-	/* Noise XX initiator handshake */
-	const noise_identity_callbacks_t* noise_cbs = ipfs_noise_rsa_callbacks();
-	struct Libp2pV2Stream* noise_stream = libp2p_noise_handshake_raw(transport_stream, private_key, NULL, noise_cbs);
-	if (!noise_stream) {
-		libp2p_logger_error("v2_bridge", "Noise initiator handshake failed\n");
-		transport_stream->close(transport_stream);
-		return -ECONNABORTED;
+	struct Libp2pV2Stream* secure_stream = NULL;
+	int negotiated_tls = 0;
+#ifdef HAS_LSQUIC
+	if (libp2p_net_multistream_negotiate_protocol(transport_stream, "/tls/1.0.0")) {
+		struct Libp2pTlsIdentity* dial_tls =
+		        libp2p_tls_identity_new(private_key, ipfs_tls_rsa_callbacks());
+		if (dial_tls) {
+			secure_stream = libp2p_tls_stream_client(transport_stream, dial_tls,
+			                                         ipfs_tls_rsa_callbacks(),
+			                                         expected_peer_id[0] ? expected_peer_id : NULL);
+			libp2p_tls_identity_free(dial_tls);
+		}
+		if (!secure_stream) {
+			libp2p_logger_error("v2_bridge", "TLS 1.3 initiator handshake failed\n");
+			return -ECONNABORTED;
+		}
+		negotiated_tls = 1;
+		libp2p_v2_logger_info("v2_bridge", "Outbound /tls/1.0.0 session established\n");
+	}
+#endif
+	if (!negotiated_tls) {
+		if (!libp2p_net_multistream_negotiate_protocol(transport_stream, "/noise")) {
+			libp2p_logger_error("v2_bridge", "Peer accepted neither /tls/1.0.0 nor /noise\n");
+			transport_stream->close(transport_stream);
+			return -EPROTONOSUPPORT;
+		}
+		const noise_identity_callbacks_t* noise_cbs = ipfs_noise_rsa_callbacks();
+		secure_stream = libp2p_noise_handshake_raw(transport_stream, private_key, NULL, noise_cbs);
+		if (!secure_stream) {
+			libp2p_logger_error("v2_bridge", "Noise initiator handshake failed\n");
+			transport_stream->close(transport_stream);
+			return -ECONNABORTED;
+		}
 	}
 
 	/* Muxer negotiation: /yamux/1.0.0 over the secure channel. */
-	if (!libp2p_v2_net_multistream_connect(noise_stream)) {
+	if (!libp2p_v2_net_multistream_connect(secure_stream)) {
 		libp2p_logger_error("v2_bridge", "Multistream handshake for yamux failed\n");
-		noise_stream->close(noise_stream);
+		secure_stream->close(secure_stream);
 		return -EPROTO;
 	}
-	if (!libp2p_net_multistream_negotiate_protocol(noise_stream, "/yamux/1.0.0")) {
+	if (!libp2p_net_multistream_negotiate_protocol(secure_stream, "/yamux/1.0.0")) {
 		libp2p_logger_error("v2_bridge", "Peer did not accept /yamux/1.0.0\n");
-		noise_stream->close(noise_stream);
+		secure_stream->close(secure_stream);
 		return -EPROTONOSUPPORT;
 	}
 
 	/* Yamux client session */
-	struct YamuxSession* session = libp2p_yamux_session_new(noise_stream, 0);
+	struct YamuxSession* session = libp2p_yamux_session_new(secure_stream, 0);
 	if (!session) {
 		libp2p_logger_error("v2_bridge", "Yamux client session creation failed\n");
-		noise_stream->close(noise_stream);
+		secure_stream->close(secure_stream);
 		return -ENOMEM;
 	}
 	ipfs_v2_yamux_keepalive_default(session);
@@ -1002,28 +1037,56 @@ int ipfs_v2_session_over_stream(struct Libp2pV2Stream* transport_stream, const c
 	}
 	dialed_addr = obs_transport[0] ? obs_transport : NULL;
 
-	if (!libp2p_v2_net_multistream_connect(transport_stream) ||
-	    !libp2p_net_multistream_negotiate_protocol(transport_stream, "/noise")) {
+	if (!libp2p_v2_net_multistream_connect(transport_stream)) {
 		transport_stream->close(transport_stream);
 		return -EPROTO;
 	}
 
-	const noise_identity_callbacks_t* noise_cbs = ipfs_noise_rsa_callbacks();
-	struct Libp2pV2Stream* noise_stream = libp2p_noise_handshake_raw(transport_stream, private_key, NULL, noise_cbs);
-	if (noise_stream == NULL) {
-		transport_stream->close(transport_stream);
-		return -ECONNABORTED;
+	struct Libp2pV2Stream* secure_stream = NULL;
+	int negotiated_tls = 0;
+#ifdef HAS_LSQUIC
+	/* Prefer /tls/1.0.0 (Kubo/Helia default); on "na" multistream-select
+	 * keeps the stream open so we can propose /noise next. */
+	if (libp2p_net_multistream_negotiate_protocol(transport_stream, "/tls/1.0.0")) {
+		struct Libp2pTlsIdentity* dial_tls =
+		        libp2p_tls_identity_new(private_key, ipfs_tls_rsa_callbacks());
+		if (dial_tls) {
+			secure_stream = libp2p_tls_stream_client(transport_stream, dial_tls,
+			                                         ipfs_tls_rsa_callbacks(),
+			                                         (peer_id && peer_id[0]) ? peer_id : NULL);
+			libp2p_tls_identity_free(dial_tls);
+		}
+		if (secure_stream == NULL) {
+			/* tls_stream_client closed transport_stream on failure. */
+			libp2p_logger_error("v2_bridge", "TLS 1.3 initiator handshake failed\n");
+			return -ECONNABORTED;
+		}
+		negotiated_tls = 1;
+		libp2p_v2_logger_info("v2_bridge", "Outbound /tls/1.0.0 session established\n");
+	}
+#endif
+	if (!negotiated_tls) {
+		if (!libp2p_net_multistream_negotiate_protocol(transport_stream, "/noise")) {
+			transport_stream->close(transport_stream);
+			return -EPROTO;
+		}
+		const noise_identity_callbacks_t* noise_cbs = ipfs_noise_rsa_callbacks();
+		secure_stream = libp2p_noise_handshake_raw(transport_stream, private_key, NULL, noise_cbs);
+		if (secure_stream == NULL) {
+			transport_stream->close(transport_stream);
+			return -ECONNABORTED;
+		}
 	}
 
-	if (!libp2p_v2_net_multistream_connect(noise_stream) ||
-	    !libp2p_net_multistream_negotiate_protocol(noise_stream, "/yamux/1.0.0")) {
-		noise_stream->close(noise_stream);
+	if (!libp2p_v2_net_multistream_connect(secure_stream) ||
+	    !libp2p_net_multistream_negotiate_protocol(secure_stream, "/yamux/1.0.0")) {
+		secure_stream->close(secure_stream);
 		return -EPROTONOSUPPORT;
 	}
 
-	struct YamuxSession* session = libp2p_yamux_session_new(noise_stream, 0);
+	struct YamuxSession* session = libp2p_yamux_session_new(secure_stream, 0);
 	if (session == NULL) {
-		noise_stream->close(noise_stream);
+		secure_stream->close(secure_stream);
 		return -ENOMEM;
 	}
 	ipfs_v2_yamux_keepalive_default(session);

@@ -33,6 +33,50 @@ extern void libp2p_v2_logger_error(const char* subsystem, const char* format, ..
 #include "ipfs/pubsub/pubsub.h"
 #include "ipfs/core/dcutr.h"
 #include "ipfs/core/ipfs_node.h"
+#ifdef HAS_LSQUIC
+#include "libp2p/conn/tls.h"
+#include "ipfs/transport/noise_v2_bridge.h"
+
+/* Per-node libp2p TLS 1.3 identity (ephemeral ECDSA P-256 cert bound to the
+ * node's Ed25519/RSA identity key via the libp2p SignedKey extension).
+ * Built once per in-process node and reused across inbound /tls/1.0.0 dials. */
+struct v2_tls_identity_entry {
+	struct IpfsNode* node;
+	struct Libp2pTlsIdentity* identity;
+	struct v2_tls_identity_entry* next;
+};
+static pthread_mutex_t g_tls_identities_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct v2_tls_identity_entry* g_tls_identities = NULL;
+
+static struct Libp2pTlsIdentity* v2_tls_identity_for_node(struct IpfsNode* node) {
+	if (!node || !node->identity)
+		return NULL;
+	pthread_mutex_lock(&g_tls_identities_lock);
+	for (struct v2_tls_identity_entry* e = g_tls_identities; e; e = e->next) {
+		if (e->node == node) {
+			struct Libp2pTlsIdentity* id = e->identity;
+			pthread_mutex_unlock(&g_tls_identities_lock);
+			return id;
+		}
+	}
+	struct Libp2pTlsIdentity* id =
+	        libp2p_tls_identity_new(&node->identity->private_key, ipfs_tls_rsa_callbacks());
+	if (id) {
+		struct v2_tls_identity_entry* e = (struct v2_tls_identity_entry*)calloc(1, sizeof(*e));
+		if (e) {
+			e->node = node;
+			e->identity = id;
+			e->next = g_tls_identities;
+			g_tls_identities = e;
+		} else {
+			libp2p_tls_identity_free(id);
+			id = NULL;
+		}
+	}
+	pthread_mutex_unlock(&g_tls_identities_lock);
+	return id;
+}
+#endif
 
 struct v2_listen_thread_ctx {
 	struct YamuxSession* yamux_session;
@@ -937,8 +981,10 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct Ipf
 	}
 
 	/* 1. Security negotiation. go-libp2p dialers (Kubo) propose /tls/1.0.0
-     * first and only fall back to /noise after a "na". Reject unknown
-     * proposals with "na" and keep reading instead of closing. */
+     * first and only fall back to /noise after a "na". Accept /tls/1.0.0
+     * natively when a TLS identity is available; reject unknown proposals
+     * with "na" and keep reading instead of closing. */
+	int use_tls = 0;
 	{
 		int secured = 0;
 		int saw_header = 0;
@@ -957,7 +1003,15 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct Ipf
 			size_t plen = strlen(proposal);
 			if (plen > 0 && proposal[plen - 1] == '\n')
 				proposal[plen - 1] = '\0';
-			if (strcmp(proposal, "/noise") == 0) {
+#ifdef HAS_LSQUIC
+			if (strcmp(proposal, "/tls/1.0.0") == 0 && v2_tls_identity_for_node(local_node) != NULL) {
+				if (!libp2p_net_multistream_write_protocol(conn_stream, "/tls/1.0.0\n"))
+					break;
+				secured = 1;
+				use_tls = 1;
+			} else
+#endif
+			        if (strcmp(proposal, "/noise") == 0) {
 				if (!libp2p_net_multistream_write_protocol(conn_stream, "/noise\n"))
 					break;
 				secured = 1;
@@ -973,42 +1027,61 @@ int ipfs_v2_handle_inbound_stream(struct Libp2pV2Stream* conn_stream, struct Ipf
 			return 0;
 		}
 	}
-	libp2p_logger_info("v2_listen", "Multistream accepted /noise on inbound stream\n");
-
-	/* 2. Noise responder handshake */
-	noise_identity_callbacks_t noise_cbs;
-	libp2p_noise_identity_callbacks_init(&noise_cbs);
 
 	struct Libp2pPeer remote_peer;
 	memset(&remote_peer, 0, sizeof(remote_peer));
+	struct Libp2pV2Stream* secure_stream = NULL;
 
-	struct Libp2pV2Stream* noise_stream = libp2p_noise_handshake_responder_raw(
-	        conn_stream, &local_node->identity->private_key, &remote_peer, &noise_cbs);
-	if (!noise_stream) {
-		libp2p_logger_error("v2_listen", "Noise responder handshake failed on inbound stream\n");
-		conn_stream->close(conn_stream);
-		return 0;
+	if (use_tls) {
+#ifdef HAS_LSQUIC
+		char* tls_peer_id = NULL;
+		secure_stream = libp2p_tls_stream_server(conn_stream, v2_tls_identity_for_node(local_node),
+		                                         ipfs_tls_rsa_callbacks(), &tls_peer_id);
+		if (!secure_stream) {
+			/* libp2p_tls_stream_server already closed conn_stream. */
+			libp2p_logger_error("v2_listen", "TLS 1.3 responder handshake failed on inbound stream\n");
+			free(tls_peer_id);
+			return 0;
+		}
+		remote_peer.id = tls_peer_id;
+		remote_peer.id_size = tls_peer_id ? (int)strlen(tls_peer_id) : 0;
+		libp2p_v2_logger_info("v2-listen", "Inbound /tls/1.0.0 session established (peer %s)\n",
+		                      tls_peer_id ? tls_peer_id : "?");
+#endif
+	} else {
+		libp2p_logger_info("v2_listen", "Multistream accepted /noise on inbound stream\n");
+		noise_identity_callbacks_t noise_cbs;
+		libp2p_noise_identity_callbacks_init(&noise_cbs);
+		secure_stream = libp2p_noise_handshake_responder_raw(
+		        conn_stream, &local_node->identity->private_key, &remote_peer, &noise_cbs);
+		if (!secure_stream) {
+			libp2p_logger_error("v2_listen", "Noise responder handshake failed on inbound stream\n");
+			conn_stream->close(conn_stream);
+			return 0;
+		}
+		libp2p_logger_info("v2_listen", "Noise handshake completed on inbound stream\n");
 	}
-	libp2p_logger_info("v2_listen", "Noise handshake completed on inbound stream\n");
 
 	/* 2b. Muxer negotiation over the secure channel: multistream-select
      * (header, then proposals; unsupported muxers get "na\n" so the dialer
      * can fall back to /yamux/1.0.0 on the same secure stream). */
 	char muxer_protocol[128] = {0};
-	if (!ipfs_v2_listen_negotiate_protocol(noise_stream, NULL, "/yamux/1.0.0",
+	if (!ipfs_v2_listen_negotiate_protocol(secure_stream, NULL, "/yamux/1.0.0",
 	                                       muxer_protocol, sizeof(muxer_protocol))) {
 		libp2p_logger_error("v2_listen", "Muxer negotiation failed on inbound stream (got %s)\n",
 		                    muxer_protocol);
-		noise_stream->close(noise_stream);
+		secure_stream->close(secure_stream);
+		free(remote_peer.id);
 		return 0;
 	}
 	libp2p_logger_info("v2_listen", "Muxer /yamux/1.0.0 negotiated on inbound stream\n");
 
 	/* 3. Yamux server session */
-	struct YamuxSession* yamux_sess = libp2p_yamux_session_new(noise_stream, 1);
+	struct YamuxSession* yamux_sess = libp2p_yamux_session_new(secure_stream, 1);
 	if (!yamux_sess) {
 		libp2p_logger_error("v2_listen", "Yamux session creation failed on inbound stream\n");
-		noise_stream->close(noise_stream);
+		secure_stream->close(secure_stream);
+		free(remote_peer.id);
 		return 0;
 	}
 	ipfs_v2_yamux_keepalive_default(yamux_sess);
