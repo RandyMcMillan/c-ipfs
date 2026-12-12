@@ -25,7 +25,7 @@ STATE=${FLEET_STATE:-/tmp/do-fleet.env}
 API=https://api.digitalocean.com/v2
 SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 SCP="scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-SIZE=${FLEET_SIZE:-s-1vcpu-1gb-35gb}
+SIZE=${FLEET_SIZE:-s-1vcpu-1gb}
 IMAGE=ubuntu-24-04-x64
 SSH_KEY_ID=${FLEET_SSH_KEY_ID:-61345287}
 REGIONS_DEFAULT="syd1,fra1,nyc3"
@@ -33,14 +33,21 @@ REGIONS_DEFAULT="syd1,fra1,nyc3"
 die() { echo "ERROR: $1" >&2; exit 1; }
 need_token() { [ -n "${TOKEN:-}" ] || die "TOKEN env var not set (DigitalOcean API token)"; }
 
-api() { # api METHOD PATH [JSON]
-    local m="$1" p="$2" d="${3:-}"
+api() { # api METHOD PATH [JSON] — surfaces DO's {"message":...} on HTTP errors
+    local m="$1" p="$2" d="${3:-}" body rc=0
     if [ -n "$d" ]; then
-        curl -sf -X "$m" -H "Content-Type: application/json" \
-             -H "Authorization: Bearer $TOKEN" -d "$d" "$API$p"
+        body=$(curl -sS -w '\n%{http_code}' -X "$m" -H "Content-Type: application/json" \
+             -H "Authorization: Bearer $TOKEN" -d "$d" "$API$p") || rc=$?
     else
-        curl -sf -X "$m" -H "Authorization: Bearer $TOKEN" "$API$p"
+        body=$(curl -sS -w '\n%{http_code}' -X "$m" -H "Authorization: Bearer $TOKEN" "$API$p") || rc=$?
     fi
+    local code="${body##*$'\n'}"
+    local json="${body%$'\n'*}"
+    if [ "$rc" -ne 0 ] || [ "${code:0:1}" != "2" ]; then
+        echo "do-fleet: $m $p failed (http=$code): $json" >&2
+        return 1
+    fi
+    printf '%s' "$json"
 }
 
 # fleet list from the API: "id name region ip status" lines (the state of record)
