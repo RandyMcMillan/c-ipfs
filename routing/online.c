@@ -328,15 +328,6 @@ int ipfs_routing_online_announce_nearest(struct IpfsRouting* routing, struct Kad
  * Helper: check if a peer id is already in a vector of Libp2pPeer*
  */
 
-static const unsigned char* dht_alpha_target = NULL;
-static size_t dht_alpha_target_size = 0;
-/* the alpha-target globals above are shared lookup state: serialize the
- * lookups that set them (kad maintenance threads, HTTP findprovs and the
- * #51 topic-assoc passes can otherwise race a freed message key into the
- * comparator — the moving daemon crash the assoc gate exposed). Intra-
- * lookup alpha parallelism is unaffected. */
-static pthread_mutex_t dht_lookup_lock = PTHREAD_MUTEX_INITIALIZER;
-
 /* kad wire keys are FULL multihashes; callers pass cid->hash, which is the
  * bare 32-byte sha256 digest for CIDv0 but the full multihash for CIDv1.
  * Normalize to the full multihash (kubo keys provider records on it). */
@@ -381,30 +372,78 @@ static size_t dht_id_raw_bytes(const struct Libp2pPeer* p, unsigned char* buf, s
 	return n;
 }
 
-static int dht_alpha_compare_peers(const void* a, const void* b) {
-	const struct Libp2pPeer** pa = (const struct Libp2pPeer**)a;
-	const struct Libp2pPeer** pb = (const struct Libp2pPeer**)b;
-	if (*pa == NULL)
-		return (*pb == NULL) ? 0 : 1;
-	if (*pb == NULL)
+/* Compare two candidates by XOR distance to target (raw multihash bytes as
+ * a big-endian integer; first differing byte decides). Takes the target
+ * explicitly so concurrent in-process nodes and overlapping lookups never
+ * share global comparator state. */
+static int dht_peer_xor_cmp(const struct Libp2pPeer* a, const struct Libp2pPeer* b,
+                            const unsigned char* target, size_t target_size) {
+	if (a == NULL)
+		return (b == NULL) ? 0 : 1;
+	if (b == NULL)
 		return -1;
-	if (dht_alpha_target == NULL)
+	if (target == NULL)
 		return 0;
 
-	/* XOR each candidate's raw multihash with the target and compare as
-     * big-endian integers: the first differing byte decides. */
 	unsigned char ra[64] = {0}, rb[64] = {0};
-	size_t la = dht_id_raw_bytes(*pa, ra, sizeof(ra));
-	size_t lb = dht_id_raw_bytes(*pb, rb, sizeof(rb));
-	size_t n = dht_alpha_target_size < sizeof(ra) ? dht_alpha_target_size : sizeof(ra);
+	size_t la = dht_id_raw_bytes((struct Libp2pPeer*)a, ra, sizeof(ra));
+	size_t lb = dht_id_raw_bytes((struct Libp2pPeer*)b, rb, sizeof(rb));
+	size_t n = target_size < sizeof(ra) ? target_size : sizeof(ra);
 	for (size_t i = 0; i < n; i++) {
-		unsigned char da = (unsigned char)((i < la ? ra[i] : 0) ^ dht_alpha_target[i]);
-		unsigned char db = (unsigned char)((i < lb ? rb[i] : 0) ^ dht_alpha_target[i]);
+		unsigned char da = (unsigned char)((i < la ? ra[i] : 0) ^ target[i]);
+		unsigned char db = (unsigned char)((i < lb ? rb[i] : 0) ^ target[i]);
 		if (da != db)
 			return da < db ? -1 : 1;
 	}
 	return 0;
 }
+
+/* Stable insertion sort: candidate rounds are tiny (a few peers per reply),
+ * and stability preserves discovery order on equal distances. */
+static void dht_rank_peers_by_xor(struct Libp2pPeer** ranked, int total,
+                                  const unsigned char* target, size_t target_size) {
+	for (int i = 1; i < total; i++) {
+		struct Libp2pPeer* key = ranked[i];
+		int j = i - 1;
+		while (j >= 0 && dht_peer_xor_cmp(ranked[j], key, target, target_size) > 0) {
+			ranked[j + 1] = ranked[j];
+			j--;
+		}
+		ranked[j + 1] = key;
+	}
+}
+
+/* Seed a lookup's initial candidates from the K-bucket routing table (top
+ * K=20 closest to wire_key), falling back to a peerstore walk only when the
+ * routing table is empty. Avoids round-1 dial storms across the entire
+ * peerstore on long-lived nodes. */
+static void dht_seed_candidates(struct Peerstore* ps, const unsigned char* wire_key, size_t wire_key_size,
+                                struct Libp2pVector* candidates) {
+	if (ps == NULL || candidates == NULL)
+		return;
+	if (ps->kbuckets != NULL && libp2p_kbucket_count(ps->kbuckets) > 0) {
+		char** ids = NULL;
+		int n = libp2p_kbucket_closest(ps->kbuckets, wire_key, wire_key_size, 0, 20, &ids);
+		for (int i = 0; i < n; i++) {
+			struct Libp2pPeer* p = libp2p_peerstore_get_peer(ps, (const unsigned char*)ids[i], strlen(ids[i]));
+			if (p != NULL && !p->is_local)
+				libp2p_utils_vector_add(candidates, p);
+			free(ids[i]);
+		}
+		free(ids);
+		if (candidates->total > 0)
+			return;
+	}
+	for (struct Libp2pLinkedList* cur = ps->head_entry; cur != NULL; cur = cur->next) {
+		struct PeerEntry* entry = (struct PeerEntry*)cur->item;
+		if (entry != NULL && entry->peer != NULL && !entry->peer->is_local &&
+		    (entry->peer->connection_type == CONNECTION_TYPE_CONNECTED ||
+		     (entry->peer->addr_head != NULL && entry->peer->addr_head->item != NULL))) {
+			libp2p_utils_vector_add(candidates, entry->peer);
+		}
+	}
+}
+
 static int peer_id_in_vector(struct Libp2pVector* vec, const unsigned char* peer_id, size_t peer_id_size) {
 	if (vec == NULL)
 		return 0;
@@ -433,15 +472,7 @@ static int peer_id_in_vector(struct Libp2pVector* vec, const unsigned char* peer
  * @param peers an array of Peer structs that can provide the hash
  * @returns true(1) on success, otherwise false(0)
  */
-static int find_remote_providers_inner(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers);
 int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers) {
-	pthread_mutex_lock(&dht_lookup_lock);
-	int r = find_remote_providers_inner(routing, key, key_size, peers);
-	pthread_mutex_unlock(&dht_lookup_lock);
-	return r;
-}
-
-static int find_remote_providers_inner(struct IpfsRouting* routing, const unsigned char* key, size_t key_size, struct Libp2pVector** peers) {
 	unsigned char norm_key[64];
 	size_t norm_len = dht_normalize_key(key, key_size, norm_key, sizeof(norm_key));
 	if (norm_len == 0)
@@ -464,24 +495,12 @@ static int find_remote_providers_inner(struct IpfsRouting* routing, const unsign
 		return 0;
 	}
 	memcpy(message->key, norm_key, message->key_size);
-	dht_alpha_target = (const unsigned char*)message->key;
-	dht_alpha_target_size = message->key_size;
 
-	// Seed candidates: every non-local peer we can dial. dht_query_peer
-	// dials on demand over the v2 stack, so a peer with an address is as
-	// good as a connected one — and connection_type flaps (a failed legacy
-	// fallback dial marks peers NOT_CONNECTED even while a live v2 session
-	// exists), so filtering on CONNECTED alone starves the lookup.
-	struct Libp2pLinkedList* current_entry = routing->local_node->peerstore->head_entry;
-	while (current_entry != NULL) {
-		struct PeerEntry* entry = (struct PeerEntry*)current_entry->item;
-		if (entry != NULL && entry->peer != NULL && !entry->peer->is_local &&
-		    (entry->peer->connection_type == CONNECTION_TYPE_CONNECTED ||
-		     (entry->peer->addr_head != NULL && entry->peer->addr_head->item != NULL))) {
-			libp2p_utils_vector_add(candidates, entry->peer);
-		}
-		current_entry = current_entry->next;
-	}
+	// Seed candidates from the K-bucket routing table (top K=20 closest;
+	// falls back to dialable peerstore entries when the table is empty).
+	// dht_query_peer dials on demand over the v2 stack, so a peer with an
+	// address is as good as a connected one.
+	dht_seed_candidates(routing->local_node->peerstore, message->key, message->key_size, candidates);
 	DBG_SCOPE("dht_lookup", "find_remote_providers: %d seed candidates (key %zu bytes) peerstore=%p head=%p\n",
 	          candidates->total, norm_len, (void*)routing->local_node->peerstore,
 	          (void*)routing->local_node->peerstore->head_entry);
@@ -617,7 +636,7 @@ static int find_remote_providers_inner(struct IpfsRouting* routing, const unsign
 			if (ranked) {
 				for (int ci = 0; ci < total; ci++)
 					ranked[ci] = (struct Libp2pPeer*)libp2p_utils_vector_get(next_candidates, ci);
-				qsort(ranked, (size_t)total, sizeof(*ranked), dht_alpha_compare_peers);
+				dht_rank_peers_by_xor(ranked, total, message->key, message->key_size);
 				libp2p_utils_vector_free(next_candidates);
 				next_candidates = libp2p_utils_vector_new(1);
 				for (int ci = 0; ci < total && ci < 3; ci++)
@@ -736,15 +755,7 @@ exit:
  * @param peer the result of the search
  * @returns true(1) on success, otherwise false(0)
  */
-static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result);
 int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result) {
-	pthread_mutex_lock(&dht_lookup_lock);
-	int r = find_peer_inner(routing, peer_id, peer_id_size, result);
-	pthread_mutex_unlock(&dht_lookup_lock);
-	return r;
-}
-
-static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result) {
 	/* The wire key and distance math need the RAW multihash; callers pass
 	 * the base58 peer id string (peerstore convention). */
 	unsigned char raw_id[64];
@@ -755,8 +766,6 @@ static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* pee
 	size_t raw_len = dht_id_raw_bytes(&id_view, raw_id, sizeof(raw_id));
 	const unsigned char* wire_key = raw_len > 0 ? raw_id : peer_id;
 	size_t wire_key_size = raw_len > 0 ? raw_len : peer_id_size;
-	dht_alpha_target = wire_key;
-	dht_alpha_target_size = wire_key_size;
 	// first look to see if we have it in the local peerstore
 	struct Peerstore* peerstore = routing->local_node->peerstore;
 	*result = libp2p_peerstore_get_peer(peerstore, (unsigned char*)peer_id, peer_id_size);
@@ -767,22 +776,10 @@ static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* pee
 	struct Libp2pVector* queried = libp2p_utils_vector_new(1);
 	struct Libp2pVector* candidates = libp2p_utils_vector_new(1);
 
-	// Seed candidates: any dialable non-local peer (see find_remote_providers)
-	struct Libp2pLinkedList* current = peerstore->head_entry;
-	while (current != NULL) {
-		struct PeerEntry* entry = (struct PeerEntry*)current->item;
-		if (entry != NULL && entry->peer != NULL && !entry->peer->is_local &&
-		    (entry->peer->connection_type == CONNECTION_TYPE_CONNECTED ||
-		     (entry->peer->addr_head != NULL && entry->peer->addr_head->item != NULL))) {
-			libp2p_utils_vector_add(candidates, entry->peer);
-		}
-		current = current->next;
-	}
-
 	struct KademliaMessage* message = libp2p_message_new();
 	message->message_type = MESSAGE_TYPE_FIND_NODE;
 	message->key_size = wire_key_size;
-	message->key = malloc(peer_id_size > wire_key_size ? peer_id_size : wire_key_size);
+	message->key = malloc(wire_key_size);
 	if (message->key == NULL) {
 		libp2p_message_free(message);
 		libp2p_utils_vector_free(queried);
@@ -790,8 +787,9 @@ static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* pee
 		return 0;
 	}
 	memcpy(message->key, wire_key, message->key_size);
-	dht_alpha_target = (const unsigned char*)message->key;
-	dht_alpha_target_size = message->key_size;
+
+	// Seed candidates from the K-bucket routing table (see find_remote_providers).
+	dht_seed_candidates(peerstore, message->key, message->key_size, candidates);
 
 	int rounds = 0;
 	while (candidates->total > 0 && rounds < IPFS_DHT_MAX_LOOKUP_ROUNDS) {
@@ -842,7 +840,7 @@ static int find_peer_inner(struct IpfsRouting* routing, const unsigned char* pee
 			if (ranked) {
 				for (int ci = 0; ci < total; ci++)
 					ranked[ci] = (struct Libp2pPeer*)libp2p_utils_vector_get(next_candidates, ci);
-				qsort(ranked, (size_t)total, sizeof(*ranked), dht_alpha_compare_peers);
+				dht_rank_peers_by_xor(ranked, total, message->key, message->key_size);
 				libp2p_utils_vector_free(next_candidates);
 				next_candidates = libp2p_utils_vector_new(1);
 				for (int ci = 0; ci < total && ci < 3; ci++)

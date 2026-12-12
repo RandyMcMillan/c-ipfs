@@ -7,6 +7,7 @@
 
 #include "libp2p/os/utils.h"
 #include "libp2p/utils/logger.h"
+#include "libp2p/crypto/encoding/base58.h"
 #include "libp2p/routing/kademlia.h"
 
 #include "multiaddr/multiaddr.h"
@@ -1044,5 +1045,145 @@ exit:
 	free(own_lens);
 	if (ps)
 		libp2p_providerstore_free(ps);
+	return ok;
+}
+
+static int kbucket_test_xor_cmp(const uint8_t* a, const uint8_t* b, const uint8_t* t) {
+	for (int i = 0; i < 32; i++) {
+		uint8_t da = (uint8_t)(a[i] ^ t[i]);
+		uint8_t db = (uint8_t)(b[i] ^ t[i]);
+		if (da != db)
+			return da < db ? -1 : 1;
+	}
+	return 0;
+}
+
+static int kbucket_test_b58(const uint8_t digest[32], char* out, size_t cap) {
+	uint8_t mh[34] = {0x12, 0x20};
+	memcpy(mh + 2, digest, 32);
+	unsigned char* p = (unsigned char*)out;
+	size_t n = cap;
+	if (!libp2p_crypto_encoding_base58_encode(mh, sizeof(mh), &p, &n) || n == 0)
+		return 0;
+	return (int)n - 1; /* n includes the trailing NUL */
+}
+
+/* Kademlia K-bucket routing table: Amino node keys, K=20 bucket bound +
+ * replacement promotion, and XOR-closest ordering vs brute force. */
+int test_kbucket_routing_table(void) {
+	/* 1. Amino SHA2-256 multihash fast path preserves the 32-byte digest. */
+	uint8_t d0[32];
+	memset(d0, 0, sizeof(d0));
+	d0[0] = 0xAB;
+	d0[31] = 0xCD;
+	char b58[96];
+	int b58_len = kbucket_test_b58(d0, b58, sizeof(b58));
+	uint8_t key[32];
+	if (b58_len <= 0 || !libp2p_kbucket_node_key((const unsigned char*)b58, (size_t)b58_len, 1, key) ||
+	    memcmp(key, d0, 32) != 0)
+		return 0;
+
+	/* 2. Overflow: 25 peers with first byte 0x80 land in bucket 0 (self=0x00). */
+	uint8_t self_mh[34] = {0x12, 0x20};
+	char self_id[96];
+	int self_len = kbucket_test_b58(self_mh + 2, self_id, sizeof(self_id));
+	if (self_len <= 0)
+		return 0;
+	struct Libp2pPeer local;
+	memset(&local, 0, sizeof(local));
+	local.id = self_id;
+	local.id_size = self_len;
+	local.is_local = 1;
+	struct KBucketTable* t = libp2p_kbucket_table_new(&local);
+	if (t == NULL)
+		return 0;
+	char ids[25][96];
+	int lens[25];
+	for (int i = 0; i < 25; i++) {
+		uint8_t d[32];
+		memset(d, 0, sizeof(d));
+		d[0] = 0x80;
+		d[31] = (uint8_t)i;
+		lens[i] = kbucket_test_b58(d, ids[i], sizeof(ids[i]));
+		if (lens[i] <= 0 || !libp2p_kbucket_add(t, (const unsigned char*)ids[i], (size_t)lens[i])) {
+			libp2p_kbucket_table_free(t);
+			return 0;
+		}
+	}
+	int overflow_ok = (libp2p_kbucket_count(t) == 20) &&
+	                  libp2p_kbucket_remove(t, (const unsigned char*)ids[0], (size_t)lens[0]) &&
+	                  (libp2p_kbucket_count(t) == 20); /* replacement promoted */
+	libp2p_kbucket_table_free(t);
+	if (!overflow_ok)
+		return 0;
+
+	/* 3. Peerstore-integrated closest-10 matches brute-force XOR top 10.
+	 * Spread the 50 peers across buckets 0..5 (<=9 per bucket, no overflow). */
+	struct Peerstore* ps = libp2p_peerstore_new(&local);
+	if (ps == NULL)
+		return 0;
+	uint8_t digests[50][32];
+	for (int i = 0; i < 50; i++) {
+		for (int j = 0; j < 32; j++)
+			digests[i][j] = (uint8_t)((i * 37 + j * 13 + (i ^ j)) & 0xFF);
+		digests[i][0] = (uint8_t)(0x80 >> (i % 6));
+		char pid[96];
+		int plen = kbucket_test_b58(digests[i], pid, sizeof(pid));
+		struct Libp2pPeer p;
+		memset(&p, 0, sizeof(p));
+		p.id = pid;
+		p.id_size = plen;
+		if (plen <= 0 || !libp2p_peerstore_add_peer(ps, &p)) {
+			libp2p_peerstore_free(ps);
+			return 0;
+		}
+	}
+	if (libp2p_kbucket_count(ps->kbuckets) != 50) {
+		libp2p_peerstore_free(ps);
+		return 0;
+	}
+
+	uint8_t target[32];
+	for (int j = 0; j < 32; j++)
+		target[j] = (uint8_t)(j * 7 + 3);
+	uint8_t target_mh[34] = {0x12, 0x20};
+	memcpy(target_mh + 2, target, 32);
+
+	struct Libp2pPeer* out[10];
+	memset(out, 0, sizeof(out));
+	int found = libp2p_routing_dht_find_closest_peers(ps, target_mh, sizeof(target_mh), 10, out);
+	int ok = (found == 10);
+	for (int i = 0; ok && i < 10; i++) {
+		uint8_t k[32];
+		if (!libp2p_kbucket_node_key((const unsigned char*)out[i]->id, out[i]->id_size, 1, k)) {
+			ok = 0;
+			break;
+		}
+		if (i > 0) {
+			uint8_t prev[32];
+			if (!libp2p_kbucket_node_key((const unsigned char*)out[i - 1]->id, out[i - 1]->id_size, 1, prev) ||
+			    kbucket_test_xor_cmp(prev, k, target) > 0) {
+				ok = 0;
+				break;
+			}
+		}
+		/* Every non-returned peer must be >= this peer's distance once i==9. */
+		if (ok && i == 9) {
+			for (int m = 0; m < 50; m++) {
+				int returned = 0;
+				for (int r = 0; r < 10; r++) {
+					uint8_t rk[32];
+					libp2p_kbucket_node_key((const unsigned char*)out[r]->id, out[r]->id_size, 1, rk);
+					if (memcmp(rk, digests[m], 32) == 0) {
+						returned = 1;
+						break;
+					}
+				}
+				if (!returned && kbucket_test_xor_cmp(digests[m], k, target) < 0)
+					ok = 0;
+			}
+		}
+	}
+	libp2p_peerstore_free(ps);
 	return ok;
 }

@@ -23,9 +23,14 @@ its evidence.
 
 ## 2. Protocol completeness (the known holes)
 
-- [ ] **#8 DHT remainder** — real K-bucket routing table (the
-  peerstore-walk stand-in is the last "not actually Kademlia" part),
-  kubo-as-middle-node chain test. This is the biggest technical gap.
+- [ ] **#8 DHT remainder** — K-bucket routing table (256 buckets, K=20 +
+  replacements, Amino node keys) wired into `find_closest_peers` and
+  lookup seeding, 48h provider TTL + dedup/refresh + locking, and removal
+  of the process-global lookup lock/target globals landed 2026-12-12;
+  kubo-as-middle-node chain test + stranger fetch green. Remaining:
+  pipelined alpha=10 query scheduling (currently round-parallel), Amino
+  IP-group diversity caps (`MaxPeersPerIPGroup=3` / `PerCpl=2`), and
+  `/ipfs/lan/kad/1.0.0`.
 - [ ] **#9 bitswap verification** — dedup/retry/provider-fallback
   audit against the spec; much is covered by existing gates, needs the
   verification pass and writeup.
