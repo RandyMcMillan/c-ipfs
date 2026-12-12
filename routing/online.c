@@ -1,6 +1,9 @@
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <pthread.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 
 #include "libp2p/crypto/encoding/base58.h"
 /* NOTE: multiaddr/base58.h shares the include guard `base58_h` with the
@@ -33,6 +36,7 @@ extern int ipfs_v2_listen_sessions_snapshot(struct IpfsNode* node, char ids[][12
 struct YamuxSession;
 extern struct Libp2pV2Stream* libp2p_yamux_stream_open(struct YamuxSession* session);
 extern void libp2p_yamux_stream_set_read_timeout(struct Libp2pV2Stream* stream, int timeout_ms);
+extern void libp2p_yamux_stream_cancel(struct Libp2pV2Stream* stream);
 extern int libp2p_net_multistream_write_protocol(struct Libp2pV2Stream* stream, const char* protocol);
 extern int libp2p_net_multistream_read_protocol(struct Libp2pV2Stream* stream, char* buffer, size_t max_len);
 extern struct Libp2pV2Stream* libp2p_net_ws_dial_ex(const char* host, uint16_t port, int use_tls);
@@ -49,7 +53,11 @@ extern int libp2p_routing_dht_protobuf_message(struct KademliaMessage* message, 
  * ipfs_v2_dial_cached) — the precondition for iterative lookups that reach
  * beyond the connected set, and the same stack that works against public
  * peers where the legacy dialer fails. */
-static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message) {
+struct dht_query_job;
+static int dht_job_is_cancelled(struct dht_query_job* job);
+static int dht_job_set_stream(struct dht_query_job* job, struct Libp2pV2Stream* s);
+
+static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message, struct dht_query_job* job) {
 	if (routing == NULL || routing->local_node == NULL || peer == NULL ||
 	    peer->id == NULL || peer->id_size == 0)
 		return NULL; /* addr_head may be NULL: id-only peerstore entries can
@@ -117,6 +125,8 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 	 * attempt 1 drops it and dials fresh — the same pattern bitswap's
 	 * network.c uses. */
 	for (int attempt = 0; attempt <= n_addrs + 1; attempt++) {
+		if (dht_job_is_cancelled(job))
+			return NULL;
 		struct YamuxSession* session = NULL;
 		if (attempt == 0) {
 			if (ipfs_v2_dial_cached(peer_ma, pid, &routing->local_node->identity->private_key,
@@ -144,6 +154,10 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 		struct Libp2pV2Stream* s = libp2p_yamux_stream_open(session);
 		if (s == NULL) {
 			DBG_SCOPE("online", "dht_v2: stream_open failed for %s\n", pid);
+			return NULL;
+		}
+		if (!dht_job_set_stream(job, s)) {
+			s->close(s);
 			return NULL;
 		}
 		/* Bound multistream + reply reads: an unresponsive public DHT peer must
@@ -230,6 +244,7 @@ static struct KademliaMessage* dht_v2_send_receive(struct IpfsRouting* routing, 
 				free(buf);
 			}
 		}
+		dht_job_set_stream(job, NULL);
 		s->close(s);
 		if (ret != NULL)
 			return ret;
@@ -274,27 +289,89 @@ struct KademliaMessage* ipfs_routing_online_send_receive_message(struct IpfsRout
 
 /* Query a peer, preferring the v2 dial-on-demand path (works for strangers)
  * and falling back to the legacy pre-connected session path. */
-/* exported for the #51 topic-assoc sequential provider query (the parallel
- * find_remote_providers machinery has a latent lifetime bug — see
- * topic_assoc.c) */
+/* exported for the #51 topic-assoc sequential provider query */
 struct KademliaMessage* dht_query_peer(struct IpfsRouting* routing, struct Libp2pPeer* peer, struct KademliaMessage* message) {
-	struct KademliaMessage* ret = dht_v2_send_receive(routing, peer, message);
+	struct KademliaMessage* ret = dht_v2_send_receive(routing, peer, message, NULL);
 	if (ret == NULL && peer->sessionContext != NULL)
 		ret = ipfs_routing_online_send_receive_message(routing, peer, message);
 	return ret;
 }
 
-/* One parallel lookup query (alpha parallelism in find_remote_providers). */
+#define DHT_LOOKUP_ALPHA 10
+#define DHT_LOOKUP_MAX_QUERIED 256
+#define DHT_LOOKUP_MAX_PER_IP_GROUP 3
+#define DHT_LOOKUP_MAX_PER_CPL 2
+
+struct dht_lookup;
+
+/* One in-flight lookup query (pipelined alpha parallelism). */
 struct dht_query_job {
 	struct IpfsRouting* routing;
 	struct Libp2pPeer* peer;
 	struct KademliaMessage* message;
 	struct KademliaMessage* reply;
+	struct dht_lookup* lookup; /* NULL for one-shot announce queries */
+	pthread_t tid;
+	int started;
+	struct Libp2pV2Stream* active_stream; /* guarded by lookup->mu */
+	int cancelled;                        /* guarded by lookup->mu */
+	struct dht_query_job* done_next;
 };
+
+struct dht_lookup {
+	struct IpfsRouting* routing;
+	struct KademliaMessage* message;
+	struct Libp2pVector* queried; /* peer ids already dispatched */
+	struct Libp2pVector* pending; /* unqueried candidates, sorted by XOR */
+	struct dht_query_job* inflight[DHT_LOOKUP_ALPHA];
+	int inflight_count;
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	struct dht_query_job* done_head;
+	struct dht_query_job* done_tail;
+	int stop;
+};
+
+static int dht_job_is_cancelled(struct dht_query_job* job) {
+	if (job == NULL || job->lookup == NULL)
+		return 0;
+	pthread_mutex_lock(&job->lookup->mu);
+	int c = job->cancelled;
+	pthread_mutex_unlock(&job->lookup->mu);
+	return c;
+}
+
+/* Publishes (or clears, with s == NULL) the worker's active yamux stream so
+ * early-exit cancellation can RST it. Returns 0 if already cancelled. */
+static int dht_job_set_stream(struct dht_query_job* job, struct Libp2pV2Stream* s) {
+	if (job == NULL || job->lookup == NULL)
+		return 1;
+	pthread_mutex_lock(&job->lookup->mu);
+	if (job->cancelled) {
+		pthread_mutex_unlock(&job->lookup->mu);
+		return 0;
+	}
+	job->active_stream = s;
+	pthread_mutex_unlock(&job->lookup->mu);
+	return 1;
+}
 
 static void* dht_query_thread(void* arg) {
 	struct dht_query_job* j = (struct dht_query_job*)arg;
-	j->reply = dht_query_peer(j->routing, j->peer, j->message);
+	j->reply = dht_v2_send_receive(j->routing, j->peer, j->message, j);
+	if (j->reply == NULL && !dht_job_is_cancelled(j) && j->peer->sessionContext != NULL)
+		j->reply = ipfs_routing_online_send_receive_message(j->routing, j->peer, j->message);
+	if (j->lookup != NULL) {
+		struct dht_lookup* l = j->lookup;
+		pthread_mutex_lock(&l->mu);
+		if (l->done_tail != NULL)
+			l->done_tail->done_next = j;
+		else
+			l->done_head = j;
+		l->done_tail = j;
+		pthread_cond_signal(&l->cv);
+		pthread_mutex_unlock(&l->mu);
+	}
 	return NULL;
 }
 
@@ -455,17 +532,258 @@ static int peer_id_in_vector(struct Libp2pVector* vec, const unsigned char* peer
 	return 0;
 }
 
-/**
- * Maximum iterative lookup rounds before giving up. Kubo iterates until a
- * round returns no new closer peers; the bound only guards against pathological
- * loops (every collected candidate is filtered as already-queried).
- */
-#define IPFS_DHT_MAX_LOOKUP_ROUNDS 10
+/* Amino lookup diversity: group IPv4 peers by /16 and IPv6 peers by /32.
+ * Returns the byte length of the group key stored in out (0 = no IP addr). */
+static int dht_peer_ip_group(const struct Libp2pPeer* p, unsigned char out[5]) {
+	if (p == NULL)
+		return 0;
+	for (struct Libp2pLinkedList* cur = p->addr_head; cur != NULL; cur = cur->next) {
+		struct MultiAddress* ma = (struct MultiAddress*)cur->item;
+		if (ma == NULL || ma->string == NULL)
+			continue;
+		if (strncmp(ma->string, "/ip4/", 5) == 0) {
+			struct in_addr a;
+			if (inet_pton(AF_INET, ma->string + 5, &a) == 1) {
+				uint32_t h = ntohl(a.s_addr);
+				out[0] = 4;
+				out[1] = (unsigned char)(h >> 24);
+				out[2] = (unsigned char)(h >> 16);
+				return 3;
+			}
+		} else if (strncmp(ma->string, "/ip6/", 5) == 0) {
+			struct in6_addr a;
+			if (inet_pton(AF_INET6, ma->string + 5, &a) == 1) {
+				out[0] = 6;
+				memcpy(out + 1, a.s6_addr, 4);
+				return 5;
+			}
+		}
+	}
+	return 0;
+}
+
+/* Common prefix length (in bits) between a candidate's raw multihash and
+ * the lookup target (Amino MaxPeersPerCPL). */
+static int dht_peer_cpl(const struct Libp2pPeer* p, const unsigned char* target, size_t target_size) {
+	unsigned char raw[64];
+	size_t rl = dht_id_raw_bytes((struct Libp2pPeer*)p, raw, sizeof(raw));
+	size_t n = rl < target_size ? rl : target_size;
+	int cpl = 0;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char x = (unsigned char)(raw[i] ^ target[i]);
+		if (x == 0) {
+			cpl += 8;
+			continue;
+		}
+		for (int bit = 7; bit >= 0 && ((x >> bit) & 1) == 0; bit--)
+			cpl++;
+		break;
+	}
+	return cpl;
+}
+
+/* Admit a closer peer into the pending queue (sorted by XOR distance),
+ * enforcing Amino MaxPeersPerIPGroup=3 and MaxPeersPerCPL=2. */
+static void dht_lookup_admit(struct dht_lookup* l, struct Libp2pPeer* p) {
+	if (p == NULL || p->is_local || l->queried->total >= DHT_LOOKUP_MAX_QUERIED)
+		return;
+	if (peer_id_in_vector(l->queried, (unsigned char*)p->id, p->id_size) ||
+	    peer_id_in_vector(l->pending, (unsigned char*)p->id, p->id_size))
+		return;
+
+	unsigned char group[5] = {0};
+	int glen = dht_peer_ip_group(p, group);
+	int cpl = dht_peer_cpl(p, l->message->key, l->message->key_size);
+	int same_group = 0, same_cpl = 0;
+	for (int i = 0; i < l->pending->total; i++) {
+		struct Libp2pPeer* q = (struct Libp2pPeer*)libp2p_utils_vector_get(l->pending, i);
+		unsigned char qgroup[5] = {0};
+		int qglen = dht_peer_ip_group(q, qgroup);
+		if (glen > 0 && qglen == glen && memcmp(group, qgroup, (size_t)glen) == 0)
+			same_group++;
+		if (cpl > 0 && dht_peer_cpl(q, l->message->key, l->message->key_size) == cpl)
+			same_cpl++;
+	}
+	if (same_group >= DHT_LOOKUP_MAX_PER_IP_GROUP || same_cpl >= DHT_LOOKUP_MAX_PER_CPL) {
+		DBG_SCOPE("dht_lookup", "diversity cap: skipping %s (group=%d/%d cpl=%d/%d)\n",
+		          libp2p_peer_id_to_string(p), same_group, DHT_LOOKUP_MAX_PER_IP_GROUP,
+		          same_cpl, DHT_LOOKUP_MAX_PER_CPL);
+		return;
+	}
+	libp2p_utils_vector_add(l->pending, p);
+	dht_rank_peers_by_xor((struct Libp2pPeer**)l->pending->items, l->pending->total,
+	                      l->message->key, l->message->key_size);
+}
+
+typedef void (*dht_lookup_reply_fn)(struct dht_lookup* l, struct Libp2pPeer* peer,
+                                    struct KademliaMessage* reply, void* ctx);
+
+/* Pipelined alpha=10 lookup: keeps up to alpha queries in flight at all
+ * times and dispatches the next-closest candidate as soon as ANY reply
+ * arrives, rather than barrier-waiting on the slowest peer of each round.
+ * Setting l->stop = 1 in on_reply cancels and joins remaining in-flight
+ * queries before returning. */
+static void dht_lookup_run(struct dht_lookup* l, dht_lookup_reply_fn on_reply, void* ctx) {
+	for (;;) {
+		while (!l->stop && l->inflight_count < DHT_LOOKUP_ALPHA && l->pending->total > 0 &&
+		       l->queried->total < DHT_LOOKUP_MAX_QUERIED) {
+			struct Libp2pPeer* p = (struct Libp2pPeer*)libp2p_utils_vector_get(l->pending, 0);
+			libp2p_utils_vector_delete(l->pending, 0);
+			if (p == NULL || peer_id_in_vector(l->queried, (unsigned char*)p->id, p->id_size))
+				continue;
+			libp2p_utils_vector_add(l->queried, p);
+
+			struct dht_query_job* j = (struct dht_query_job*)calloc(1, sizeof(*j));
+			if (j == NULL)
+				continue;
+			j->routing = l->routing;
+			j->peer = p;
+			j->message = l->message;
+			j->lookup = l;
+			l->inflight[l->inflight_count++] = j;
+			if (pthread_create(&j->tid, NULL, dht_query_thread, j) == 0)
+				j->started = 1;
+			else
+				dht_query_thread(j);
+		}
+		if (l->inflight_count == 0)
+			break;
+
+		pthread_mutex_lock(&l->mu);
+		while (l->done_head == NULL)
+			pthread_cond_wait(&l->cv, &l->mu);
+		struct dht_query_job* done = l->done_head;
+		l->done_head = done->done_next;
+		if (l->done_head == NULL)
+			l->done_tail = NULL;
+		pthread_mutex_unlock(&l->mu);
+
+		for (int i = 0; i < l->inflight_count; i++) {
+			if (l->inflight[i] == done) {
+				l->inflight[i] = l->inflight[l->inflight_count - 1];
+				l->inflight_count--;
+				break;
+			}
+		}
+		if (done->started)
+			pthread_join(done->tid, NULL);
+		if (!l->stop && on_reply != NULL)
+			on_reply(l, done->peer, done->reply, ctx);
+		libp2p_message_free(done->reply);
+		free(done);
+
+		if (l->stop) {
+			pthread_mutex_lock(&l->mu);
+			for (int i = 0; i < l->inflight_count; i++) {
+				l->inflight[i]->cancelled = 1;
+				if (l->inflight[i]->active_stream != NULL)
+					libp2p_yamux_stream_cancel(l->inflight[i]->active_stream);
+			}
+			pthread_mutex_unlock(&l->mu);
+		}
+	}
+}
+
+static void dht_lookup_init(struct dht_lookup* l, struct IpfsRouting* routing,
+                            struct KademliaMessage* message, struct Libp2pVector* seeds) {
+	memset(l, 0, sizeof(*l));
+	l->routing = routing;
+	l->message = message;
+	l->queried = libp2p_utils_vector_new(1);
+	l->pending = libp2p_utils_vector_new(1);
+	pthread_mutex_init(&l->mu, NULL);
+	pthread_cond_init(&l->cv, NULL);
+	for (int i = 0; seeds != NULL && i < seeds->total; i++)
+		dht_lookup_admit(l, (struct Libp2pPeer*)libp2p_utils_vector_get(seeds, i));
+}
+
+static void dht_lookup_free(struct dht_lookup* l) {
+	libp2p_utils_vector_free(l->queried);
+	libp2p_utils_vector_free(l->pending);
+	pthread_mutex_destroy(&l->mu);
+	pthread_cond_destroy(&l->cv);
+}
+
+struct dht_providers_ctx {
+	struct Libp2pVector* result_peers;
+	int found;
+};
+
+static int dht_peer_has_dialable_addr(const struct Libp2pPeer* pp) {
+	for (struct Libp2pLinkedList* a = pp != NULL ? pp->addr_head : NULL; a != NULL; a = a->next) {
+		struct MultiAddress* ma = (struct MultiAddress*)a->item;
+		if (ma != NULL && ma->string != NULL &&
+		    (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0 ||
+		     strncmp(ma->string, "/dns4/", 6) == 0 || strncmp(ma->string, "/dns/", 5) == 0 ||
+		     strstr(ma->string, "/quic") != NULL || strstr(ma->string, "/ws") != NULL))
+			return 1;
+	}
+	return 0;
+}
+
+static void dht_on_providers_reply(struct dht_lookup* l, struct Libp2pPeer* peer,
+                                   struct KademliaMessage* return_message, void* ctx) {
+	struct dht_providers_ctx* pc = (struct dht_providers_ctx*)ctx;
+	struct IpfsRouting* routing = l->routing;
+	if (return_message == NULL) {
+		DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> no reply\n",
+		          libp2p_peer_id_to_string(peer));
+		return;
+	}
+	int nprov = 0, ncloser = 0;
+	for (struct Libp2pLinkedList* p = return_message->provider_peer_head; p != NULL; p = p->next)
+		nprov++;
+	for (struct Libp2pLinkedList* p = return_message->closer_peer_head; p != NULL; p = p->next)
+		ncloser++;
+	DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> reply (providers=%d closer=%d)\n",
+	          libp2p_peer_id_to_string(peer), nprov, ncloser);
+
+	for (struct Libp2pLinkedList* prov = return_message->provider_peer_head; prov != NULL; prov = prov->next) {
+		struct Libp2pPeer* current_peer = (struct Libp2pPeer*)prov->item;
+		if (current_peer != NULL) {
+			int naddrs = 0;
+			for (struct Libp2pLinkedList* a = current_peer->addr_head; a != NULL; a = a->next)
+				naddrs++;
+			DBG_SCOPE("dht_lookup", "provider record %s: %d addr(s)%s\n",
+			          libp2p_peer_id_to_string(current_peer), naddrs,
+			          (naddrs > 0 && ((struct MultiAddress*)current_peer->addr_head->item) != NULL &&
+			           ((struct MultiAddress*)current_peer->addr_head->item)->string != NULL) ?
+			                  ((struct MultiAddress*)current_peer->addr_head->item)->string :
+			                  "");
+		}
+		if (current_peer != NULL &&
+		    !peer_id_in_vector(pc->result_peers, (unsigned char*)current_peer->id, current_peer->id_size)) {
+			struct Libp2pPeer* peerstorePeer = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)current_peer->id, current_peer->id_size);
+			if (peerstorePeer == NULL) {
+				libp2p_peerstore_add_peer(routing->local_node->peerstore, current_peer);
+				peerstorePeer = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)current_peer->id, current_peer->id_size);
+			}
+			if (peerstorePeer != NULL) {
+				libp2p_utils_vector_add(pc->result_peers, peerstorePeer);
+				pc->found = 1;
+				/* Kubo returns as soon as it has a dialable provider; the
+				 * first record may be addr-less/wss-only. */
+				if (dht_peer_has_dialable_addr(peerstorePeer))
+					l->stop = 1;
+			}
+		}
+	}
+
+	for (struct Libp2pLinkedList* closer = return_message->closer_peer_head; closer != NULL; closer = closer->next) {
+		struct Libp2pPeer* closer_peer = (struct Libp2pPeer*)closer->item;
+		if (closer_peer != NULL && !peer_id_in_vector(l->queried, (unsigned char*)closer_peer->id, closer_peer->id_size)) {
+			libp2p_peerstore_add_peer(routing->local_node->peerstore, closer_peer);
+			struct Libp2pPeer* stored = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)closer_peer->id, closer_peer->id_size);
+			if (stored != NULL)
+				dht_lookup_admit(l, stored);
+		}
+	}
+}
 
 /***
  * Ask the network for anyone that can provide a hash.
- * Uses iterative Kademlia-style lookup: queries connected peers,
- * accumulates providers, and follows closer peers one round.
+ * Pipelined iterative Kademlia lookup (alpha=10): dispatches the next-closest
+ * candidate as each reply arrives, stops on the first dialable provider.
  * @param routing the context
  * @param key the hash to look for
  * @param key_size the size of the hash
@@ -477,12 +795,9 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 	size_t norm_len = dht_normalize_key(key, key_size, norm_key, sizeof(norm_key));
 	if (norm_len == 0)
 		return 0;
-	int found = 0;
 	struct Libp2pVector* result_peers = libp2p_utils_vector_new(1);
-	struct Libp2pVector* queried = libp2p_utils_vector_new(1);
 	struct Libp2pVector* candidates = libp2p_utils_vector_new(1);
 
-	// build the message to be transmitted
 	struct KademliaMessage* message = libp2p_message_new();
 	message->message_type = MESSAGE_TYPE_GET_PROVIDERS;
 	message->key_size = norm_len;
@@ -490,177 +805,34 @@ int ipfs_routing_online_find_remote_providers(struct IpfsRouting* routing, const
 	if (message->key == NULL) {
 		libp2p_message_free(message);
 		libp2p_utils_vector_free(result_peers);
-		libp2p_utils_vector_free(queried);
 		libp2p_utils_vector_free(candidates);
 		return 0;
 	}
 	memcpy(message->key, norm_key, message->key_size);
 
-	// Seed candidates from the K-bucket routing table (top K=20 closest;
-	// falls back to dialable peerstore entries when the table is empty).
-	// dht_query_peer dials on demand over the v2 stack, so a peer with an
-	// address is as good as a connected one.
+	/* Seed from the K-bucket routing table (top K=20 closest; falls back to
+	 * dialable peerstore entries when the table is empty). */
 	dht_seed_candidates(routing->local_node->peerstore, message->key, message->key_size, candidates);
 	DBG_SCOPE("dht_lookup", "find_remote_providers: %d seed candidates (key %zu bytes) peerstore=%p head=%p\n",
 	          candidates->total, norm_len, (void*)routing->local_node->peerstore,
 	          (void*)routing->local_node->peerstore->head_entry);
 
-	int rounds = 0;
-	while (candidates->total > 0 && rounds < IPFS_DHT_MAX_LOOKUP_ROUNDS) {
-		struct Libp2pVector* next_candidates = libp2p_utils_vector_new(1);
-		/* Select this round's query set, then ask them IN PARALLEL (kubo's
-		 * alpha parallelism): sequential dials to dead public peers used to
-		 * dominate the lookup wall-clock. Replies are processed
-		 * single-threaded below (peerstore/vector mutation). */
-		struct Libp2pVector* to_query = libp2p_utils_vector_new(1);
-		for (int i = 0; i < candidates->total; i++) {
-			struct Libp2pPeer* peer = (struct Libp2pPeer*)libp2p_utils_vector_get(candidates, i);
-			if (peer == NULL || peer_id_in_vector(queried, (unsigned char*)peer->id, peer->id_size))
-				continue;
-			libp2p_utils_vector_add(queried, peer);
-			libp2p_utils_vector_add(to_query, peer);
-		}
-		int nq = to_query->total;
-		struct dht_query_job* jobs = (struct dht_query_job*)calloc((size_t)(nq > 0 ? nq : 1), sizeof(struct dht_query_job));
-		pthread_t* qthreads = (pthread_t*)calloc((size_t)(nq > 0 ? nq : 1), sizeof(pthread_t));
-		int* qstarted = (int*)calloc((size_t)(nq > 0 ? nq : 1), sizeof(int));
-		if (jobs != NULL && qthreads != NULL && qstarted != NULL) {
-			for (int i = 0; i < nq; i++) {
-				jobs[i].routing = routing;
-				jobs[i].peer = (struct Libp2pPeer*)libp2p_utils_vector_get(to_query, i);
-				jobs[i].message = message;
-				jobs[i].reply = NULL;
-				if (pthread_create(&qthreads[i], NULL, dht_query_thread, &jobs[i]) == 0)
-					qstarted[i] = 1;
-				else
-					dht_query_thread(&jobs[i]); /* fall back inline */
-			}
-			for (int i = 0; i < nq; i++)
-				if (qstarted[i])
-					pthread_join(qthreads[i], NULL);
-		}
-		free(qthreads);
-		free(qstarted);
-		libp2p_utils_vector_free(to_query);
-
-		for (int i = 0; i < nq; i++) {
-			struct Libp2pPeer* peer = jobs[i].peer;
-			struct KademliaMessage* return_message = jobs[i].reply;
-			if (return_message != NULL) {
-				int nprov = 0, ncloser = 0;
-				for (struct Libp2pLinkedList* p = return_message->provider_peer_head; p != NULL; p = p->next)
-					nprov++;
-				for (struct Libp2pLinkedList* p = return_message->closer_peer_head; p != NULL; p = p->next)
-					ncloser++;
-				DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> reply (providers=%d closer=%d)\n",
-				          libp2p_peer_id_to_string(peer), nprov, ncloser);
-			} else {
-				DBG_SCOPE("dht_lookup", "find_remote_providers: queried %s -> no reply\n",
-				          libp2p_peer_id_to_string(peer));
-			}
-			if (return_message == NULL)
-				continue;
-
-			// Collect providers
-			struct Libp2pLinkedList* prov = return_message->provider_peer_head;
-			while (prov != NULL) {
-				struct Libp2pPeer* current_peer = (struct Libp2pPeer*)prov->item;
-				if (current_peer != NULL) {
-					int naddrs = 0;
-					for (struct Libp2pLinkedList* a = current_peer->addr_head; a != NULL; a = a->next)
-						naddrs++;
-					DBG_SCOPE("dht_lookup", "provider record %s: %d addr(s)%s\n",
-					          libp2p_peer_id_to_string(current_peer), naddrs,
-					          (naddrs > 0 && ((struct MultiAddress*)current_peer->addr_head->item) != NULL &&
-					           ((struct MultiAddress*)current_peer->addr_head->item)->string != NULL) ?
-					                  ((struct MultiAddress*)current_peer->addr_head->item)->string :
-					                  "");
-				}
-				if (current_peer != NULL && !peer_id_in_vector(result_peers, (unsigned char*)current_peer->id, current_peer->id_size)) {
-					struct Libp2pPeer* peerstorePeer = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)current_peer->id, current_peer->id_size);
-					if (peerstorePeer == NULL) {
-						libp2p_peerstore_add_peer(routing->local_node->peerstore, current_peer);
-						peerstorePeer = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)current_peer->id, current_peer->id_size);
-					}
-					if (peerstorePeer != NULL) {
-						libp2p_utils_vector_add(result_peers, peerstorePeer);
-						found = 1;
-					}
-				}
-				prov = prov->next;
-			}
-
-			// Collect closer peers for next round
-			struct Libp2pLinkedList* closer = return_message->closer_peer_head;
-			while (closer != NULL) {
-				struct Libp2pPeer* closer_peer = (struct Libp2pPeer*)closer->item;
-				if (closer_peer != NULL && !peer_id_in_vector(queried, (unsigned char*)closer_peer->id, closer_peer->id_size)) {
-					libp2p_peerstore_add_peer(routing->local_node->peerstore, closer_peer);
-					struct Libp2pPeer* stored = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)closer_peer->id, closer_peer->id_size);
-					if (stored != NULL)
-						libp2p_utils_vector_add(next_candidates, stored);
-				}
-				closer = closer->next;
-			}
-			libp2p_message_free(return_message);
-		}
-		free(jobs);
-		/* Providers found: stop asking (kubo returns as soon as it has
-		 * providers) — but only once at least one provider has a dialable
-		 * address; the first record found may be wss/dns-only (observed:
-		 * a Pinata dev-pin endpoint) which we cannot dial yet. */
-		if (found) {
-			int dialable = 0;
-			for (int pi = 0; pi < result_peers->total && !dialable; pi++) {
-				struct Libp2pPeer* pp = (struct Libp2pPeer*)libp2p_utils_vector_get(result_peers, pi);
-				for (struct Libp2pLinkedList* a = pp != NULL ? pp->addr_head : NULL; a != NULL; a = a->next) {
-					struct MultiAddress* ma = (struct MultiAddress*)a->item;
-					if (ma != NULL && ma->string != NULL &&
-					    (strncmp(ma->string, "/ip4/", 5) == 0 || strncmp(ma->string, "/ip6/", 5) == 0 ||
-					     strncmp(ma->string, "/dns4/", 6) == 0 || strncmp(ma->string, "/dns/", 5) == 0 ||
-					     strstr(ma->string, "/quic") != NULL || strstr(ma->string, "/ws") != NULL)) {
-						dialable = 1;
-						break;
-					}
-				}
-			}
-			if (dialable) {
-				libp2p_utils_vector_free(next_candidates);
-				break;
-			}
-		}
-		/* Keep only the alpha=3 closest candidates for the next round. */
-		{
-			int total = next_candidates->total;
-			struct Libp2pPeer** ranked = (total > 0) ? calloc((size_t)total, sizeof(*ranked)) : NULL;
-			if (ranked) {
-				for (int ci = 0; ci < total; ci++)
-					ranked[ci] = (struct Libp2pPeer*)libp2p_utils_vector_get(next_candidates, ci);
-				dht_rank_peers_by_xor(ranked, total, message->key, message->key_size);
-				libp2p_utils_vector_free(next_candidates);
-				next_candidates = libp2p_utils_vector_new(1);
-				for (int ci = 0; ci < total && ci < 3; ci++)
-					if (ranked[ci] != NULL)
-						libp2p_utils_vector_add(next_candidates, ranked[ci]);
-				free(ranked);
-			}
-		}
-		libp2p_utils_vector_free(candidates);
-		candidates = next_candidates;
-		rounds++;
-	}
-
-	libp2p_message_free(message);
+	struct dht_lookup lookup;
+	dht_lookup_init(&lookup, routing, message, candidates);
 	libp2p_utils_vector_free(candidates);
-	libp2p_utils_vector_free(queried);
 
-	if (found) {
+	struct dht_providers_ctx pc = {result_peers, 0};
+	dht_lookup_run(&lookup, dht_on_providers_reply, &pc);
+	dht_lookup_free(&lookup);
+	libp2p_message_free(message);
+
+	if (pc.found) {
 		*peers = result_peers;
 	} else {
 		libp2p_utils_vector_free(result_peers);
 		*peers = NULL;
 	}
-	return found;
+	return pc.found;
 }
 
 /**
@@ -747,12 +919,62 @@ exit:
 	return retVal;
 }
 
+struct dht_find_peer_ctx {
+	const unsigned char* peer_id;
+	size_t peer_id_size;
+	const unsigned char* wire_key;
+	size_t wire_key_size;
+	struct Libp2pPeer* found;
+};
+
+static int dht_peer_matches_target(const struct Libp2pPeer* p, const struct dht_find_peer_ctx* fc) {
+	if (p == NULL || p->id == NULL)
+		return 0;
+	if (p->id_size == fc->wire_key_size && memcmp(p->id, fc->wire_key, fc->wire_key_size) == 0)
+		return 1;
+	if (p->id_size == fc->peer_id_size && memcmp(p->id, fc->peer_id, fc->peer_id_size) == 0)
+		return 1;
+	unsigned char raw[64];
+	size_t rl = dht_id_raw_bytes((struct Libp2pPeer*)p, raw, sizeof(raw));
+	return rl == fc->wire_key_size && memcmp(raw, fc->wire_key, fc->wire_key_size) == 0;
+}
+
+static void dht_on_find_peer_reply(struct dht_lookup* l, struct Libp2pPeer* peer,
+                                   struct KademliaMessage* ret, void* ctx) {
+	(void)peer;
+	struct dht_find_peer_ctx* fc = (struct dht_find_peer_ctx*)ctx;
+	if (ret == NULL)
+		return;
+	/* FIND_NODE replies normally carry the target in closer_peers; check both. */
+	for (struct Libp2pLinkedList* p = ret->provider_peer_head; p != NULL; p = p->next) {
+		if (dht_peer_matches_target((struct Libp2pPeer*)p->item, fc)) {
+			fc->found = libp2p_peer_copy((struct Libp2pPeer*)p->item);
+			l->stop = 1;
+			return;
+		}
+	}
+	for (struct Libp2pLinkedList* c = ret->closer_peer_head; c != NULL; c = c->next) {
+		struct Libp2pPeer* cp = (struct Libp2pPeer*)c->item;
+		if (dht_peer_matches_target(cp, fc)) {
+			fc->found = libp2p_peer_copy(cp);
+			l->stop = 1;
+			return;
+		}
+		if (cp != NULL && !peer_id_in_vector(l->queried, (unsigned char*)cp->id, cp->id_size)) {
+			libp2p_peerstore_add_peer(l->routing->local_node->peerstore, cp);
+			struct Libp2pPeer* stored = libp2p_peerstore_get_peer(l->routing->local_node->peerstore, (unsigned char*)cp->id, cp->id_size);
+			if (stored != NULL)
+				dht_lookup_admit(l, stored);
+		}
+	}
+}
+
 /**
- * Find a peer using iterative Kademlia-style lookup.
+ * Find a peer using pipelined iterative Kademlia-style lookup (alpha=10).
  * @param routing the context
  * @param peer_id the id to look for
  * @param peer_id_size the size of the id
- * @param peer the result of the search
+ * @param result the result of the search
  * @returns true(1) on success, otherwise false(0)
  */
 int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned char* peer_id, size_t peer_id_size, struct Libp2pPeer** result) {
@@ -766,97 +988,37 @@ int ipfs_routing_online_find_peer(struct IpfsRouting* routing, const unsigned ch
 	size_t raw_len = dht_id_raw_bytes(&id_view, raw_id, sizeof(raw_id));
 	const unsigned char* wire_key = raw_len > 0 ? raw_id : peer_id;
 	size_t wire_key_size = raw_len > 0 ? raw_len : peer_id_size;
-	// first look to see if we have it in the local peerstore
 	struct Peerstore* peerstore = routing->local_node->peerstore;
 	*result = libp2p_peerstore_get_peer(peerstore, (unsigned char*)peer_id, peer_id_size);
-	if (*result != NULL) {
+	if (*result != NULL)
 		return 1;
-	}
 
-	struct Libp2pVector* queried = libp2p_utils_vector_new(1);
 	struct Libp2pVector* candidates = libp2p_utils_vector_new(1);
-
 	struct KademliaMessage* message = libp2p_message_new();
 	message->message_type = MESSAGE_TYPE_FIND_NODE;
 	message->key_size = wire_key_size;
 	message->key = malloc(wire_key_size);
 	if (message->key == NULL) {
 		libp2p_message_free(message);
-		libp2p_utils_vector_free(queried);
 		libp2p_utils_vector_free(candidates);
 		return 0;
 	}
 	memcpy(message->key, wire_key, message->key_size);
 
-	// Seed candidates from the K-bucket routing table (see find_remote_providers).
 	dht_seed_candidates(peerstore, message->key, message->key_size, candidates);
-
-	int rounds = 0;
-	while (candidates->total > 0 && rounds < IPFS_DHT_MAX_LOOKUP_ROUNDS) {
-		struct Libp2pVector* next_candidates = libp2p_utils_vector_new(1);
-		for (int i = 0; i < candidates->total; i++) {
-			struct Libp2pPeer* peer = (struct Libp2pPeer*)libp2p_utils_vector_get(candidates, i);
-			if (peer == NULL || peer_id_in_vector(queried, (unsigned char*)peer->id, peer->id_size))
-				continue;
-			libp2p_utils_vector_add(queried, peer);
-
-			/* No connection gate: dht_query_peer dials strangers on demand. */
-			struct KademliaMessage* ret = dht_query_peer(routing, peer, message);
-			if (ret == NULL)
-				continue;
-
-			// Check if this peer knows the target directly
-			if (ret->provider_peer_head != NULL && ret->provider_peer_head->item != NULL) {
-				struct Libp2pPeer* found_peer = (struct Libp2pPeer*)ret->provider_peer_head->item;
-				if (found_peer->id_size == peer_id_size && memcmp(found_peer->id, peer_id, peer_id_size) == 0) {
-					*result = libp2p_peer_copy(found_peer);
-					libp2p_message_free(ret);
-					libp2p_utils_vector_free(next_candidates);
-					libp2p_utils_vector_free(candidates);
-					libp2p_utils_vector_free(queried);
-					libp2p_message_free(message);
-					return 1;
-				}
-			}
-
-			// Collect closer peers for next round
-			struct Libp2pLinkedList* closer = ret->closer_peer_head;
-			while (closer != NULL) {
-				struct Libp2pPeer* closer_peer = (struct Libp2pPeer*)closer->item;
-				if (closer_peer != NULL && !peer_id_in_vector(queried, (unsigned char*)closer_peer->id, closer_peer->id_size)) {
-					libp2p_peerstore_add_peer(routing->local_node->peerstore, closer_peer);
-					struct Libp2pPeer* stored = libp2p_peerstore_get_peer(routing->local_node->peerstore, (unsigned char*)closer_peer->id, closer_peer->id_size);
-					if (stored != NULL)
-						libp2p_utils_vector_add(next_candidates, stored);
-				}
-				closer = closer->next;
-			}
-			libp2p_message_free(ret);
-		}
-		/* Keep only the alpha=3 closest candidates for the next round. */
-		{
-			int total = next_candidates->total;
-			struct Libp2pPeer** ranked = (total > 0) ? calloc((size_t)total, sizeof(*ranked)) : NULL;
-			if (ranked) {
-				for (int ci = 0; ci < total; ci++)
-					ranked[ci] = (struct Libp2pPeer*)libp2p_utils_vector_get(next_candidates, ci);
-				dht_rank_peers_by_xor(ranked, total, message->key, message->key_size);
-				libp2p_utils_vector_free(next_candidates);
-				next_candidates = libp2p_utils_vector_new(1);
-				for (int ci = 0; ci < total && ci < 3; ci++)
-					if (ranked[ci] != NULL)
-						libp2p_utils_vector_add(next_candidates, ranked[ci]);
-				free(ranked);
-			}
-		}
-		libp2p_utils_vector_free(candidates);
-		candidates = next_candidates;
-		rounds++;
-	}
-
+	struct dht_lookup lookup;
+	dht_lookup_init(&lookup, routing, message, candidates);
 	libp2p_utils_vector_free(candidates);
-	libp2p_utils_vector_free(queried);
+
+	struct dht_find_peer_ctx fc = {peer_id, peer_id_size, wire_key, wire_key_size, NULL};
+	dht_lookup_run(&lookup, dht_on_find_peer_reply, &fc);
+	dht_lookup_free(&lookup);
 	libp2p_message_free(message);
+
+	if (fc.found != NULL) {
+		*result = fc.found;
+		return 1;
+	}
 	return 0;
 }
 
