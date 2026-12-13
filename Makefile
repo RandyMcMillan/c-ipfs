@@ -315,15 +315,16 @@ libwebsockets: boringssl
 		! grep -q "LWS_WITH_SSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
 		! grep -q "LWS_WITH_SHARED:[A-Z]*=OFF" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
 		! grep -q "LWS_WITH_BORINGSSL:[A-Z]*=ON" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
-		! grep -q "LWS_OPENSSL_LIBRARIES:[A-Z]*=.*boringssl/build-c-ipfs/libssl" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
+		! grep -q "LWS_OPENSSL_INCLUDE_DIRS:[A-Z]*=$(CURDIR)/boringssl/include" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null || \
+		! grep -q "LWS_OPENSSL_LIBRARIES:[A-Z]*=$(CURDIR)/boringssl/build-c-ipfs/libssl" libwebsockets/build-c-ipfs/CMakeCache.txt 2>/dev/null; \
 	}; then \
 		echo "  CLEAN stale libwebsockets build (flags drifted)"; \
 		rm -rf libwebsockets/build-c-ipfs; \
 	fi
 	@if [ ! -f libwebsockets/build-c-ipfs/lib/libwebsockets.a ]; then \
 		cmake -B libwebsockets/build-c-ipfs -S libwebsockets -DLWS_WITH_SSL=ON -DLWS_WITH_HTTP3=OFF -DLWS_WITH_BORINGSSL=ON \
-			-DLWS_OPENSSL_INCLUDE_DIRS=$(PWD)/boringssl/include \
-			-DLWS_OPENSSL_LIBRARIES="$(PWD)/boringssl/build-c-ipfs/libssl.a;$(PWD)/boringssl/build-c-ipfs/libcrypto.a" \
+			-DLWS_OPENSSL_INCLUDE_DIRS=$(CURDIR)/boringssl/include \
+			-DLWS_OPENSSL_LIBRARIES="$(CURDIR)/boringssl/build-c-ipfs/libssl.a;$(CURDIR)/boringssl/build-c-ipfs/libcrypto.a" \
 			-DLWS_WITH_SHARED=OFF -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
 			-DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
 		cmake --build libwebsockets/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
@@ -385,15 +386,15 @@ boringssl:
 
 lsquic: boringssl
 	@if [ ! -f lsquic/build-c-ipfs/src/liblsquic/liblsquic.a ]; then \
-		cmake -B lsquic/build-c-ipfs -S lsquic -DCMAKE_BUILD_TYPE=Release -DSSLLIB_INCLUDE=$(PWD)/boringssl/include -DLIBSSL_LIB=$(PWD)/boringssl/build-c-ipfs && \
+		cmake -B lsquic/build-c-ipfs -S lsquic -DCMAKE_BUILD_TYPE=Release -DSSLLIB_INCLUDE=$(CURDIR)/boringssl/include -DLIBSSL_LIB=$(CURDIR)/boringssl/build-c-ipfs && \
 		cmake --build lsquic/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
 
 c-libnostr: secp256k1
 	@if [ ! -f c-libnostr/build/libnostr.a ]; then \
 		cmake -B c-libnostr/build -S c-libnostr -DCMAKE_BUILD_TYPE=Release \
-			-DSECP256K1_LIB_DIR=$(PWD)/secp256k1/.libs \
-			-DSECP256K1_INCLUDE_DIRS=$(PWD)/secp256k1/include \
+			-DSECP256K1_LIB_DIR=$(CURDIR)/secp256k1/.libs \
+			-DSECP256K1_INCLUDE_DIRS=$(CURDIR)/secp256k1/include \
 			-DSECP256K1_FOUND=TRUE \
 			-DNOSTR_FEATURE_RELAY=OFF -DBUILD_SHARED_LIBS=OFF \
 			&& cmake --build c-libnostr/build --target nostr_static -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \

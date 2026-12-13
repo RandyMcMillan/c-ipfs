@@ -102,11 +102,18 @@ CFLAGS_V2 = -O0 -I../c-libp2p/v2/include -I../c-libp2p/include -I../include -I..
 # off whether libwebsockets.a exists at parse time. Without this edge a clean
 # `make -C test test_v2_kubo` compiled the !HAS_LIBWEBSOCKETS stubs and then
 # failed to link nostr_relay.o (libp2p_net_ws_listener_stream_set_text).
-$(V2_OBJS): | $(LWS_LIB)
+$(V2_OBJS): | lws-flavor
 	$(MAKE) -C ../c-libp2p/v2
 
-$(LWS_LIB):
-	$(MAKE) -C .. libwebsockets
+# Always run the root Makefile's lws flavor guard (CMakeCache.txt check) with
+# our HAS_LSQUIC flavor — a prior non-lsquic `make` leaves an OpenSSL lws
+# archive that fails to link under HAS_LSQUIC=true.
+.PHONY: lws-flavor
+lws-flavor:
+	$(MAKE) -C .. libwebsockets HAS_LSQUIC="$(HAS_LSQUIC)"
+
+$(LWS_LIB): | lws-flavor
+	@test -f $(LWS_LIB)
 
 # Order-only on $(NOSTR_LIB): c-libnostr's CMake configure generates
 # c-libnostr/build/include/nostr_features.h, which nostr/*.c includes.
@@ -115,7 +122,7 @@ $(LWS_LIB):
 %.o: %.c $(DEPS) | $(NOSTR_LIB)
 	$(CC) -c -o $@ $< $(CFLAGS)
 
-test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS) $(TLS_LIB_DEPS)
+test_ipfs: $(OBJS) $(V2_OBJS) $(NOSTR_LIB) $(STATIC_LIB_DEPS) $(TLS_LIB_DEPS) | lws-flavor
 	$(CC) -o $@ $(OBJS) $(V2_OBJS) $(LFLAGS) $(NOSTR_LIB) ../lmdb/libraries/liblmdb/liblmdb.a
 
 $(NOSTR_LIB):
