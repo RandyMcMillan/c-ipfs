@@ -91,8 +91,20 @@ latest_ver() { # -> 0.X.Y (from the GitHub latest release)
     echo "${tag#v}"
 }
 
+wait_ssh() { # ip — DO reports "active" before cloud-init finishes starting sshd
+    local ip="$1" i
+    for i in $(seq 1 36); do
+        if $SSH "root@$ip" true </dev/null >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 5
+    done
+    die "ssh to $ip not ready after 180s"
+}
+
 provision() { # ip — install latest release + relay-enabled config + systemd
     local ip="$1" ver
+    wait_ssh "$ip"
     ver=$(latest_ver)
     $SSH "root@$ip" bash -s "$ver" <<'REMOTE'
 set -e
@@ -200,8 +212,9 @@ run)
     [ -f "$script" ] || die "script not found: $script"
     while read -r _id _name _r ip; do
         echo "== $ip: $script ${*:3}"
+        wait_ssh "$ip"
         $SCP "$script" "root@$ip:/tmp/fleet-run.sh" >/dev/null
-        $SSH "root@$ip" bash /tmp/fleet-run.sh "${@:3}" || echo "  (rc=$? on $ip)"
+        $SSH "root@$ip" bash /tmp/fleet-run.sh "${@:3}" </dev/null || echo "  (rc=$? on $ip)"
     done < "$STATE"
     ;;
 down)

@@ -38,7 +38,11 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 rpost() { # ip path [curl-args...]
     local ip="$1" path="$2"
     shift 2
-    $SSH "root@$ip" "curl -fsS --max-time 60 -X POST '$API$path' $(printf '%q ' "$@")"
+    local extra=""
+    if [ "$#" -gt 0 ]; then
+        extra=$(printf '%q ' "$@")
+    fi
+    $SSH "root@$ip" "curl -fsS --max-time 60 -X POST '$API$path' $extra"
 }
 
 say "0/5 version + identity on $IP0, $IP1, $IP2"
@@ -88,7 +92,7 @@ done
 echo "  PASS: cross-region IPNS -> $RESOLVED"
 
 say "4/5 cross-region pubsub (node2 subscribes, node0 publishes)"
-$SSH "root@$IP2" "timeout 20 curl -sN -X POST '$API/pubsub/sub?arg=mr-burst'" > "$WORK/sub.ndjson" 2>/dev/null &
+$SSH "root@$IP2" "timeout 20 curl -sN -X POST '$API/pubsub/sub?arg=mr-burst'" </dev/null > "$WORK/sub.ndjson" 2>/dev/null &
 SUB_SSH_PID=$!
 sleep 3
 printf 'mr-hello-%s' "$(date +%s)" > "$WORK/msg.txt"
