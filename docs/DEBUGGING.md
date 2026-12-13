@@ -225,3 +225,25 @@ The /tmp probe that finally went green became
 `test/scripts/test_kubo_ipns_dht.sh` (assertions + PID cleanup + mDNS off
 + dhtserver) wired into helia-interop.yml in the same commit as the fix.
 A bug class that took six layers to peel will regrow without its gate.
+
+### 6. Release verification when local DNS flakes on `api.github.com`
+
+Observed 2026-12-12 during `v0.6.7`: `github.com` (SSH push) and
+`crates.io` worked, but `gh run watch` died with `TLS handshake timeout`
+because the LAN/VPN resolver timed out on `api.github.com` specifically.
+Confirm general egress first, then resolve via DNS-over-HTTPS and pin the
+connection with `curl --resolve` instead of editing `/etc/hosts`:
+
+```bash
+API_IP=$(curl --disable -sS 'https://dns.google/resolve?name=api.github.com&type=A' | python3 -c 'import sys,json; print([a["data"] for a in json.load(sys.stdin)["Answer"] if a["type"]==1][0])')
+```
+
+```bash
+curl --disable -sS --resolve "api.github.com:443:$API_IP" \
+  -H "Authorization: Bearer $(gh auth token)" \
+  "https://api.github.com/repos/RandyMcMillan/c-ipfs/actions/runs?branch=master&per_page=5"
+```
+
+Re-resolve on each poll (GitHub rotates `140.82.x.x` addresses), and never
+push follow-up commits to `master` while a `CI` run you need green is in
+flight — the workflow concurrency group cancels the older run.
