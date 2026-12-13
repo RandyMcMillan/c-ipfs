@@ -14,7 +14,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 IPFS_BIN="${IPFS_BIN:-${REPO_ROOT}/main/ipfs}"
-SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+SSH="ssh -o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+SCP="scp -o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
 API="http://127.0.0.1:5011/api/v0"
 MR_EXPECT_VERSION="${MR_EXPECT_VERSION:-}"
 
@@ -79,7 +80,7 @@ done
 say "2/5 cross-region Bitswap (node0 adds 256 KiB, node2 cats byte-exact)"
 python3 -c 'import sys; sys.stdout.buffer.write(bytes((i * 31 + 7) & 0xff for i in range(256 * 1024)))' > "$WORK/payload.bin"
 WANT_SHA=$(shasum -a 256 "$WORK/payload.bin" | awk '{print $1}')
-scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$WORK/payload.bin" "root@$IP0:/tmp/mr-payload.bin" >/dev/null
+$SCP "$WORK/payload.bin" "root@$IP0:/tmp/mr-payload.bin" >/dev/null
 ADD_JSON=$($SSH "root@$IP0" "curl -fsS --max-time 60 -X POST -F 'file=@/tmp/mr-payload.bin' '$API/add?pin=true'; rc=\$?; rm -f /tmp/mr-payload.bin; exit \$rc")
 CID=$(printf '%s' "$ADD_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin)["Hash"])')
 echo "  CID: $CID"

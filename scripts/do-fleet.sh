@@ -26,8 +26,10 @@ set -euo pipefail
 
 STATE=${FLEET_STATE:-/tmp/do-fleet.env}
 API=https://api.digitalocean.com/v2
-SSH="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
-SCP="scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
+# Ephemeral burst droplets get recycled DO IPv4s within minutes; never pin
+# their host keys in ~/.ssh/known_hosts (stale keys block reprovisioned IPs).
+SSH="ssh -o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+SCP="scp -o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
 SIZE=${FLEET_SIZE:-s-1vcpu-1gb}
 IMAGE=ubuntu-24-04-x64
 SSH_KEY_ID=${FLEET_SSH_KEY_ID:-61345287}
