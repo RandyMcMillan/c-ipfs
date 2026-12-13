@@ -33,7 +33,14 @@ cleanup() {
 trap cleanup EXIT
 
 say() { echo "== $*"; }
-fail() { echo "FAIL: $*" >&2; exit 1; }
+fail() {
+    echo "FAIL: $*" >&2
+    for ip in "$IP0" "$IP1" "$IP2"; do
+        echo "--- journalctl $ip ---" >&2
+        $SSH "root@$ip" "journalctl -u c-ipfs -n 30 --no-pager" >&2 2>/dev/null || true
+    done
+    exit 1
+}
 
 rpost() { # ip path [curl-args...]
     local ip="$1" path="$2"
@@ -72,7 +79,8 @@ done
 say "2/5 cross-region Bitswap (node0 adds 256 KiB, node2 cats byte-exact)"
 python3 -c 'import sys; sys.stdout.buffer.write(bytes((i * 31 + 7) & 0xff for i in range(256 * 1024)))' > "$WORK/payload.bin"
 WANT_SHA=$(shasum -a 256 "$WORK/payload.bin" | awk '{print $1}')
-ADD_JSON=$($SSH "root@$IP0" "curl -fsS --max-time 60 -X POST -F 'file=@/dev/stdin' '$API/add?pin=true'" < "$WORK/payload.bin")
+scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$WORK/payload.bin" "root@$IP0:/tmp/mr-payload.bin" >/dev/null
+ADD_JSON=$($SSH "root@$IP0" "curl -fsS --max-time 60 -X POST -F 'file=@/tmp/mr-payload.bin' '$API/add?pin=true'; rc=\$?; rm -f /tmp/mr-payload.bin; exit \$rc")
 CID=$(printf '%s' "$ADD_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin)["Hash"])')
 echo "  CID: $CID"
 $SSH "root@$IP2" "curl -fsS --max-time 90 -X POST '$API/cat?arg=$CID'" > "$WORK/got.bin"
