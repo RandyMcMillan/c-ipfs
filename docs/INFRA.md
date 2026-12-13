@@ -167,6 +167,10 @@ into `~/actions-runner-c-ipfs` on each Mac, and starts launchd or a detached
 scripts/gh-runner-setup.sh all
 ```
 
+Both runners (`DeepSpaceM1-c-ipfs` and `DeepSpaceX86-c-ipfs`, installed via
+launchd in `~/actions-runner-c-ipfs`) are registered and online as of
+2026-12-12.
+
 Prerequisites on each Mac: Homebrew, `git`, `curl`, `python3` (Xcode Command
 Line Tools). `install-build-deps` installs `libtool`, `autoconf`, `automake`,
 `coreutils`, and `cmake` via `brew`.
