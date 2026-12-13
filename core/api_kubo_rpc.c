@@ -54,9 +54,105 @@ static const char* header_value(char* head, size_t head_len, const char* name) {
 	return NULL;
 }
 
-/* Read the whole request: headers, then exactly Content-Length body bytes
- * (the previous single read() raced curl's header/body segmentation and
- * silently dropped multipart bodies). */
+static int raw_ensure(int fd, char* raw, size_t cap, size_t* pos, size_t* len) {
+	if (*pos < *len)
+		return 1;
+	ssize_t r = read(fd, raw, cap);
+	if (r <= 0)
+		return 0;
+	*pos = 0;
+	*len = (size_t)r;
+	return 1;
+}
+
+static int read_exact_body(int fd, char* raw, size_t raw_cap, size_t* raw_pos, size_t* raw_len,
+                           char* dst, size_t n) {
+	size_t got = 0;
+	while (got < n) {
+		if (!raw_ensure(fd, raw, raw_cap, raw_pos, raw_len))
+			return 0;
+		size_t avail = *raw_len - *raw_pos;
+		size_t take = (n - got < avail) ? (n - got) : avail;
+		memcpy(dst + got, raw + *raw_pos, take);
+		*raw_pos += take;
+		got += take;
+	}
+	return 1;
+}
+
+static int read_crlf_line(int fd, char* raw, size_t raw_cap, size_t* raw_pos, size_t* raw_len,
+                          char* line, size_t line_cap) {
+	size_t n = 0;
+	while (n < line_cap) {
+		if (!raw_ensure(fd, raw, raw_cap, raw_pos, raw_len))
+			return -1;
+		char c = raw[(*raw_pos)++];
+		if (c == '\r') {
+			if (!raw_ensure(fd, raw, raw_cap, raw_pos, raw_len))
+				return -1;
+			if (raw[(*raw_pos)++] != '\n')
+				return -1;
+			line[n] = '\0';
+			return (int)n;
+		}
+		line[n++] = c;
+	}
+	return -1;
+}
+
+/* Decode an HTTP/1.1 Transfer-Encoding: chunked body into *buf + *len. */
+static int read_chunked_into(int fd, char** buf, size_t* cap, size_t* len,
+                             char* raw, size_t raw_cap, size_t* raw_pos, size_t* raw_len) {
+	char line[1024];
+	for (;;) {
+		int ll = read_crlf_line(fd, raw, raw_cap, raw_pos, raw_len, line, sizeof(line));
+		if (ll < 0)
+			return 0;
+		char* semi = strchr(line, ';');
+		if (semi)
+			*semi = '\0';
+		if (line[0] == '\0')
+			return 0;
+		char* end = NULL;
+		unsigned long long sz = strtoull(line, &end, 16);
+		if (end == line || *end != '\0' || sz > HTTP_RPC_MAX_REQUEST)
+			return 0;
+		if (sz == 0) {
+			do {
+				ll = read_crlf_line(fd, raw, raw_cap, raw_pos, raw_len, line, sizeof(line));
+				if (ll < 0)
+					return 0;
+			} while (ll > 0);
+			return 1;
+		}
+		if (*len + sz + 2 > HTTP_RPC_MAX_REQUEST)
+			return 0;
+		if (*len + (size_t)sz + 2 > *cap) {
+			size_t ncap = *cap;
+			while (ncap < *len + (size_t)sz + 2)
+				ncap *= 2;
+			if (ncap > HTTP_RPC_MAX_REQUEST)
+				ncap = HTTP_RPC_MAX_REQUEST;
+			char* nb = (char*)realloc(*buf, ncap);
+			if (!nb)
+				return 0;
+			*buf = nb;
+			*cap = ncap;
+		}
+		if (!read_exact_body(fd, raw, raw_cap, raw_pos, raw_len, *buf + *len, (size_t)sz))
+			return 0;
+		*len += (size_t)sz;
+		char crlf[2];
+		if (!read_exact_body(fd, raw, raw_cap, raw_pos, raw_len, crlf, 2) ||
+		    crlf[0] != '\r' || crlf[1] != '\n')
+			return 0;
+	}
+}
+
+/* Read the whole request: headers, then either Content-Length bytes or a
+ * Transfer-Encoding: chunked body (curl -F file=@/dev/stdin and streaming
+ * Go/Rust HTTP clients send chunked when the body size is not known up
+ * front; previously only Content-Length was honored, dropping the body). */
 static char* read_full_request(int fd, size_t* out_len) {
 	size_t cap = 16384, len = 0, need = 0;
 	int have_headers = 0;
@@ -86,6 +182,31 @@ static char* read_full_request(int fd, size_t* out_len) {
 			if (he) {
 				have_headers = 1;
 				size_t head_len = (size_t)(he - buf) + 4;
+				const char* te = header_value(buf, head_len, "Transfer-Encoding");
+				if (te) {
+					size_t te_len = 0;
+					while (te[te_len] && te[te_len] != '\r' && te[te_len] != '\n')
+						te_len++;
+					if (te_len >= 7 && strncasecmp(te + te_len - 7, "chunked", 7) == 0) {
+						size_t raw_cap = cap;
+						char* raw = (char*)malloc(raw_cap);
+						if (!raw) {
+							free(buf);
+							return NULL;
+						}
+						size_t raw_len = len - head_len, raw_pos = 0;
+						memcpy(raw, buf + head_len, raw_len);
+						len = head_len;
+						int ok = read_chunked_into(fd, &buf, &cap, &len, raw, raw_cap, &raw_pos, &raw_len);
+						free(raw);
+						if (!ok) {
+							free(buf);
+							return NULL;
+						}
+						*out_len = len;
+						return buf;
+					}
+				}
 				size_t content_length = 0;
 				const char* cl = header_value(buf, head_len, "Content-Length");
 				if (cl)

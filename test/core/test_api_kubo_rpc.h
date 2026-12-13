@@ -851,3 +851,149 @@ int test_api_kubo_rpc_concurrent_stop(void) {
 		close(stalled_fd);
 	return ok;
 }
+
+/* HTTP/1.1 Transfer-Encoding: chunked request bodies (curl -F file=@/dev/stdin
+ * and streaming HTTP clients send chunked when body length is unknown). */
+int test_api_kubo_rpc_chunked_add(void) {
+	const char* ipfs_path = "./tmp/test_api_kubo_rpc_chunked";
+	{
+		char cmd[512];
+		snprintf(cmd, sizeof(cmd), "rm -rf %s", ipfs_path);
+		system(cmd);
+	}
+	char* peer_id = NULL;
+	if (!drop_and_build_repository_without_bootstrap(ipfs_path, 0, &peer_id))
+		return 0;
+	free(peer_id);
+	struct IpfsNode* node = NULL;
+	if (!ipfs_node_offline_new(ipfs_path, &node))
+		return 0;
+	if (!ipfs_http_rpc_start(node, "/ip4/127.0.0.1/tcp/0", 1)) {
+		ipfs_node_free(node);
+		return 0;
+	}
+	char bound[128];
+	unsigned int port = 0;
+	int ok = ipfs_http_rpc_bound_addr(node, bound, sizeof(bound)) &&
+	         sscanf(bound, "/ip4/127.0.0.1/tcp/%u", &port) == 1 && port > 0;
+
+	const char* payload = "chunked-upload-payload-0123456789";
+	char mp[512];
+	int ml = snprintf(mp, sizeof(mp),
+	                  "--chunk-b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"c.txt\"\r\n"
+	                  "Content-Type: application/octet-stream\r\n\r\n%s\r\n--chunk-b--\r\n",
+	                  payload);
+	ok = ok && ml > 0 && (size_t)ml < sizeof(mp);
+
+	int fd = -1;
+	if (ok) {
+		fd = socket(AF_INET, SOCK_STREAM, 0);
+		struct timeval tv = {3, 0};
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		struct sockaddr_in addr;
+		memset(&addr, 0, sizeof(addr));
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+		addr.sin_port = htons(port);
+		ok = connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
+	}
+	if (ok) {
+		const char* head =
+		        "POST /api/v0/add?pin=true HTTP/1.1\r\n"
+		        "Host: 127.0.0.1\r\n"
+		        "Content-Type: multipart/form-data; boundary=chunk-b\r\n"
+		        "Transfer-Encoding: chunked\r\n\r\n";
+		ok = write(fd, head, strlen(head)) == (ssize_t)strlen(head);
+		/* Split the multipart envelope across awkward boundaries (13, 64, rest). */
+		size_t off = 0, sizes[3] = {13, 64, (size_t)ml - 77};
+		for (int i = 0; ok && i < 3; i++) {
+			char ch[32];
+			int cl = snprintf(ch, sizeof(ch), "%zx\r\n", sizes[i]);
+			ok = write(fd, ch, (size_t)cl) == cl &&
+			     write(fd, mp + off, sizes[i]) == (ssize_t)sizes[i] &&
+			     write(fd, "\r\n", 2) == 2;
+			off += sizes[i];
+		}
+		ok = ok && write(fd, "0\r\n\r\n", 5) == 5;
+	}
+	char resp[4096];
+	char cid[64] = "";
+	if (ok) {
+		size_t rl = 0;
+		while (rl < sizeof(resp) - 1) {
+			ssize_t n = read(fd, resp + rl, sizeof(resp) - 1 - rl);
+			if (n <= 0)
+				break;
+			rl += (size_t)n;
+			resp[rl] = '\0';
+		}
+		close(fd);
+		fd = -1;
+		char* h = strstr(resp, "\"Hash\":\"");
+		if (!h || !strstr(resp, "200 OK")) {
+			fprintf(stderr, "chunked /add failed: %s\n", resp);
+			ok = 0;
+		} else {
+			h += 8;
+			size_t n = 0;
+			while (h[n] && h[n] != '"' && n < sizeof(cid) - 1) {
+				cid[n] = h[n];
+				n++;
+			}
+			cid[n] = '\0';
+		}
+	}
+
+	if (ok) {
+		char cat_req[256];
+		snprintf(cat_req, sizeof(cat_req),
+		         "POST /api/v0/cat?arg=%s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n", cid);
+		char cat_resp[4096];
+		ok = rpc_request((int)port, cat_req, cat_resp, sizeof(cat_resp)) &&
+		     strstr(cat_resp, payload) != NULL;
+		if (!ok)
+			fprintf(stderr, "chunked /cat mismatch: %s\n", cat_resp);
+	}
+
+	/* Chunked raw pubsub/pub body in two chunks. */
+	uint64_t sid = ok ? ipfs_pubsub_local_subscribe(node, "chunk-topic") : 0;
+	ok = ok && sid != 0;
+	if (ok) {
+		fd = socket(AF_INET, SOCK_STREAM, 0);
+		struct timeval tv = {3, 0};
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		struct sockaddr_in addr;
+		memset(&addr, 0, sizeof(addr));
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+		addr.sin_port = htons(port);
+		ok = connect(fd, (struct sockaddr*)&addr, sizeof(addr)) == 0;
+	}
+	if (ok) {
+		const char* req =
+		        "POST /api/v0/pubsub/pub?arg=chunk-topic HTTP/1.1\r\n"
+		        "Host: 127.0.0.1\r\n"
+		        "Transfer-Encoding: chunked\r\n\r\n"
+		        "7\r\nchunked\r\n"
+		        "4\r\n-pub\r\n"
+		        "0\r\n\r\n";
+		ok = write(fd, req, strlen(req)) == (ssize_t)strlen(req);
+		char rbuf[1024];
+		size_t rl = 0;
+		while (rl < sizeof(rbuf) - 1) {
+			ssize_t n = read(fd, rbuf + rl, sizeof(rbuf) - 1 - rl);
+			if (n <= 0)
+				break;
+			rl += (size_t)n;
+			rbuf[rl] = '\0';
+		}
+		close(fd);
+		ok = strstr(rbuf, "200 OK") != NULL && hub_expect_one(sid, "chunked-pub", 11);
+	}
+
+	if (sid)
+		ipfs_pubsub_local_unsubscribe(sid);
+	ipfs_http_rpc_stop(node);
+	ipfs_node_free(node);
+	return ok;
+}
