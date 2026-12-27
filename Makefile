@@ -260,7 +260,7 @@ c-libp2p: libwebsockets
 	cd c-libp2p/v2 && $(MAKE) all
 
 lmdb:
-	cd lmdb/libraries/liblmdb && $(MAKE) all XCFLAGS="-fno-unwind-tables"
+	cd lmdb/libraries/liblmdb && $(MAKE) all XCFLAGS="-fno-unwind-tables -fPIC"
 
 # Root secp256k1 (bitcoin-core, pinned in .gitmodules): THE secp256k1 for
 # all c-ipfs code (nostr/, crypto/, FFI, main). The differential gates build
@@ -292,7 +292,7 @@ secp256k1:
 	@if [ ! -f secp256k1/config.log ]; then \
 		cd secp256k1 && \
 		(if [ ! -x ./configure ]; then ./autogen.sh; fi) && \
-		CFLAGS="-std=c99 -O2" ./configure --disable-shared --disable-tests --disable-benchmark --disable-examples --enable-module-ecdh --enable-module-schnorrsig --enable-module-extrakeys; \
+		CFLAGS="-std=c99 -O2 -fPIC" ./configure --disable-shared --disable-tests --disable-benchmark --disable-examples --enable-module-ecdh --enable-module-schnorrsig --enable-module-extrakeys; \
 	fi
 	@# -j1: secp256k1's libtool build races under inherited -j (ar runs before
 	@# precomputed_ecmult_gen.o exists — bitten on M1 twice).
@@ -379,20 +379,20 @@ boringssl:
 		BORINGSSL_CXX_FLAGS="-Wno-stringop-overflow"; \
 	fi; \
 	if [ ! -f boringssl/build-c-ipfs/libssl.a ]; then \
-		cmake -B boringssl/build-c-ipfs -S boringssl -DCMAKE_BUILD_TYPE=Release \
+		cmake -B boringssl/build-c-ipfs -S boringssl -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
 			-DCMAKE_CXX_FLAGS="$$BORINGSSL_CXX_FLAGS" && \
 		cmake --build boringssl/build-c-ipfs --target ssl crypto -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
 
 lsquic: boringssl
 	@if [ ! -f lsquic/build-c-ipfs/src/liblsquic/liblsquic.a ]; then \
-		cmake -B lsquic/build-c-ipfs -S lsquic -DCMAKE_BUILD_TYPE=Release -DSSLLIB_INCLUDE=$(CURDIR)/boringssl/include -DLIBSSL_LIB=$(CURDIR)/boringssl/build-c-ipfs && \
+		cmake -B lsquic/build-c-ipfs -S lsquic -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DSSLLIB_INCLUDE=$(CURDIR)/boringssl/include -DLIBSSL_LIB=$(CURDIR)/boringssl/build-c-ipfs && \
 		cmake --build lsquic/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
 
 c-libnostr: secp256k1
 	@if [ ! -f c-libnostr/build/libnostr.a ]; then \
-		cmake -B c-libnostr/build -S c-libnostr -DCMAKE_BUILD_TYPE=Release \
+		cmake -B c-libnostr/build -S c-libnostr -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
 			-DSECP256K1_LIB_DIR=$(CURDIR)/secp256k1/.libs \
 			-DSECP256K1_INCLUDE_DIRS=$(CURDIR)/secp256k1/include \
 			-DSECP256K1_FOUND=TRUE \

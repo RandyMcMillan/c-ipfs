@@ -1,6 +1,6 @@
 CC = gcc
 IPFS_VERSION := $(shell cat ../../VERSION 2>/dev/null || echo 0.0.0-dev)
-CFLAGS = -O2 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
+CFLAGS = -fPIC -O2 -Wall -std=gnu99 -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -MMD -MP
 
 ifdef DEBUG
 CFLAGS += -g3
