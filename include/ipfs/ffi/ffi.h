@@ -240,6 +240,49 @@ char* ipfs_ffi_run_command_on_node(const char* repo_path, uint64_t handle,
                                    int argc, char** argv);
 
 /* ---------------------------------------------------------------------------
+ * Tier-2 surface: pin, nostr relay/store, crawler, asmap, observed addresses
+ * --------------------------------------------------------------------------- */
+
+/* Recursive pin add of a base58 CID (with or without a leading /ipfs/).
+ * 1 on success, 0 with ipfs_ffi_last_error() on failure. */
+int64_t ipfs_ffi_pin_add(uint64_t handle, const char* cid_base58);
+
+/* Start the built-in NIP-01 nostr relay on the node (config Nostr.Relay must
+ * be enabled; port comes from the config). 1 started, 0 failed. */
+int64_t ipfs_ffi_nostr_relay_start(uint64_t handle);
+
+/* Export the node's nostr event store to a CAR file. 1 ok, 0 failed. */
+int64_t ipfs_ffi_nostr_store_export(const char* repo_path, const char* output_car);
+
+/* Import a CAR (written by store-export, or any node) into the repo store.
+ * 1 ok, 0 failed. */
+int64_t ipfs_ffi_nostr_store_import(const char* repo_path, const char* car_path);
+
+/* Run the relay crawler. relays_file/shitlist_file/seeders may be NULL.
+ * On success out_ok/out_total receive the stored/harvested counts and the
+ * return is 1; 0 on failure (ipfs_ffi_last_error). seeders is a NULL-
+ * terminated array of seeder sources. */
+int64_t ipfs_ffi_nostr_crawl(const char* repo_path,
+                             const char* relays_file,
+                             const char* shitlist_file,
+                             int workers,
+                             long timeout_ms,
+                             int fetch_online,
+                             const char* const* seeders,
+                             int* out_ok,
+                             int* out_total);
+
+/* Export the repo's asmap (loaded from CSV or built in-process) to a Bitcoin
+ * Core binary asmap.raw file. 1 ok, 0 failed. csv_path may be NULL to use
+ * the repo's existing asmap store. */
+int64_t ipfs_ffi_asmap_export(const char* repo_path, const char* csv_path,
+                              const char* output_raw);
+
+/* The node's observed addresses (Identify observedAddr), newline-separated
+ * and malloc'd, or NULL with ipfs_ffi_last_error() when none are known. */
+char* ipfs_ffi_node_observed_addrs(uint64_t handle);
+
+/* ---------------------------------------------------------------------------
  * Memory
  * --------------------------------------------------------------------------- */
 

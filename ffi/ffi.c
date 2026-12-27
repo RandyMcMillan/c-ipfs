@@ -2091,6 +2091,16 @@ void ipfs_ffi_free_buffer(uint8_t* buf) {
  * --------------------------------------------------------------------------- */
 
 #include "ipfs/pubsub/pubsub.h"
+#include "ipfs/pin/pin.h"
+#include "ipfs/nostr/store.h"
+#include "ipfs/nostr/crawl.h"
+#include "ipfs/nostr/asmap.h"
+#include "ipfs/core/nostr_relay.h"
+#include "ipfs/core/dcutr.h"
+#include "ipfs/cmd/ipfs/nostr.h"
+
+/* helper: number of entries in a NULL-terminated array */
+static int count_null_terminated(const char* const* arr);
 
 int64_t ipfs_ffi_pubsub_publish(uint64_t handle, const char* topic, const uint8_t* data, size_t length) {
 	struct IpfsNode* node = node_lookup(handle);
@@ -2607,4 +2617,168 @@ char* ipfs_ffi_run_command_on_node(const char* repo_path, uint64_t handle,
 	}
 	clear_error();
 	return out;
+}
+
+
+/* ---------------------------------------------------------------------------
+ * Tier-2 surface: pin, nostr relay/store, crawler, asmap, observed addresses
+ * --------------------------------------------------------------------------- */
+
+int64_t ipfs_ffi_pin_add(uint64_t handle, const char* cid_base58) {
+	struct IpfsNode* node = node_lookup(handle);
+	if (node == NULL || node->repo == NULL) {
+		set_error("invalid handle %llu", (unsigned long long)handle);
+		return -1;
+	}
+	if (cid_base58 == NULL || cid_base58[0] == '\0') {
+		set_error("cid_base58 is null or empty");
+		return -1;
+	}
+	/* strip an optional /ipfs/ or /ipns/ prefix, like the HTTP pin handler */
+	const char* start = cid_base58;
+	if (strncmp(start, "/ipfs/", 6) == 0) start += 6;
+	else if (strncmp(start, "/ipns/", 6) == 0) start += 6;
+	const char* slash = strchr(start, '/');
+	size_t len = slash ? (size_t)(slash - start) : strlen(start);
+
+	struct Cid* cid = NULL;
+	if (!ipfs_cid_decode_hash_from_base58((const unsigned char*)start, len, &cid)) {
+		set_error("cannot decode cid '%s'", cid_base58);
+		return -1;
+	}
+	int ok = ipfs_pin_add(node->repo, cid->hash, cid->hash_length, Recursive);
+	ipfs_cid_free(cid);
+	if (!ok) {
+		set_error("ipfs_pin_add failed for '%s'", cid_base58);
+		return -1;
+	}
+	clear_error();
+	return 0;
+}
+
+int64_t ipfs_ffi_nostr_relay_start(uint64_t handle) {
+	struct IpfsNode* node = node_lookup(handle);
+	if (node == NULL) {
+		set_error("invalid handle %llu", (unsigned long long)handle);
+		return -1;
+	}
+	if (!ipfs_nostr_relay_start(node)) {
+		set_error("nostr relay not started (enable Nostr.Relay in the repo config, or port in use)");
+		return -1;
+	}
+	clear_error();
+	return 0;
+}
+
+int64_t ipfs_ffi_nostr_store_export(const char* repo_path, const char* output_car) {
+	if (repo_path == NULL || repo_path[0] == '\0' || output_car == NULL || output_car[0] == '\0') {
+		set_error("repo_path and output_car are required");
+		return -1;
+	}
+	char cid[256] = {0};
+	if (!ipfs_cli_store_export(repo_path, output_car, 0, NULL, 0, cid, sizeof(cid))) {
+		set_error("store export failed (see stderr / events.jsonl)");
+		return -1;
+	}
+	clear_error();
+	return 0;
+}
+
+int64_t ipfs_ffi_nostr_store_import(const char* repo_path, const char* car_path) {
+	if (repo_path == NULL || repo_path[0] == '\0' || car_path == NULL || car_path[0] == '\0') {
+		set_error("repo_path and car_path are required");
+		return -1;
+	}
+	if (!ipfs_cli_store_import(repo_path, car_path)) {
+		set_error("store import failed (bad CAR or missing events)");
+		return -1;
+	}
+	clear_error();
+	return 0;
+}
+
+int64_t ipfs_ffi_nostr_crawl(const char* repo_path,
+                             const char* relays_file,
+                             const char* shitlist_file,
+                             int workers,
+                             long timeout_ms,
+                             int fetch_online,
+                             const char* const* seeders,
+                             int* out_ok,
+                             int* out_total) {
+	if (repo_path == NULL || repo_path[0] == '\0') {
+		set_error("repo_path is required");
+		return -1;
+	}
+	int ok = 0, total = 0;
+	int res = ipfs_nostr_crawl_run(repo_path, relays_file, shitlist_file,
+	                               workers, timeout_ms, fetch_online,
+	                               &ok, &total, seeders,
+	                               seeders != NULL ? (int)count_null_terminated(seeders) : 0);
+	if (out_ok) *out_ok = ok;
+	if (out_total) *out_total = total;
+	if (!res) {
+		set_error("crawl failed (stored %d, harvested %d)", ok, total);
+		return -1;
+	}
+	clear_error();
+	return 0;
+}
+
+int64_t ipfs_ffi_asmap_export(const char* repo_path, const char* csv_path,
+                              const char* output_raw) {
+	if (repo_path == NULL || repo_path[0] == '\0' || output_raw == NULL || output_raw[0] == '\0') {
+		set_error("repo_path and output_raw are required");
+		return -1;
+	}
+	/* The CLI helper writes both the JSON catalog and the raw binary; we only
+	 * need the raw file, so pass NULL for the JSON output. */
+	if (!ipfs_cli_nostr_asmap(repo_path, csv_path, NULL, output_raw, NULL)) {
+		set_error("asmap export failed (check the prefix CSV and repo path)");
+		return -1;
+	}
+	clear_error();
+	return 0;
+}
+
+char* ipfs_ffi_node_observed_addrs(uint64_t handle) {
+	struct IpfsNode* node = node_lookup(handle);
+	if (node == NULL) {
+		set_error("invalid handle %llu", (unsigned long long)handle);
+		return NULL;
+	}
+	size_t n = ipfs_dcutr_observed_count();
+	if (n == 0) {
+		set_error("no observed addresses recorded yet");
+		return NULL;
+	}
+	char addrs[8][128];
+	size_t copied = ipfs_dcutr_observed_copy(addrs, n < 8 ? n : 8);
+	if (copied == 0) {
+		set_error("observed address copy failed");
+		return NULL;
+	}
+	/* join with newlines */
+	size_t total = 1;
+	for (size_t i = 0; i < copied; i++) total += strlen(addrs[i]) + 1;
+	char* out = (char*)malloc(total);
+	if (out == NULL) {
+		set_error("out of memory");
+		return NULL;
+	}
+	out[0] = '\0';
+	for (size_t i = 0; i < copied; i++) {
+		if (i > 0) strncat(out, "\n", total - strlen(out) - 1);
+		strncat(out, addrs[i], total - strlen(out) - 1);
+	}
+	clear_error();
+	return out;
+}
+
+/* helper: number of entries in a NULL-terminated array */
+static int count_null_terminated(const char* const* arr) {
+	int n = 0;
+	if (arr == NULL) return 0;
+	while (arr[n] != NULL) n++;
+	return n;
 }

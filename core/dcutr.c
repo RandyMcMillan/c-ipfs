@@ -56,6 +56,22 @@ static pthread_mutex_t g_observed_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_observed[DCUTR_MAX_OBSERVED][128];
 static size_t g_observed_count = 0;
 
+size_t ipfs_dcutr_observed_count(void) {
+    pthread_mutex_lock(&g_observed_lock);
+    size_t n = g_observed_count;
+    pthread_mutex_unlock(&g_observed_lock);
+    return n;
+}
+
+size_t ipfs_dcutr_observed_copy(char out[][128], size_t max) {
+    if (out == NULL || max == 0) return 0;
+    pthread_mutex_lock(&g_observed_lock);
+    size_t n = g_observed_count < max ? g_observed_count : max;
+    for (size_t i = 0; i < n; i++) strcpy(out[i], g_observed[i]);
+    pthread_mutex_unlock(&g_observed_lock);
+    return n;
+}
+
 void ipfs_dcutr_note_observed_addr(const char *ma_string) {
     if (ma_string == NULL || ma_string[0] != '/' || strlen(ma_string) >= 128)
         return;

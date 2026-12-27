@@ -1,6 +1,8 @@
 #ifndef IPFS_CORE_DCUTR_H
 #define IPFS_CORE_DCUTR_H
 
+#include <stddef.h>
+
 struct IpfsNode;
 struct Libp2pProtocolHandler;
 struct Libp2pV2Stream;
@@ -24,5 +26,12 @@ int ipfs_dcutr_initiate(struct IpfsNode *node, struct Libp2pV2Stream *stream, co
 /* Record a multiaddr a peer reports seeing us at (Identify observedAddr).
  * The DCUtR CONNECT payload prefers these over configured listen addrs. */
 void ipfs_dcutr_note_observed_addr(const char *ma_string);
+
+/* Count of observed addresses currently known (0 when none recorded yet). */
+size_t ipfs_dcutr_observed_count(void);
+
+/* Copy up to max observed multiaddrs into out (each NUL-terminated).
+ * Returns the number copied. Thread-safe snapshot. */
+size_t ipfs_dcutr_observed_copy(char out[][128], size_t max);
 
 #endif /* IPFS_CORE_DCUTR_H */
