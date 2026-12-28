@@ -523,7 +523,7 @@ int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
 		s->close(s);
 		return -1;
 	}
-	snprintf(msg, cap, "[\"NEG-OPEN\",\"cipfs\",%s,\"%s\"]", filter_json, initial_hex);
+	snprintf(msg, cap, "[\"NEG-OPEN\",\"cipfs\",%s,32,\"%s\"]", filter_json, initial_hex);
 	ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
 	free(msg);
 	if (w <= 0) {
