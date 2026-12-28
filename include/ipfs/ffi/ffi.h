@@ -119,6 +119,14 @@ char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json,
 char* ipfs_ffi_nostr_giftwrap_send(const char* sk_hex, const char* to_hex, const char* text);
 char* ipfs_ffi_nostr_giftwrap_recv(const char* sk_hex, const char* wrap_json);
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str);
+/* PIP quorum: seal JSON + JSON array of attestation events (+ optional JSON
+ * array of member pubkeys, NULL/"" = no membership check) -> malloc'd JSON
+ * {"valid","attest_count","distinct","quorum","satisfied","seal_pubkey","reason"}.
+ * Free with ipfs_ffi_free_string. */
+char* ipfs_ffi_nostr_pip_seal_verify(const char* seal_json, const char* attest_events_json,
+                                     const char* members_json, int quorum);
+/* PIP membership join (kind 39082): signed event JSON, NULL on error. */
+char* ipfs_ffi_nostr_pip_join(const char* sk, const char* root_id, const char* members_json);
 
 /* ---------------------------------------------------------------------------
  * Git FFI

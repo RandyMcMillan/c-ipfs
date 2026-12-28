@@ -16,6 +16,7 @@
 #include <time.h>
 
 #include "ipfs/ffi/ffi.h"
+#include "ipfs/nostr/pip.h"
 #include "libp2p/os/utils.h"
 #include "ipfs/core/ipfs_node.h"
 #include "ipfs/core/api.h"
@@ -951,7 +952,7 @@ static int unescape_json_str(const char* src, int src_len, char* dst, size_t dst
 	return 1;
 }
 
-static int nostr_event_from_json(const char* json, struct NostrEvent* ev) {
+int ipfs_nostr_event_from_json(const char* json, struct NostrEvent* ev) {
 	jsmn_parser parser;
 	jsmntok_t tokens[512];
 	jsmn_init(&parser);
@@ -1566,6 +1567,149 @@ char* ipfs_ffi_nostr_giftwrap_recv(const char* sk_hex, const char* wrap_json) {
 	return out;
 }
 
+/* PIP quorum: verify a seal (kind 39081 JSON) against a JSON array of
+ * attestation events. members_json is a JSON array of 64-hex pubkeys (or
+ * NULL/"" to skip the membership check). Returns malloc'd result JSON. */
+static char** parse_string_array(const char* json, int* out_n) {
+	char** arr = NULL;
+	int n = 0;
+	*out_n = 0;
+	if (!json || json[0] != '[')
+		return NULL;
+	jsmn_parser p;
+	jsmn_init(&p);
+	jsmntok_t toks[512];
+	int r = jsmn_parse(&p, json, strlen(json), toks, 512);
+	if (r < 1 || toks[0].type != JSMN_ARRAY)
+		return NULL;
+	n = toks[0].size;
+	arr = calloc(n ? n : 1, sizeof(char*));
+	if (!arr)
+		return NULL;
+	for (int i = 1; i < r && i - 1 < n; i++) {
+		int len = toks[i].end - toks[i].start;
+		if (toks[i].type != JSMN_STRING)
+			continue;
+		arr[i - 1] = malloc(len + 1);
+		if (!arr[i - 1])
+			goto fail;
+		memcpy(arr[i - 1], json + toks[i].start, len);
+		arr[i - 1][len] = '\0';
+	}
+	*out_n = n;
+	return arr;
+fail:
+	for (int k = 0; k < n; k++) free(arr[k]);
+	free(arr);
+	return NULL;
+}
+
+static void free_string_array(char** arr, int n) {
+	if (!arr) return;
+	for (int k = 0; k < n; k++) free(arr[k]);
+	free(arr);
+}
+
+char* ipfs_ffi_nostr_pip_seal_verify(const char* seal_json, const char* attest_events_json,
+                                     const char* members_json, int quorum) {
+	if (!seal_json || !attest_events_json) {
+		set_error("seal_json/attest_events_json is null");
+		return NULL;
+	}
+	int num_members = 0;
+	char** members = parse_string_array(members_json, &num_members);
+	if (members_json && members_json[0] == '[' && !members) {
+		set_error("failed to parse members_json");
+		return NULL;
+	}
+	void* ctx = ipfs_nostr_context_new();
+	if (!ctx) {
+		free_string_array(members, num_members);
+		set_error("failed to create nostr context");
+		return NULL;
+	}
+	struct NostrPipQuorumResult res;
+	if (!ipfs_nostr_pip_seal_verify(ctx, seal_json, attest_events_json,
+	                                (const char**)members, num_members, quorum, &res)) {
+		ipfs_nostr_context_free(ctx);
+		free_string_array(members, num_members);
+		set_error("failed to parse seal or attestation json");
+		return NULL;
+	}
+	ipfs_nostr_context_free(ctx);
+	free_string_array(members, num_members);
+	char* out = malloc(512);
+	if (!out) {
+		set_error("out of memory");
+		return NULL;
+	}
+	snprintf(out, 512,
+	         "{\"valid\":%s,\"attest_count\":%d,\"distinct\":%d,\"quorum\":%d,"
+	         "\"satisfied\":%s,\"seal_pubkey\":\"%s\",\"reason\":\"%s\"}",
+	         res.valid ? "true" : "false", res.attest_count, res.distinct, res.quorum,
+	         res.satisfied ? "true" : "false", res.seal_pubkey, res.reason);
+	clear_error();
+	return out;
+}
+
+/* PIP membership join (kind 39082): members_json is a JSON array of 64-hex
+ * pubkeys. Returns the signed event JSON, NULL on error. */
+char* ipfs_ffi_nostr_pip_join(const char* sk, const char* root_id, const char* members_json) {
+	if (!sk || strlen(sk) != 64) {
+		set_error("invalid secret key");
+		return NULL;
+	}
+	if (!root_id || !root_id[0]) {
+		set_error("root_id is null or empty");
+		return NULL;
+	}
+	int num_members = 0;
+	char** members = parse_string_array(members_json, &num_members);
+	if (!members) {
+		set_error("members_json must be a JSON array of pubkeys");
+		return NULL;
+	}
+	void* ctx = ipfs_nostr_context_new();
+	if (!ctx) {
+		free_string_array(members, num_members);
+		set_error("failed to create nostr context");
+		return NULL;
+	}
+	struct NostrKey key;
+	if (!ipfs_nostr_key_from_hex(ctx, sk, &key)) {
+		ipfs_nostr_context_free(ctx);
+		free_string_array(members, num_members);
+		set_error("failed to parse secret key");
+		return NULL;
+	}
+	struct NostrEvent* ev = calloc(1, sizeof(*ev));
+	if (!ev) {
+		ipfs_nostr_context_free(ctx);
+		free_string_array(members, num_members);
+		set_error("out of memory");
+		return NULL;
+	}
+	int ok = ipfs_nostr_pip_join_create(ctx, &key, root_id, (const char**)members, num_members, ev);
+	free_string_array(members, num_members);
+	char* out = NULL;
+	if (ok) {
+		size_t cap = 2 * (NOSTR_STORE_MAX_EVENT + 1024);
+		out = malloc(cap);
+		if (!out || !ipfs_nostr_event_to_json(ev, out, cap)) {
+			free(out);
+			out = NULL;
+			set_error("failed to serialise join event");
+		}
+	} else {
+		set_error("failed to sign join event");
+	}
+	free(ev);
+	ipfs_nostr_context_free(ctx);
+	if (out)
+		clear_error();
+	return out;
+}
+
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str) {
 	if (!json_str || strlen(json_str) == 0) {
 		set_error("json_str is null or empty");
@@ -1582,7 +1726,7 @@ int64_t ipfs_ffi_nostr_event_verify(const char* json_str) {
 		set_error("out of memory");
 		return -1;
 	}
-	if (!nostr_event_from_json(json_str, ev)) {
+	if (!ipfs_nostr_event_from_json(json_str, ev)) {
 		free(ev);
 		ipfs_nostr_context_free(ctx);
 		set_error("failed to parse event json");

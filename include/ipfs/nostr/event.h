@@ -51,6 +51,9 @@ int ipfs_nostr_event_commit(struct NostrEvent* ev, unsigned char* buf, size_t bu
 int ipfs_nostr_event_sign(void* ctx, struct NostrKey* key, struct NostrEvent* ev);
 int ipfs_nostr_event_verify(void* ctx, struct NostrEvent* ev);
 
+/* Parse a NIP-01 event JSON into ev (tags included). Returns 1 on success. */
+int ipfs_nostr_event_from_json(const char *json, struct NostrEvent *ev);
+
 /* Serialization */
 int ipfs_nostr_event_to_json(struct NostrEvent* ev, char* buf, size_t buflen);
 /* NIP-59 rumor serialization: id present, sig field omitted. */
