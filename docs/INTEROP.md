@@ -208,6 +208,24 @@ delete the entry.
   strfry-initiated-sync caveat can be removed (needs a strfry with the
   `sync` subcommand pointed at a c-ipfs relay).
 
+### 10. Kubo-style DHT query-param dispatch on bare `/api/v0/dht`
+
+- **Where:** `core/http_request.c` `ipfs_core_http_process_dht`
+  (`http_param_value` fallback), from the pr-24 DHT fix (`7f6220d`).
+- **What:** kubo exposes DHT actions as path segments
+  (`/api/v0/dht/provide`, `/api/v0/dht/findprovs`, `/api/v0/dht/get`),
+  but some tooling drives the bare `/api/v0/dht` path with the action in
+  query params (`?arg=<cid>&provide=true` / `&findprovs=true`), where the
+  router leaves `sub_command` NULL. c-ipfs dispatches the path-segment
+  forms first (NULL-safe — the bare path used to segfault the daemon on
+  `strcmp(NULL, "provide")`), then falls back to the `provide` /
+  `findprovs` query params, treating their absence or literal `false`
+  as "no action".
+- **Why:** the query-param form is a kubo-side calling convention; the
+  accommodation keeps one endpoint serving both shapes.
+- **Status:** registered shim. Removal criteria: n/a while kubo clients
+  use both forms; the NULL guard stays regardless.
+
 ## Known cross-implementation limitations
 
 ### Relay behavior matrix (measured 2026-12-09, pool + comms gate)
