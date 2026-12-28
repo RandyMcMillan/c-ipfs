@@ -1444,7 +1444,6 @@ static void ffi_query_collect_cb(const char* event_json, void* vctx) {
 }
 
 char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json, int64_t timeout_secs) {
-	(void)timeout_secs; /* the relay client runs to EOSE or its own deadline */
 	if (!relay_url || !filter_json) {
 		set_error("relay url and filter required");
 		return NULL;
@@ -1460,7 +1459,8 @@ char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json,
 	}
 	c.buf[0] = '[';
 	c.buf[1] = 0;
-	int n = ipfs_nostr_relay_query(relay_url, filter_json, ffi_query_collect_cb, &c);
+	int to = (int)timeout_secs; if (to <= 0) to = 20; if (to > 120) to = 120;
+	int n = ipfs_nostr_relay_query(relay_url, filter_json, ffi_query_collect_cb, &c, to);
 	if (n < 0) {
 		free(c.buf);
 		set_error("relay query failed (dial/write)");
@@ -2954,7 +2954,7 @@ int64_t ipfs_ffi_nostr_negsync(const char* repo_path, const char* relay_url,
 			}
 			snprintf(fbuf + fo, sizeof(fbuf) - fo, "]}");
 			struct ffi_neg_fetch fc = { store, &fetched };
-			ipfs_nostr_relay_query(relay_url, fbuf, ffi_neg_fetch_cb, &fc);
+			ipfs_nostr_relay_query(relay_url, fbuf, ffi_neg_fetch_cb, &fc, 30);
 		}
 	}
 	if (push_local) {
@@ -3110,7 +3110,7 @@ char* ipfs_ffi_nostr_resolve_cid(const char* relay_url, const char* cid) {
 	struct resolve_cb cb = { .found = 0 };
 
 	int delivered = ipfs_nostr_relay_query(relay_url, filter,
-	                                        ffi_resolve_event_cb, &cb);
+	                                        ffi_resolve_event_cb, &cb, 30);
 	if (delivered < 0 || !cb.found) {
 		set_error("no provider record for %s on %s", cid, relay_url);
 		return NULL;
