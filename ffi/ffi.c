@@ -21,6 +21,7 @@
 #include "ipfs/core/api.h"
 #include "ipfs/core/null.h"
 #include "ipfs/core/daemon.h"
+#include "ipfs/core/relay.h"
 #include "ipfs/core/http_request.h"
 #include "ipfs/core/api_kubo_rpc.h"
 #include "ipfs/core/gateway.h"
@@ -2100,6 +2101,37 @@ void ipfs_ffi_free_buffer(uint8_t* buf) {
 #include "ipfs/core/nostr_relay.h"
 #include "ipfs/core/dcutr.h"
 #include "ipfs/cmd/ipfs/nostr.h"
+
+/* The node's reserved circuit (relay) addresses, newline-joined and malloc'd,
+ * or NULL with ipfs_ffi_last_error() when no reservation is active. */
+char* ipfs_ffi_node_circuit_addrs(uint64_t handle) {
+	struct IpfsNode* node = node_lookup(handle);
+	if (node == NULL) {
+		set_error("invalid handle %llu", (unsigned long long)handle);
+		return NULL;
+	}
+	char addrs[8][512];
+	int n = ipfs_relay_client_circuit_addrs(addrs, 8);
+	if (n <= 0) {
+		set_error("no relay reservation active");
+		return NULL;
+	}
+	/* join with newlines */
+	size_t total = 1;
+	for (int i = 0; i < n; i++) total += strlen(addrs[i]) + 1;
+	char* out = (char*)malloc(total);
+	if (out == NULL) {
+		set_error("out of memory");
+		return NULL;
+	}
+	out[0] = '\0';
+	for (int i = 0; i < n; i++) {
+		if (i > 0) strncat(out, "\n", total - strlen(out) - 1);
+		strncat(out, addrs[i], total - strlen(out) - 1);
+	}
+	clear_error();
+	return out;
+}
 
 /* helper: number of entries in a NULL-terminated array */
 static int count_null_terminated(const char* const* arr);

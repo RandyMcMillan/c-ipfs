@@ -807,6 +807,37 @@ int fs_repo_open_config(struct FSRepo* repo) {
 			repo->config->discovery.mdns.enabled = mdns_enabled;
 	}
 
+	// Discovery.HolePunch.Enabled ("HolePunch" is unique in the config)
+	int hp_pos = _find_token(data, tokens, num_tokens, 0, "HolePunch");
+	if (hp_pos >= 0) {
+		int hp_enabled = 0;
+		if (_get_json_int_value(data, tokens, num_tokens, hp_pos, "Enabled", &hp_enabled))
+			repo->config->discovery.hole_punch.enabled = hp_enabled;
+	}
+
+	// Discovery.AutoNAT.Enabled ("AutoNAT" is unique in the config)
+	int an_pos = _find_token(data, tokens, num_tokens, 0, "AutoNAT");
+	if (an_pos >= 0) {
+		int an_enabled = 0;
+		if (_get_json_int_value(data, tokens, num_tokens, an_pos, "Enabled", &an_enabled))
+			repo->config->discovery.autonat.enabled = an_enabled;
+	}
+
+	// Discovery.Relay.{Enabled,Hop}. "Relay" alone is ambiguous (Swarm.RelayClient,
+	// Nostr.Relay), so anchor on "Discovery" first, then descend.
+	int disc_pos = _find_token(data, tokens, num_tokens, 0, "Discovery");
+	if (disc_pos >= 0) {
+		int drelay_pos = _find_token(data, tokens, num_tokens, disc_pos, "Relay");
+		if (drelay_pos >= 0) {
+			int drval = 0;
+			if (_get_json_int_value(data, tokens, num_tokens, drelay_pos, "Enabled", &drval))
+				repo->config->discovery.relay.enabled = drval;
+			drval = 0;
+			if (_get_json_int_value(data, tokens, num_tokens, drelay_pos, "Hop", &drval))
+				repo->config->discovery.relay.hop = drval;
+		}
+	}
+
 	// Nostr.Relay.{Enabled,Port} (NIP-01 relay server, #38). "Relay" alone is
 	// ambiguous (Discovery.Relay, Swarm.RelayClient), so anchor on "Nostr".
 	int nostr_pos = _find_token(data, tokens, num_tokens, 0, "Nostr");

@@ -281,6 +281,9 @@ int64_t ipfs_ffi_asmap_export(const char* repo_path, const char* csv_path,
 /* The node's observed addresses (Identify observedAddr), newline-separated
  * and malloc'd, or NULL with ipfs_ffi_last_error() when none are known. */
 char* ipfs_ffi_node_observed_addrs(uint64_t handle);
+/* The node's reserved circuit (relay) addresses, newline-separated and
+ * malloc'd, or NULL with ipfs_ffi_last_error() when no reservation is active. */
+char* ipfs_ffi_node_circuit_addrs(uint64_t handle);
 
 /* ---------------------------------------------------------------------------
  * Batch 3: negentropy sync + nostr hybrid routing
