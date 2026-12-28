@@ -1001,7 +1001,7 @@ int ipfs_nostr(int argc, char** argv) {
 
 		int queried = 0;
 		for (int r = 0; r < nreq; r++) {
-			int got = ipfs_nostr_relay_query(req_relays[r], filter, req_print_event, NULL);
+			int got = ipfs_nostr_relay_query(req_relays[r], filter, req_print_event, NULL, 30);
 			if (got < 0) {
 				fprintf(stderr, "%s: query failed (connect/timeout)\n", req_relays[r]);
 				continue;
@@ -1119,7 +1119,7 @@ int ipfs_nostr(int argc, char** argv) {
 								snprintf(fbuf + fo, sizeof(fbuf) - fo, "]}");
 								struct negsync_fetch_ctx fc = {store, &fetched};
 								ipfs_nostr_relay_query(relays[0], fbuf,
-								                       negsync_fetch_cb, &fc);
+								                       negsync_fetch_cb, &fc, 30);
 							}
 							for (size_t i = 0; i < ctx.have_n; i += 200) {
 								size_t chunk = ctx.have_n - i > 200 ? 200 : ctx.have_n - i;
@@ -1786,7 +1786,7 @@ int ipfs_nostr(int argc, char** argv) {
 				req_relays[nreq++] = "wss://offchain.pub";
 			int queried = 0;
 			for (int r = 0; r < nreq; r++) {
-				int got = ipfs_nostr_relay_query(req_relays[r], filter, dm_recv_cb, &rctx);
+				int got = ipfs_nostr_relay_query(req_relays[r], filter, dm_recv_cb, &rctx, 30);
 				if (got < 0) {
 					fprintf(stderr, "%s: query failed (connect/timeout)\n", req_relays[r]);
 					continue;
