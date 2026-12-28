@@ -39,6 +39,7 @@ OBJS = testit.o test_helper.o identify/test_identify_v2.o \
 	../cmd/cli.o \
 	../cmd/ipfs/init.o \
 	../cmd/ipfs/dag.o \
+	../cmd/ipfs/asmap.o ../cmd/ipfs/store_export.o \
 	../commands/argument.o ../commands/command_option.o ../commands/command.o ../commands/cli/parse.o \
 	$(filter-out ../core/net.o,$(patsubst %.c,%.o,$(wildcard ../core/*.c))) \
 	../ffi/ffi.o \
