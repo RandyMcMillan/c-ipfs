@@ -59,6 +59,7 @@
 #include "transport/test_dnsaddr_resolver.h"
 #include "transport/test_swarm_dialer_v2_bridge.h"
 #include "transport/test_tls_stream.h"
+#include "transport/test_ws_stream.h"
 #include "transport/test_quic_lifecycle.h"
 #include "core/test_yamux_v2.h"
 #include "identify/test_identify_v2.h"
@@ -392,6 +393,7 @@ int build_test_collection() {
 	add_test("test_tls_stream_v2_loopback", test_tls_stream_v2_loopback, 3);
 	add_test("test_quic_listener_lifecycle_100x", test_quic_listener_lifecycle_100x, 3);
 #endif
+	add_test("test_ws_stream_v2_read_timeout", test_ws_stream_v2_read_timeout, 3);
 	add_test("test_identify_v2_roundtrip", test_identify_v2_roundtrip, 1);
 	add_test("test_repo_lock_create_free", test_repo_lock_create_free, 1);
 	add_test("test_repo_lock_unlock_cycle", test_repo_lock_unlock_cycle, 1);

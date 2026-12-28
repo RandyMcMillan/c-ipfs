@@ -199,18 +199,25 @@ static int parse_relay_url(const char* url, struct relay_url* out) {
 static int relay_read(struct Libp2pV2Stream* s, char* buf, size_t cap, int timeout_ms) {
 	int waited = 0;
 	while (waited < timeout_ms) {
-		ssize_t n = s->read(s, (unsigned char*)buf, cap - 1);
+		ssize_t n;
+		if (s->read_timeout != NULL) {
+			/* deadline read: returns 0 when the window expires with no
+			 * data, so the caller's overall deadline stays enforceable. */
+			n = s->read_timeout(s, (unsigned char*)buf, cap - 1, timeout_ms - waited);
+		} else {
+			/* transports without deadline reads block in read(); take a
+			 * single shot and let the caller's loop re-check its deadline */
+			n = s->read(s, (unsigned char*)buf, cap - 1);
+		}
 		if (n > 0) {
 			buf[n] = '\0';
 			return (int)n;
 		}
-		if (n == 0) { /* no data yet */
-			struct timespec ts = {0, 50 * 1000 * 1000};
-			nanosleep(&ts, NULL);
-			waited += 50;
-			continue;
-		}
-		return -1;
+		if (n < 0)
+			return -1;
+		struct timespec ts = {0, 50 * 1000 * 1000};
+		nanosleep(&ts, NULL);
+		waited += 50;
 	}
 	return 0;
 }
