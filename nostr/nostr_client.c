@@ -465,6 +465,19 @@ struct neg_rx_ctx {
 
 static int neg_on_msg(const char* msg, size_t len, void* vctx) {
     struct neg_rx_ctx* nc = vctx;
+    /* A relay NOTICE that carries a negentropy error means the relay could
+     * not parse our NEG-OPEN; fail fast instead of waiting out the deadline. */
+    if (len >= 9 && memcmp(msg, "[\"NOTICE\"", 9) == 0) {
+        if (strstr(msg, "negentropy") != NULL) {
+            char* m = strndup(msg, len);
+            if (m != NULL) {
+                fprintf(stderr, "relay negentropy notice: %s\n", m);
+                free(m);
+            }
+            nc->rc = -3;
+            return 1;
+        }
+    }
     if (len >= 10 && memcmp(msg, "[\"NEG-ERR\"", 10) == 0) {
         char* m = strndup(msg, len);
         if (m != NULL) {

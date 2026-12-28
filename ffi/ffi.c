@@ -2093,6 +2093,8 @@ void ipfs_ffi_free_buffer(uint8_t* buf) {
 #include "ipfs/pubsub/pubsub.h"
 #include "ipfs/pin/pin.h"
 #include "ipfs/nostr/store.h"
+#include "ipfs/nostr/negentropy.h"
+#include "ipfs/nostr/tag.h"
 #include "ipfs/nostr/crawl.h"
 #include "ipfs/nostr/asmap.h"
 #include "ipfs/core/nostr_relay.h"
@@ -2781,4 +2783,337 @@ static int count_null_terminated(const char* const* arr) {
 	if (arr == NULL) return 0;
 	while (arr[n] != NULL) n++;
 	return n;
+}
+
+/* ===========================================================================
+ * Batch 3: negentropy sync + nostr hybrid routing
+ * =========================================================================== */
+
+/* ---- negentropy: strfry reconciliation between repo store and one relay -- */
+
+struct ffi_negsync {
+	struct neg_state* st;
+	unsigned char* have;
+	size_t have_n, have_cap;
+	unsigned char* need;
+	size_t need_n, need_cap;
+};
+
+static void ffi_neg_add(unsigned char** arr, size_t* n, size_t* cap,
+                        const unsigned char id[32]) {
+	if (*n == *cap) {
+		size_t ncap = *cap == 0 ? 64 : *cap * 2;
+		unsigned char* na = (unsigned char*)realloc(*arr, ncap * 32);
+		if (na == NULL) return;
+		*arr = na;
+		*cap = ncap;
+	}
+	memcpy(*arr + *n * 32, id, 32);
+	(*n)++;
+}
+
+static void ffi_neg_have_cb(const unsigned char id[32], void* vctx) {
+	struct ffi_negsync* ctx = (struct ffi_negsync*)vctx;
+	ffi_neg_add(&ctx->have, &ctx->have_n, &ctx->have_cap, id);
+}
+
+static void ffi_neg_need_cb(const unsigned char id[32], void* vctx) {
+	struct ffi_negsync* ctx = (struct ffi_negsync*)vctx;
+	ffi_neg_add(&ctx->need, &ctx->need_n, &ctx->need_cap, id);
+}
+
+static char* ffi_neg_step(const char* their_hex, void* vctx) {
+	struct ffi_negsync* ctx = (struct ffi_negsync*)vctx;
+	size_t hlen = strlen(their_hex);
+	size_t msglen = hlen / 2;
+	unsigned char* msg = (unsigned char*)malloc(msglen == 0 ? 1 : msglen);
+	if (msg == NULL) return NULL;
+	if (hlen % 2 != 0 || (msglen > 0 && !hex_decode(their_hex, hlen, msg, msglen))) {
+		free(msg);
+		return NULL;
+	}
+	unsigned char* out = (unsigned char*)malloc(1 << 20);
+	if (out == NULL) { free(msg); return NULL; }
+	size_t olen = neg_reconcile(ctx->st, msg, msglen, out, 1 << 20,
+	                            ffi_neg_have_cb, ffi_neg_need_cb, ctx);
+	free(msg);
+	if (olen == 0) { free(out); return NULL; }
+	char* hex = (char*)malloc(olen * 2 + 1);
+	if (hex != NULL) hex_encode(out, olen, hex, olen * 2 + 1);
+	free(out);
+	return hex;
+}
+
+struct ffi_neg_fetch {
+	struct NostrStore* store;
+	int* count;
+};
+
+static void ffi_neg_fetch_cb(const char* event_json, void* vctx) {
+	struct ffi_neg_fetch* fc = (struct ffi_neg_fetch*)vctx;
+	if (ipfs_nostr_store_put(fc->store, event_json) == 1) (*fc->count)++;
+}
+
+struct ffi_neg_push {
+	const char* relay;
+	int* count;
+};
+
+static int ffi_neg_push_cb(const char* event_json, void* vctx) {
+	struct ffi_neg_push* pc = (struct ffi_neg_push*)vctx;
+	if (ipfs_nostr_relay_publish(pc->relay, event_json) == 0) (*pc->count)++;
+	return 0;
+}
+
+int64_t ipfs_ffi_nostr_negsync(const char* repo_path, const char* relay_url,
+                               const char* filter_json, const char* author_hex,
+                               long long since, const int* kinds,
+                               int fetch_missing, int push_local,
+                               int* out_have, int* out_need,
+                               int* out_fetched, int* out_pushed) {
+	if (repo_path == NULL || repo_path[0] == '\0' ||
+	    relay_url == NULL || relay_url[0] == '\0') {
+		set_error("repo_path and relay_url are required");
+		return -1;
+	}
+	struct NostrStore* store = ipfs_nostr_store_open(repo_path);
+	if (store == NULL) {
+		set_error("cannot open nostr store at %s", repo_path);
+		return -1;
+	}
+
+	/* Build the effective filter: the caller's JSON is informational only —
+	 * the reconciliation itself uses the struct filter below. */
+	struct NostrFilter nf;
+	memset(&nf, 0, sizeof(nf));
+	nf.authors = author_hex ? &author_hex : NULL;
+	nf.num_authors = author_hex ? 1 : 0;
+	nf.since = since > 0 ? since : 0;
+	int lkinds[16];
+	int nkinds = 0;
+	if (kinds != NULL) {
+		while (nkinds < 16 && kinds[nkinds] != 0) nkinds++;
+		nf.kinds = lkinds;
+		nf.num_kinds = nkinds;
+		for (int i = 0; i < nkinds; i++) lkinds[i] = kinds[i];
+	}
+	(void)filter_json;
+
+	struct nostr_rec* recs = NULL;
+	size_t nrecs = 0;
+	if (!ipfs_nostr_store_collect(store, &nf, &recs, &nrecs)) {
+		ipfs_nostr_store_free(store);
+		set_error("local store collect failed");
+		return -1;
+	}
+	struct neg_state st;
+	neg_state_init(&st, recs, nrecs); /* takes ownership of recs */
+
+	unsigned char* initial = (unsigned char*)malloc(1 << 20);
+	size_t ilen = initial ? neg_build_initial(&st, initial, 1 << 20) : 0;
+	char* ihex = NULL;
+	if (ilen > 0) {
+		ihex = (char*)malloc(ilen * 2 + 1);
+		if (ihex != NULL) hex_encode(initial, ilen, ihex, ilen * 2 + 1);
+	}
+	free(initial);
+	if (ihex == NULL) {
+		neg_state_free(&st);
+		ipfs_nostr_store_free(store);
+		set_error("neg_build_initial failed (store too large?)");
+		return -1;
+	}
+
+	struct ffi_negsync ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.st = &st;
+	int rc = ipfs_nostr_relay_neg_sync(relay_url, filter_json ? filter_json : "{}",
+	                                   ihex, ffi_neg_step, &ctx);
+	free(ihex);
+	if (rc != 0) {
+		neg_state_free(&st);
+		ipfs_nostr_store_free(store);
+		free(ctx.have);
+		free(ctx.need);
+		set_error("negentropy exchange failed (rc=%d) against %s", rc, relay_url);
+		return -1;
+	}
+
+	int fetched = 0, pushed = 0;
+	if (fetch_missing) {
+		for (size_t i = 0; i < ctx.need_n; i += 200) {
+			size_t chunk = ctx.need_n - i > 200 ? 200 : ctx.need_n - i;
+			char fbuf[64 + chunk * 68];
+			size_t fo = 0;
+			fo += (size_t)snprintf(fbuf + fo, sizeof(fbuf) - fo, "{\"ids\":[");
+			for (size_t j = 0; j < chunk; j++) {
+				char idhex[65];
+				hex_encode(ctx.need + (i + j) * 32, 32, idhex, sizeof(idhex));
+				fo += (size_t)snprintf(fbuf + fo, sizeof(fbuf) - fo,
+				                       "%s\"%s\"", j ? "," : "", idhex);
+			}
+			snprintf(fbuf + fo, sizeof(fbuf) - fo, "]}");
+			struct ffi_neg_fetch fc = { store, &fetched };
+			ipfs_nostr_relay_query(relay_url, fbuf, ffi_neg_fetch_cb, &fc);
+		}
+	}
+	if (push_local) {
+		for (size_t i = 0; i < ctx.have_n; i += 200) {
+			size_t chunk = ctx.have_n - i > 200 ? 200 : ctx.have_n - i;
+			char idhexes[200][65];
+			const char* idptrs[200];
+			for (size_t j = 0; j < chunk; j++) {
+				hex_encode(ctx.have + (i + j) * 32, 32, idhexes[j], sizeof(idhexes[j]));
+				idptrs[j] = idhexes[j];
+			}
+			struct NostrFilter nf2;
+			memset(&nf2, 0, sizeof(nf2));
+			nf2.ids = idptrs;
+			nf2.num_ids = (int)chunk;
+			struct ffi_neg_push pc = { relay_url, &pushed };
+			ipfs_nostr_store_query(store, &nf2, ffi_neg_push_cb, &pc);
+		}
+	}
+
+	if (out_have) *out_have = (int)ctx.have_n;
+	if (out_need) *out_need = (int)ctx.need_n;
+	if (out_fetched) *out_fetched = fetched;
+	if (out_pushed) *out_pushed = pushed;
+
+	neg_state_free(&st);
+	ipfs_nostr_store_free(store);
+	free(ctx.have);
+	free(ctx.need);
+	clear_error();
+	return 0;
+}
+
+/* ---- hybrid routing: kind-30023 provider records on a relay -------------- */
+
+#define FFI_NOSTR_KIND_IPFS_ANNOUNCE 30023
+
+struct resolve_cb {
+	char out[512];
+	int found;
+};
+
+/* Extract the "location" tag value (multiaddr) from an announce event JSON.
+ * First record wins; later ones are ignored. */
+static void ffi_resolve_event_cb(const char* event_json, void* vctx) {
+	struct resolve_cb* cb = (struct resolve_cb*)vctx;
+	if (cb->found) return;
+	/* tags are [["location","<multiaddr>"],...]: find the "location"
+	 * tag marker, then the first quoted string after it (the value). */
+	const char* loc = strstr(event_json, "\"location\"");
+	if (loc == NULL) return;
+	loc += strlen("\"location\"");
+	const char* q1 = strchr(loc, '"');
+	if (q1 == NULL) return;
+	q1++; /* opening quote of the value */
+	const char* end = strchr(q1, '"');
+	if (end == NULL || (size_t)(end - q1) >= sizeof(cb->out)) return;
+	memcpy(cb->out, q1, (size_t)(end - q1));
+	cb->out[end - q1] = '\0';
+	cb->found = 1;
+}
+
+int64_t ipfs_ffi_nostr_announce_cid(const char* relay_url, const char* cid,
+                                    const char* multiaddr, const char* seckey_hex) {
+	if (relay_url == NULL || cid == NULL || multiaddr == NULL ||
+	    seckey_hex == NULL || strlen(seckey_hex) != 64) {
+		set_error("relay_url, cid, multiaddr and a 64-hex seckey are required");
+		return -1;
+	}
+	void* ctx = ipfs_nostr_context_new();
+	if (ctx == NULL) {
+		set_error("failed to create nostr context");
+		return -1;
+	}
+	struct NostrKey key;
+	if (!ipfs_nostr_key_from_hex(ctx, seckey_hex, &key)) {
+		ipfs_nostr_context_free(ctx);
+		set_error("failed to parse secret key");
+		return -1;
+	}
+	struct NostrEvent* ev = calloc(1, sizeof(*ev));
+	if (ev == NULL) {
+		ipfs_nostr_context_free(ctx);
+		set_error("out of memory");
+		return -1;
+	}
+	ipfs_nostr_event_init(ev);
+	ipfs_nostr_event_set_kind(ev, FFI_NOSTR_KIND_IPFS_ANNOUNCE);
+	memcpy(ev->pubkey, key.pubkey, 32);
+	char content[512];
+	snprintf(content, sizeof(content),
+	         "IPFS Provider Record for CID: %s at %s", cid, multiaddr);
+	if (!ipfs_nostr_event_set_content(ev, content)) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("content too long");
+		return -1;
+	}
+	if (!ipfs_nostr_tags_add(&ev->tags, "d", cid) ||
+	    !ipfs_nostr_tags_add(&ev->tags, "location", multiaddr) ||
+	    !ipfs_nostr_tags_add(&ev->tags, "proto", "ipfs")) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("tag add failed");
+		return -1;
+	}
+	/* Commit computes the event id (sha256 of the serialized event) that
+	 * the schnorr signature in sign() must cover; signing without it would
+	 * leave a zero id the relay rejects as "bad event id". */
+	unsigned char idbuf[NOSTR_STORE_MAX_EVENT + 1];
+	if (!ipfs_nostr_event_commit(ev, idbuf, sizeof(idbuf))) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("event id commit failed");
+		return -1;
+	}
+	if (!ipfs_nostr_event_sign(ctx, &key, ev)) {
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("event sign failed");
+		return -1;
+	}
+	char* json = (char*)malloc(65536);
+	if (json == NULL || !ipfs_nostr_event_to_json(ev, json, 65536)) {
+		free(json);
+		free(ev);
+		ipfs_nostr_context_free(ctx);
+		set_error("event serialization failed");
+		return -1;
+	}
+	int rc = ipfs_nostr_relay_publish(relay_url, json);
+	free(json);
+	free(ev);
+	ipfs_nostr_context_free(ctx);
+	if (rc != 0) {
+		set_error("relay publish failed (rc=%d)", rc);
+		return -1;
+	}
+	clear_error();
+	return 0;
+}
+
+char* ipfs_ffi_nostr_resolve_cid(const char* relay_url, const char* cid) {
+	if (relay_url == NULL || cid == NULL) {
+		set_error("relay_url and cid are required");
+		return NULL;
+	}
+	char filter[512];
+	snprintf(filter, sizeof(filter),
+	         "{\"kinds\":[%d],\"#d\":[\"%s\"]}",
+	         FFI_NOSTR_KIND_IPFS_ANNOUNCE, cid);
+
+	struct resolve_cb cb = { .found = 0 };
+
+	int delivered = ipfs_nostr_relay_query(relay_url, filter,
+	                                        ffi_resolve_event_cb, &cb);
+	if (delivered < 0 || !cb.found) {
+		set_error("no provider record for %s on %s", cid, relay_url);
+		return NULL;
+	}
+	return strdup(cb.out);
 }

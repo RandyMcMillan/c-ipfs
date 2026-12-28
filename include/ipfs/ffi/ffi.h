@@ -283,6 +283,37 @@ int64_t ipfs_ffi_asmap_export(const char* repo_path, const char* csv_path,
 char* ipfs_ffi_node_observed_addrs(uint64_t handle);
 
 /* ---------------------------------------------------------------------------
+ * Batch 3: negentropy sync + nostr hybrid routing
+ * --------------------------------------------------------------------------- */
+
+/* Negentropy (strfry) set reconciliation between the repo's nostr store and
+ * one relay. filter_json is a NIP-01 filter object ({} = everything);
+ * author_hex/since/kinds narrow it further (kinds is a NULL-terminated
+ * array, may be NULL). fetch_missing pushes a REQ for the ids the relay
+ * has that we lack and stores them; push_local publishes our extra events.
+ * out_have/out_need/out_fetched/out_pushed receive the counts (any may be
+ * NULL). 0 ok, -1 failed (ipfs_ffi_last_error). */
+int64_t ipfs_ffi_nostr_negsync(const char* repo_path,
+                               const char* relay_url,
+                               const char* filter_json,
+                               const char* author_hex,
+                               long long since,
+                               const int* kinds,
+                               int fetch_missing,
+                               int push_local,
+                               int* out_have,
+                               int* out_need,
+                               int* out_fetched,
+                               int* out_pushed);
+
+/* Hybrid routing: announce a CID as a kind-30023 provider record on a relay
+ * (signed with the 64-hex secp256k1 privkey), or resolve a CID back to its
+ * multiaddr (malloc'd string, NULL + ipfs_ffi_last_error when not found). */
+int64_t ipfs_ffi_nostr_announce_cid(const char* relay_url, const char* cid,
+                                    const char* multiaddr, const char* seckey_hex);
+char* ipfs_ffi_nostr_resolve_cid(const char* relay_url, const char* cid);
+
+/* ---------------------------------------------------------------------------
  * Memory
  * --------------------------------------------------------------------------- */
 
