@@ -347,8 +347,17 @@ static void handle_neg_open(struct nip01_session* sess, struct nip01_out* out,
 		return;
 	}
 	/* The filter object spans 1 + its key/value tokens ({"kinds":[1]} is
-	 * 4 tokens, not 1) — the hex message follows the whole filter subtree. */
+	 * 4 tokens, not 1). Our client appends an id-size integer (32) between
+	 * the filter and the hex message; skip it when present so both the
+	 * 4-element (filter,hex) and 5-element (filter,32,hex) forms parse. */
 	int msg_tok = 3 + token_subtree(t, ntok, 3);
+	if (msg_tok < ntok && t[msg_tok].type == JSMN_PRIMITIVE) {
+		/* candidate id-size int: confirm it is all digits, then skip it */
+		size_t a = (size_t)t[msg_tok].start, b = (size_t)t[msg_tok].end;
+		int alldig = b > a;
+		for (size_t k = a; k < b; k++) if (json[k] < '0' || json[k] > '9') { alldig = 0; break; }
+		if (alldig) msg_tok++;
+	}
 	if (msg_tok >= ntok || t[msg_tok].type != JSMN_STRING) {
 		send_neg_err(out, sub_id, "CLOSED");
 		return;
