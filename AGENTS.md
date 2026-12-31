@@ -69,6 +69,14 @@ make wasm-serve
 
 `make test-helia` runs the c-ipfs ↔ Helia (JS libp2p) dial probe + relay RESERVE checks; `make helia-serve` runs the headless Helia node (`helia/`, NO_BOOTSTRAP=1); `STRICT=1` hard-gates connection persistence.
 
+Cross-version interop — previous published release vs the current tree, hermetic two-node:
+
+```bash
+make cross-version
+```
+
+`make cross-version` downloads the previous release's published binary (default `CROSS_VERSION_PREV=0.6.7`, cached + checksum-verified under `.cross-version-cache/`), runs it as a separate node against the current build, and hard-gates swarm connect, cross-version bitswap (byte-exact), pubsub both directions, and DHT surface compatibility (including the bare `/api/v0/dht?provide=` form) — catching protocol self-drift a same-build battery cannot see. Two daemons by design: two `libipfs.a` archives can never share one process (identical symbols, linker interposition).
+
 Notes:
 - QUIC/BoringSSL linkage is optional: tests use `HAS_LSQUIC=true`; otherwise OpenSSL.
 - Upstream `jb55/nostril` (pinned via `NOSTRIL_UPSTREAM_PIN`, built by `test/scripts/nostril_upstream.sh`) is a deliberate CI-only **reference implementation** for the differential crypto gates (test_crypto_vectors, test_secp256k1_nostril, test_sha256_cross) — not a dependency (the in-tree submodule was removed; c-gnostr replaced it in the build). Keep it: c-gnostr is a circular oracle against c-ipfs (same vendored secp256k1); nostril is an independent caller of the curve. Dogfood c-gnostr everywhere else.

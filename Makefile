@@ -504,6 +504,12 @@ helia-serve: helia
 test-helia: all
 	./test/scripts/test_helia_interop.sh
 
+# Cross-version interop: previous published release vs current tree over the
+# wire — catches protocol self-drift a same-build battery cannot see
+# (two daemons; two libipfs.a archives can never share one process).
+cross-version: main
+	CROSS_VERSION_CURRENT=$(CURDIR)/main/ipfs ./test/scripts/test_cross_version.sh
+
 # WASM codec kit + browser playground (docs/wasm/index.html):
 #   make wasm-build                     build cipfs-codec.wasm (emcc or Docker) + sync docs/wasm/
 #   make wasm-serve                     build if needed + serve http://127.0.0.1:8088/ (opens browser)
