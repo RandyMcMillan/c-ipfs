@@ -14,8 +14,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 IPFS_BIN="${IPFS_BIN:-${REPO_ROOT}/main/ipfs}"
-SSH="ssh -o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o ConnectTimeout=10"
-SCP="scp -o BatchMode=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
+SSH="ssh -o BatchMode=yes -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+SCP="scp -o BatchMode=yes -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no"
 API="http://127.0.0.1:5011/api/v0"
 MR_EXPECT_VERSION="${MR_EXPECT_VERSION:-}"
 
@@ -38,7 +38,7 @@ fail() {
     echo "FAIL: $*" >&2
     for ip in "$IP0" "$IP1" "$IP2"; do
         echo "--- journalctl $ip ---" >&2
-        $SSH "root@$ip" "journalctl -u c-ipfs -n 30 --no-pager" >&2 2>/dev/null || true
+        $SSH "root@$ip" "journalctl -u c-ipfs -n 150 --no-pager" >&2 2>/dev/null || true
     done
     exit 1
 }
@@ -56,23 +56,23 @@ rpost() { # ip path [curl-args...]
 say "0/5 version + identity on $IP0, $IP1, $IP2"
 IDS=()
 for ip in "$IP0" "$IP1" "$IP2"; do
-    ver=$($SSH "root@$ip" "/opt/c-ipfs/bin/c-ipfs version | head -1")
+    ver=$($SSH "root@$ip" "/opt/c-ipfs/bin/c-ipfs version | head -1") || fail "ssh/version failed on $ip"
     echo "  $ip: $ver"
     if [ -n "$MR_EXPECT_VERSION" ]; then
         [ "$ver" = "c-ipfs version $MR_EXPECT_VERSION" ] || fail "$ip expected $MR_EXPECT_VERSION, got $ver"
     fi
-    id=$($SSH "root@$ip" "curl -fsS --max-time 10 -X POST '$API/id'" | python3 -c 'import sys,json;print(json.load(sys.stdin)["ID"])')
+    id=$($SSH "root@$ip" "curl -fsS --max-time 10 -X POST '$API/id'" | python3 -c 'import sys,json;print(json.load(sys.stdin)["ID"])') || fail "/id failed on $ip"
     IDS+=("$id")
     echo "    peer: $id"
 done
 
 say "1/5 wiring full 3-region mesh"
-rpost "$IP0" "/swarm/connect?arg=/ip4/$IP1/tcp/4001/p2p/${IDS[1]}" >/dev/null
-rpost "$IP1" "/swarm/connect?arg=/ip4/$IP2/tcp/4001/p2p/${IDS[2]}" >/dev/null
-rpost "$IP2" "/swarm/connect?arg=/ip4/$IP0/tcp/4001/p2p/${IDS[0]}" >/dev/null
+rpost "$IP0" "/swarm/connect?arg=/ip4/$IP1/tcp/4001/p2p/${IDS[1]}" >/dev/null || fail "connect 0->1 failed"
+rpost "$IP1" "/swarm/connect?arg=/ip4/$IP2/tcp/4001/p2p/${IDS[2]}" >/dev/null || fail "connect 1->2 failed"
+rpost "$IP2" "/swarm/connect?arg=/ip4/$IP0/tcp/4001/p2p/${IDS[0]}" >/dev/null || fail "connect 2->0 failed"
 sleep 3
 for ip in "$IP0" "$IP1" "$IP2"; do
-    n=$(rpost "$ip" "/swarm/peers" | python3 -c 'import sys,json;print(len(json.load(sys.stdin).get("Peers",[])))')
+    n=$(rpost "$ip" "/swarm/peers" | python3 -c 'import sys,json;print(len(json.load(sys.stdin).get("Peers",[])))') || fail "/swarm/peers failed on $ip"
     echo "  $ip swarm peers: $n"
     [ "$n" -ge 2 ] || fail "$ip sees $n peers, expected >= 2"
 done
@@ -80,17 +80,17 @@ done
 say "2/5 cross-region Bitswap (node0 adds 256 KiB, node2 cats byte-exact)"
 python3 -c 'import sys; sys.stdout.buffer.write(bytes((i * 31 + 7) & 0xff for i in range(256 * 1024)))' > "$WORK/payload.bin"
 WANT_SHA=$(shasum -a 256 "$WORK/payload.bin" | awk '{print $1}')
-$SCP "$WORK/payload.bin" "root@$IP0:/tmp/mr-payload.bin" >/dev/null
-ADD_JSON=$($SSH "root@$IP0" "curl -fsS --max-time 60 -X POST -F 'file=@/tmp/mr-payload.bin' '$API/add?pin=true'; rc=\$?; rm -f /tmp/mr-payload.bin; exit \$rc")
+$SCP "$WORK/payload.bin" "root@$IP0:/tmp/mr-payload.bin" >/dev/null || fail "scp to $IP0 failed"
+ADD_JSON=$($SSH "root@$IP0" "curl -fsS --max-time 60 -X POST -F 'file=@/tmp/mr-payload.bin' '$API/add?pin=true'; rc=\$?; rm -f /tmp/mr-payload.bin; exit \$rc") || fail "/add failed on $IP0"
 CID=$(printf '%s' "$ADD_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin)["Hash"])')
 echo "  CID: $CID"
-$SSH "root@$IP2" "curl -fsS --max-time 90 -X POST '$API/cat?arg=$CID'" > "$WORK/got.bin"
+$SSH "root@$IP2" "curl -fsS --max-time 90 -X POST '$API/cat?arg=$CID'" > "$WORK/got.bin" || fail "/cat failed on $IP2 for $CID"
 GOT_SHA=$(shasum -a 256 "$WORK/got.bin" | awk '{print $1}')
 [ "$WANT_SHA" = "$GOT_SHA" ] || fail "Bitswap sha256 mismatch: $GOT_SHA != $WANT_SHA"
 echo "  PASS: cross-region Bitswap sha256=$GOT_SHA"
 
 say "3/5 cross-region IPNS over DHT (node0 publishes, node2 resolves)"
-rpost "$IP0" "/name/publish?arg=$CID" >/dev/null
+rpost "$IP0" "/name/publish?arg=$CID" >/dev/null || fail "/name/publish failed on $IP0"
 RESOLVED=""
 for i in 1 2 3 4 5 6; do
     RESOLVED=$(rpost "$IP2" "/name/resolve?arg=${IDS[0]}" 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin).get("Path",""))' || true)
