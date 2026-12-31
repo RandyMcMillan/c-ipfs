@@ -1459,7 +1459,11 @@ char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json,
 	}
 	c.buf[0] = '[';
 	c.buf[1] = 0;
-	int to = (int)timeout_secs; if (to <= 0) to = 20; if (to > 120) to = 120;
+	int to = (int)timeout_secs;
+	if (to <= 0)
+		to = 20;
+	if (to > 120)
+		to = 120;
 	int n = ipfs_nostr_relay_query(relay_url, filter_json, ffi_query_collect_cb, &c, to);
 	if (n < 0) {
 		free(c.buf);

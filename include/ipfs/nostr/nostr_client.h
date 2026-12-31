@@ -6,16 +6,16 @@ extern "C" {
 #endif
 
 /* Stub nostr client for hybrid routing compatibility */
-char *ipfs_nostr_sign_event(void *event_json, const char *secp256k1_privkey);
-int ipfs_nostr_relay_publish(const char *relay_url, const char *signed_event_json);
-char *ipfs_nostr_relay_query_single(const char *relay_url, const char *filter_json);
+char* ipfs_nostr_sign_event(void* event_json, const char* secp256k1_privkey);
+int ipfs_nostr_relay_publish(const char* relay_url, const char* signed_event_json);
+char* ipfs_nostr_relay_query_single(const char* relay_url, const char* filter_json);
 
 /* Streaming REQ: invokes cb for every EVENT until EOSE (or the deadline),
  * then CLOSEs. Returns the number of events delivered, or -1 on dial/write
  * failure. The event_json pointer is only valid inside the callback. */
-typedef void (*ipfs_nostr_event_cb)(const char *event_json, void *ctx);
-int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
-                           ipfs_nostr_event_cb cb, void *ctx, int timeout_sec);
+typedef void (*ipfs_nostr_event_cb)(const char* event_json, void* ctx);
+int ipfs_nostr_relay_query(const char* relay_url, const char* filter_json,
+                           ipfs_nostr_event_cb cb, void* ctx, int timeout_sec);
 
 /* Negentropy exchange (strfry framing) over one websocket: sends
  * ["NEG-OPEN","cipfs",filter,32,initial_hex] (32 = idSize; strfry >=0.9.6
@@ -25,9 +25,9 @@ int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
  * response). Returns 0 on success, -1 on dial/write/timeout failure, -2
  * when the relay answers NEG-ERR. Assumes each NEG-MSG fits one ws read
  * (true for this engine's outputs at realistic store sizes). */
-typedef char *(*ipfs_nostr_neg_step)(const char *their_hex, void *ctx);
-int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
-                              const char *initial_hex, ipfs_nostr_neg_step step, void *ctx);
+typedef char* (*ipfs_nostr_neg_step)(const char* their_hex, void* ctx);
+int ipfs_nostr_relay_neg_sync(const char* relay_url, const char* filter_json,
+                              const char* initial_hex, ipfs_nostr_neg_step step, void* ctx);
 
 /* Incremental NIP-01 root-value framer: ws stream reads are TCP-chunk
  * aligned (not websocket-message aligned), so feed() buffers across reads

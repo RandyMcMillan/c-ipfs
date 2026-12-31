@@ -21,7 +21,6 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"
 IPFS_BIN="${IPFS_BIN:-$ROOT/main/ipfs}"
 SRC_BIN="${FRACTAL_NOSTR_BINARY:-$ROOT/cmd/c-gnostr/c-gnostr}"
-RELAY="${NOSTR_RELAY:-ws://209.38.92.146:7777}"
 WORK="$(mktemp -d /tmp/cipfs-fractal-bn.XXXXXX)"
 
 say() { echo "== $*"; }
@@ -29,10 +28,40 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 [ -x "$IPFS_BIN" ] || fail "build first: make all (need $IPFS_BIN)"
 [ -x "$SRC_BIN" ] || fail "need the c-gnostr binary ($SRC_BIN)"
-command -v nc >/dev/null && nc -z -w 3 "${RELAY#ws://}" "${RELAY##*:}" 2>/dev/null \
-    || say "WARNING: $RELAY did not answer a TCP probe; proceeding anyway (relays may filter ICMP/SYN probing)"
 
-cleanup() { rm -rf "$WORK"; }
+# Local relay by default: public relays spam-classify fresh one-off keys
+# publishing ~100 large high-kind events — accepted OK:true but never served
+# (verified against offchain.pub 2026-12-31). Our own NIP-01 relay is the
+# deterministic target; NOSTR_RELAY=wss://host still runs against a public
+# relay for those that serve this pattern.
+RELAY_PID=""
+if [ "${NOSTR_RELAY:-}" = "" ]; then
+    RELAY="ws://127.0.0.1:5577"
+    IPFS_PATH="$WORK/relay-repo" "$IPFS_BIN" init >/dev/null 2>&1
+    python3 - "$WORK/relay-repo" <<'PY'
+import json, sys
+p = f"{sys.argv[1]}/config"
+c = json.load(open(p))
+c["Bootstrap"] = []
+r = c.setdefault("Nostr", {}).setdefault("Relay", {})
+r["Enabled"] = True
+r["Port"] = 5577
+json.dump(c, open(p, "w"))
+PY
+    IPFS_PATH="$WORK/relay-repo" "$IPFS_BIN" daemon > "$WORK/relay.log" 2>&1 &
+    RELAY_PID=$!
+    for i in $(seq 1 30); do nc -z 127.0.0.1 5577 2>/dev/null && break; sleep 1; done
+    nc -z 127.0.0.1 5577 2>/dev/null || { tail -5 "$WORK/relay.log" >&2; fail "local relay did not start"; }
+else
+    RELAY="$NOSTR_RELAY"
+    command -v nc >/dev/null && nc -z -w 3 "${RELAY#ws://}" "${RELAY##*:}" 2>/dev/null \
+        || say "WARNING: $RELAY did not answer a TCP probe; proceeding anyway"
+fi
+
+cleanup() {
+    kill "${RELAY_PID:-0}" 2>/dev/null || true
+    rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 BIN_NAME="$(basename "$SRC_BIN")"
@@ -82,9 +111,14 @@ say "3/5 fresh repo fetching binary purely from the relay + verifying signatures
 RECV_REPO="$WORK/recv-repo"
 IPFS_PATH="$RECV_REPO" "$IPFS_BIN" init >/dev/null 2>&1
 sleep 1
-EV=$(IPFS_PATH="$RECV_REPO" "$IPFS_BIN" nostr req --kind 39078 --since "$START_TS" \
-     --search fractal-binary --limit 5 --relay "$RELAY" 2>/dev/null |
-     grep "\"root\",\"$BIN_SHA\"" | head -n 1 || true)
+# Fetch by KIND + since (proven served instantly); the run-unique root tag
+# and per-slice tags select our events from the firehose. Author-filtered
+# queries work but lag fresh authors by minutes on offchain.pub; NIP-50
+# search only indexes content, and our identifiers live in tags.
+ALLEV=$(IPFS_PATH="$RECV_REPO" "$IPFS_BIN" nostr req \
+        --kind 39078 --kind 39079 --since "$START_TS" --limit 250 \
+        --relay "$RELAY" 2>/dev/null || true)
+EV=$(printf '%s' "${ALLEV}" | grep "\"root\",\"$BIN_SHA\"" | head -n 1 || true)
 [ -n "$EV" ] || fail "manifest event not found on $RELAY"
 IPFS_PATH="$RECV_REPO" "$IPFS_BIN" nostr verify --event "$EV" >/dev/null \
     || fail "bad manifest signature"
@@ -96,9 +130,7 @@ OMIT=$(python3 -c "import json; m=json.load(open('$WORK/manifest.json')); print(
 FETCHED=0
 for sid in $BASE_IDS; do
     if [ "$sid" = "$OMIT" ]; then continue; fi
-    SEV=$(IPFS_PATH="$RECV_REPO" "$IPFS_BIN" nostr req --kind 39079 --since "$START_TS" \
-          --search "$sid" --limit 5 --relay "$RELAY" 2>/dev/null |
-          grep "\"slice\",\"$sid\"" | head -n 1 || true)
+    SEV=$(printf '%s' "${ALLEV}" | grep "\"slice\",\"$sid\"" | head -n 1 || true)
     [ -n "$SEV" ] || fail "slice $sid not found on $RELAY"
     IPFS_PATH="$RECV_REPO" "$IPFS_BIN" nostr verify --event "$SEV" >/dev/null \
         || fail "bad slice signature $sid"
