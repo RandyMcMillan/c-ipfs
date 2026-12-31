@@ -54,68 +54,66 @@
  * --relays is not given, alongside <repo>/nostr/relays.yaml, the online
  * bootstrap lists (unless --offline), and the existing LMDB catalog. */
 static const char* crawl_seed_relays[] = {
-	"wss://relay.primal.net",
-	"wss://nostr-pub.semisol.dev",
-	"wss://nostr.land",
-	"wss://relay.nostrplebs.com",
-	"wss://auth.nostr1.com",
-	"wss://nostr.mom",
-	"wss://nostr.oxtr.dev",
-	"wss://relay.bullishbounty.com",
-	"wss://relay.ditto.pub",
-	"wss://nos.lol",
-	"wss://nostr-kyomu-haskell.onrender.com",
-	"wss://nostr-relay.amethyst.name",
-	"wss://relay.bitcoindistrict.org",
-	"wss://nostr.wine",
-	"wss://relay.divine.video",
-	"wss://soloco.nl",
-	"wss://haven.calva.dev",
-	"wss://groups.fiatjaf.com",
-	"wss://bitcoiner.social",
-	"wss://ditto.pub/relay",
-	"wss://relay.nostr.band",
-	"wss://relay.bitcoinpark.com",
-	"wss://purplepag.es",
-	"wss://pyramid.fiatjaf.com",
-	"wss://nostr-03.dorafactory.org",
-	"wss://relay.mostr.pub",
-	"wss://nostr.bitcoiner.social",
-	"wss://relay.nostr.net",
-	"wss://theforest.nostr1.com",
-	"wss://relay.momostr.pink",
-	"wss://eden.nostr.land",
-	"wss://premium.primal.net",
-	"wss://nostr-01.yakihonne.com",
-	"wss://offchain.pub",
-	"wss://bitcoinmaximalists.online",
-	"wss://nostr21.com",
-	"wss://relay.plebstr.com",
-	"wss://nostr-pub.wellorder.net",
-	"wss://nostrelites.org",
-	"wss://relay.damus.io",
-	"wss://relay.snort.social",
-	"wss://wot.sovbit.host",
-	"wss://lightning.red",
-	"wss://relay.sharegap.net",
-	"wss://herbstmeister.com",
-	"wss://ngit.danconwaydev.com",
-	"wss://blossom.gnostr.cloud",
-	"wss://relay.ngit.dev",
-	"wss://inner.sebastix.social",
-	"wss://top.testrelay.top",
-	"wss://nostr.bond",
-	"wss://shu04.shugur.net",
-	"wss://shu05.shugur.net",
-	"ws://209.38.92.146:7777",
-	NULL
-};
+        "wss://relay.primal.net",
+        "wss://nostr-pub.semisol.dev",
+        "wss://nostr.land",
+        "wss://relay.nostrplebs.com",
+        "wss://auth.nostr1.com",
+        "wss://nostr.mom",
+        "wss://nostr.oxtr.dev",
+        "wss://relay.bullishbounty.com",
+        "wss://relay.ditto.pub",
+        "wss://nos.lol",
+        "wss://nostr-kyomu-haskell.onrender.com",
+        "wss://nostr-relay.amethyst.name",
+        "wss://relay.bitcoindistrict.org",
+        "wss://nostr.wine",
+        "wss://relay.divine.video",
+        "wss://soloco.nl",
+        "wss://haven.calva.dev",
+        "wss://groups.fiatjaf.com",
+        "wss://bitcoiner.social",
+        "wss://ditto.pub/relay",
+        "wss://relay.nostr.band",
+        "wss://relay.bitcoinpark.com",
+        "wss://purplepag.es",
+        "wss://pyramid.fiatjaf.com",
+        "wss://nostr-03.dorafactory.org",
+        "wss://relay.mostr.pub",
+        "wss://nostr.bitcoiner.social",
+        "wss://relay.nostr.net",
+        "wss://theforest.nostr1.com",
+        "wss://relay.momostr.pink",
+        "wss://eden.nostr.land",
+        "wss://premium.primal.net",
+        "wss://nostr-01.yakihonne.com",
+        "wss://offchain.pub",
+        "wss://bitcoinmaximalists.online",
+        "wss://nostr21.com",
+        "wss://relay.plebstr.com",
+        "wss://nostr-pub.wellorder.net",
+        "wss://nostrelites.org",
+        "wss://relay.damus.io",
+        "wss://relay.snort.social",
+        "wss://wot.sovbit.host",
+        "wss://lightning.red",
+        "wss://relay.sharegap.net",
+        "wss://herbstmeister.com",
+        "wss://ngit.danconwaydev.com",
+        "wss://blossom.gnostr.cloud",
+        "wss://relay.ngit.dev",
+        "wss://inner.sebastix.social",
+        "wss://top.testrelay.top",
+        "wss://nostr.bond",
+        "wss://shu04.shugur.net",
+        "wss://shu05.shugur.net",
+        "ws://209.38.92.146:7777",
+        NULL};
 
 static const char* crawl_online_sources[] = {
-	"https://raw.githubusercontent.com/permissionlesstech/bitchat/refs/heads/main/relays/online_relays_gps.csv",
-	"https://raw.githubusercontent.com/sesseor/nostr-relays-list/main/relays.txt",
-	NULL
-};
+        "https://raw.githubusercontent.com/permissionlesstech/bitchat/refs/heads/main/relays/online_relays_gps.csv",
+        "https://raw.githubusercontent.com/sesseor/nostr-relays-list/main/relays.txt",
+        NULL};
 
 /* ------------------------------------------------------------------ */
 /* flat URL list (relays.yml / shitlist.yaml shape)                    */
@@ -127,17 +125,16 @@ struct crawl_urls {
 	size_t cap;
 };
 
-static void crawl_urls_free(struct crawl_urls* l)
-{
-	if (!l) return;
+static void crawl_urls_free(struct crawl_urls* l) {
+	if (!l)
+		return;
 	for (size_t i = 0; i < l->count; i++)
 		free(l->items[i]);
 	free(l->items);
 	memset(l, 0, sizeof(*l));
 }
 
-static int crawl_urls_add(struct crawl_urls* l, const char* s)
-{
+static int crawl_urls_add(struct crawl_urls* l, const char* s) {
 	if (l->count == l->cap) {
 		size_t ncap = l->cap ? l->cap * 2 : 16;
 		char** nitems = realloc(l->items, ncap * sizeof(char*));
@@ -153,8 +150,7 @@ static int crawl_urls_add(struct crawl_urls* l, const char* s)
 	return 1;
 }
 
-static int crawl_is_relay_url(const char* s)
-{
+static int crawl_is_relay_url(const char* s) {
 	return strncmp(s, "wss://", 6) == 0 || strncmp(s, "ws://", 5) == 0 ||
 	       strncmp(s, "https://", 8) == 0 || strncmp(s, "http://", 7) == 0;
 }
@@ -163,8 +159,7 @@ static int crawl_is_relay_url(const char* s)
  * (whole-line or trailing), blank lines skipped, optional "- " list marker
  * tolerated. For relay files only URL-looking lines are kept; shitlist
  * files keep every entry verbatim (gnostr matches substrings). */
-static int crawl_load_list(const char* path, struct crawl_urls* l, int urls_only)
-{
+static int crawl_load_list(const char* path, struct crawl_urls* l, int urls_only) {
 	FILE* f = fopen(path, "r");
 	if (!f) {
 		fprintf(stderr, "crawl: cannot open %s: %s\n", path, strerror(errno));
@@ -205,8 +200,7 @@ static int crawl_load_list(const char* path, struct crawl_urls* l, int urls_only
 }
 
 /* gnostr shitlist semantics: any relay URL containing an entry is skipped */
-static int crawl_shitlisted(const char* url, const struct crawl_urls* shitlist)
-{
+static int crawl_shitlisted(const char* url, const struct crawl_urls* shitlist) {
 	for (size_t i = 0; i < shitlist->count; i++) {
 		if (strstr(url, shitlist->items[i]))
 			return 1;
@@ -219,8 +213,7 @@ static int crawl_shitlisted(const char* url, const struct crawl_urls* shitlist)
 /* ------------------------------------------------------------------ */
 
 /* derive the NIP-11 probe URL: ws(s):// -> http(s)://, http(s) kept as-is */
-static int crawl_nip11_url(const char* relay, char* out, size_t out_size)
-{
+static int crawl_nip11_url(const char* relay, char* out, size_t out_size) {
 	if (strncmp(relay, "wss://", 6) == 0)
 		snprintf(out, out_size, "https://%s", relay + 6);
 	else if (strncmp(relay, "ws://", 5) == 0)
@@ -258,8 +251,7 @@ struct crawl_fetch {
  *   network    connect/reset/proxy/other transport failure
  *   bad-doc    HTTP 200 with an empty or unparseable NIP-11 body (set by
  *              the caller, not by curl) */
-const char* crawl_classify_probe(int curl_code, long http_status)
-{
+const char* crawl_classify_probe(int curl_code, long http_status) {
 	if (curl_code == CURLE_OK) {
 		if (http_status == 200)
 			return "";
@@ -294,8 +286,7 @@ const char* crawl_classify_probe(int curl_code, long http_status)
 	}
 }
 
-static size_t crawl_write_cb(void* ptr, size_t size, size_t nmemb, void* userdata)
-{
+static size_t crawl_write_cb(void* ptr, size_t size, size_t nmemb, void* userdata) {
 	struct crawl_fetch* f = userdata;
 	size_t n = size * nmemb;
 	if (f->body_len + n + 1 > f->body_cap) {
@@ -317,8 +308,7 @@ static size_t crawl_write_cb(void* ptr, size_t size, size_t nmemb, void* userdat
 /* one thread-pool work item: fetch a single relay's NIP-11 document.
  * Failures are classified into f->err and logged under DEBUG_crawl; the
  * per-crawl summary line reports the aggregate counts. */
-static void crawl_fetch_one(void* arg)
-{
+static void crawl_fetch_one(void* arg) {
 	struct crawl_fetch* f = arg;
 	char probe[CRAWL_MAX_URL + 16];
 	if (!crawl_nip11_url(f->url, probe, sizeof(probe))) {
@@ -373,12 +363,10 @@ static void crawl_fetch_one(void* arg)
 	DBG_SCOPE("crawl", "fetched %s (%zu bytes)\n", f->url, f->body_len);
 }
 
-static void crawl_log_probe_summary(const struct crawl_fetch* fetches, size_t total)
-{
+static void crawl_log_probe_summary(const struct crawl_fetch* fetches, size_t total) {
 	static const char* keys[] = {
-		"server", "auth", "gone", "tls", "dns",
-		"timeout", "rate-limit", "network", "http", "bad-doc"
-	};
+	        "server", "auth", "gone", "tls", "dns",
+	        "timeout", "rate-limit", "network", "http", "bad-doc"};
 	int counts[sizeof(keys) / sizeof(keys[0])] = {0};
 	int ok_n = 0, fail_n = 0;
 	for (size_t i = 0; i < total; i++) {
@@ -427,9 +415,9 @@ struct crawl_meta {
 	 * (re-crawls, failed probes) carry the previous values forward. */
 	long probes_ok;
 	long probes_fail;
-	long latency_ms;   /* last successful NIP-11 fetch, -1 = never */
-	long events_seen;  /* events harvested from this relay (discover) */
-	char last_error[16]; /* "" when the latest probe succeeded, else class */
+	long latency_ms;         /* last successful NIP-11 fetch, -1 = never */
+	long events_seen;        /* events harvested from this relay (discover) */
+	char last_error[16];     /* "" when the latest probe succeeded, else class */
 	nostr_relay_info_t info; /* c-libnostr NIP-11 document */
 	char name[CRAWL_MAX_FIELD];
 	char description[1024];
@@ -440,8 +428,7 @@ struct crawl_meta {
 	char* raw; /* strdup of the fetched document (owned) */
 };
 
-static void crawl_meta_init(struct crawl_meta* m)
-{
+static void crawl_meta_init(struct crawl_meta* m) {
 	memset(m, 0, sizeof(*m));
 	nostr_relay_info_init(&m->info);
 	m->info.name = m->name;
@@ -452,9 +439,9 @@ static void crawl_meta_init(struct crawl_meta* m)
 	m->info.version = m->version;
 }
 
-static void crawl_meta_free(struct crawl_meta* m)
-{
-	if (!m) return;
+static void crawl_meta_free(struct crawl_meta* m) {
+	if (!m)
+		return;
 	nostr_relay_info_free(&m->info);
 	free(m->raw);
 }
@@ -463,8 +450,7 @@ static void crawl_meta_free(struct crawl_meta* m)
  * NOTE: this vendored jsmn (repo/fsrepo/jsmn) gives key strings size=1
  * (a key carries its value) and object size = pair count — so no object
  * doubling here; walk `size` child subtrees for both objects and arrays. */
-static int crawl_tok_skip(const jsmntok_t* t, int idx, int ntok)
-{
+static int crawl_tok_skip(const jsmntok_t* t, int idx, int ntok) {
 	if (idx >= ntok)
 		return 0;
 	int children = t[idx].size;
@@ -481,8 +467,7 @@ static int crawl_tok_skip(const jsmntok_t* t, int idx, int ntok)
 }
 
 /* parse, growing the token buffer until jsmn stops asking for more */
-static int crawl_json_parse(const char* js, size_t len, jsmntok_t** toks_out, int* ntok_out)
-{
+static int crawl_json_parse(const char* js, size_t len, jsmntok_t** toks_out, int* ntok_out) {
 	size_t cap = 64;
 	for (;;) {
 		jsmntok_t* toks = malloc(cap * sizeof(jsmntok_t));
@@ -505,8 +490,7 @@ static int crawl_json_parse(const char* js, size_t len, jsmntok_t** toks_out, in
 
 /* copy a string token with the common JSON escapes decoded */
 static int crawl_tok_str(const char* js, const jsmntok_t* t, int idx,
-                         char* out, size_t out_size)
-{
+                         char* out, size_t out_size) {
 	if (idx < 0 || out_size == 0)
 		return 0;
 	const char* s = js + t[idx].start;
@@ -516,15 +500,33 @@ static int crawl_tok_str(const char* js, const jsmntok_t* t, int idx,
 		if (*s == '\\' && s + 1 < end) {
 			s++;
 			switch (*s) {
-			case '"': out[o++] = '"'; break;
-			case '\\': out[o++] = '\\'; break;
-			case '/': out[o++] = '/'; break;
-			case 'b': out[o++] = '\b'; break;
-			case 'f': out[o++] = '\f'; break;
-			case 'n': out[o++] = '\n'; break;
-			case 'r': out[o++] = '\r'; break;
-			case 't': out[o++] = '\t'; break;
-			default: out[o++] = *s; break; /* \uXXXX and unknown: verbatim */
+			case '"':
+				out[o++] = '"';
+				break;
+			case '\\':
+				out[o++] = '\\';
+				break;
+			case '/':
+				out[o++] = '/';
+				break;
+			case 'b':
+				out[o++] = '\b';
+				break;
+			case 'f':
+				out[o++] = '\f';
+				break;
+			case 'n':
+				out[o++] = '\n';
+				break;
+			case 'r':
+				out[o++] = '\r';
+				break;
+			case 't':
+				out[o++] = '\t';
+				break;
+			default:
+				out[o++] = *s;
+				break; /* \uXXXX and unknown: verbatim */
 			}
 			s++;
 		} else {
@@ -537,8 +539,7 @@ static int crawl_tok_str(const char* js, const jsmntok_t* t, int idx,
 
 /* fill m->info (c-libnostr document) + fixed field buffers from the raw
  * NIP-11 JSON; needs at least one recognized field to accept the document */
-static int crawl_parse_nip11(struct crawl_meta* m)
-{
+static int crawl_parse_nip11(struct crawl_meta* m) {
 	jsmntok_t* toks = NULL;
 	int ntok = 0;
 	if (!crawl_json_parse(m->raw, strlen(m->raw), &toks, &ntok))
@@ -605,20 +606,41 @@ static int crawl_parse_nip11(struct crawl_meta* m)
 /* ------------------------------------------------------------------ */
 
 /* escape a string for embedding in a JSON record */
-static size_t crawl_json_escape(const char* in, char* out, size_t out_size)
-{
+static size_t crawl_json_escape(const char* in, char* out, size_t out_size) {
 	size_t o = 0;
 	for (const char* s = in; *s && o + 3 < out_size; s++) {
 		unsigned char c = (unsigned char)*s;
 		switch (c) {
-		case '"': out[o++] = '\\'; out[o++] = '"'; break;
-		case '\\': out[o++] = '\\'; out[o++] = '\\'; break;
-		case '\b': out[o++] = '\\'; out[o++] = 'b'; break;
-		case '\f': out[o++] = '\\'; out[o++] = 'f'; break;
-		case '\n': out[o++] = '\\'; out[o++] = 'n'; break;
-		case '\r': out[o++] = '\\'; out[o++] = 'r'; break;
-		case '\t': out[o++] = '\\'; out[o++] = 't'; break;
-		default: out[o++] = (char)c;
+		case '"':
+			out[o++] = '\\';
+			out[o++] = '"';
+			break;
+		case '\\':
+			out[o++] = '\\';
+			out[o++] = '\\';
+			break;
+		case '\b':
+			out[o++] = '\\';
+			out[o++] = 'b';
+			break;
+		case '\f':
+			out[o++] = '\\';
+			out[o++] = 'f';
+			break;
+		case '\n':
+			out[o++] = '\\';
+			out[o++] = 'n';
+			break;
+		case '\r':
+			out[o++] = '\\';
+			out[o++] = 'r';
+			break;
+		case '\t':
+			out[o++] = '\\';
+			out[o++] = 't';
+			break;
+		default:
+			out[o++] = (char)c;
 		}
 	}
 	out[o] = '\0';
@@ -626,8 +648,7 @@ static size_t crawl_json_escape(const char* in, char* out, size_t out_size)
 }
 
 /* build the persisted record: parsed fields + the raw NIP-11 document */
-static char* crawl_record_build(const struct crawl_meta* m, size_t* out_len)
-{
+static char* crawl_record_build(const struct crawl_meta* m, size_t* out_len) {
 	char e_url[CRAWL_MAX_URL * 2], e_name[CRAWL_MAX_FIELD * 2], e_pubkey[256];
 	char e_contact[640], e_software[512], e_version[256], e_from[CRAWL_MAX_URL * 2];
 	crawl_json_escape(m->url, e_url, sizeof(e_url));
@@ -674,8 +695,7 @@ struct crawl_db {
 	char path[1024];
 };
 
-static int crawl_mkdir_p(const char* dir)
-{
+static int crawl_mkdir_p(const char* dir) {
 	char tmp[1024];
 	snprintf(tmp, sizeof(tmp), "%s", dir);
 	for (char* p = tmp + 1; *p; p++) {
@@ -693,8 +713,7 @@ static int crawl_mkdir_p(const char* dir)
 
 /* open (and optionally create) the catalog at <repo>/nostr/crawl; env
  * configuration mirrors repo/fsrepo/lmdb_datastore.c */
-static int crawl_db_open(const char* repo_path, int create, struct crawl_db* db)
-{
+static int crawl_db_open(const char* repo_path, int create, struct crawl_db* db) {
 	memset(db, 0, sizeof(*db));
 	snprintf(db->path, sizeof(db->path), "%s/nostr/crawl", repo_path);
 	if (!crawl_mkdir_p(db->path)) {
@@ -730,8 +749,7 @@ static int crawl_db_open(const char* repo_path, int create, struct crawl_db* db)
 	return 1;
 }
 
-static void crawl_db_close(struct crawl_db* db)
-{
+static void crawl_db_close(struct crawl_db* db) {
 	if (db->env)
 		mdb_env_close(db->env);
 	db->env = NULL;
@@ -739,10 +757,9 @@ static void crawl_db_close(struct crawl_db* db)
 
 /* raw put: plain put overwrites in place — re-crawls are idempotent */
 static int crawl_db_put_key(struct crawl_db* db, const char* key, size_t key_len,
-                            const char* val, size_t val_len)
-{
-	MDB_val k = { key_len, (void*)key };
-	MDB_val v = { val_len, (void*)val };
+                            const char* val, size_t val_len) {
+	MDB_val k = {key_len, (void*)key};
+	MDB_val v = {val_len, (void*)val};
 	MDB_txn* txn = NULL;
 	if (mdb_txn_begin(db->env, NULL, 0, &txn) != MDB_SUCCESS)
 		return 0;
@@ -763,14 +780,13 @@ static int crawl_record_fetched_at(const char* rec, const jsmntok_t* toks, int n
 static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len);
 
 /* direct get of one catalog record (malloc'd, NUL-terminated) */
-static int crawl_db_get(struct crawl_db* db, const char* url, char** out, size_t* out_len)
-{
+static int crawl_db_get(struct crawl_db* db, const char* url, char** out, size_t* out_len) {
 	char key[sizeof(CRAWL_KEY_PREFIX) + CRAWL_MAX_URL];
 	snprintf(key, sizeof(key), "%s%s", CRAWL_KEY_PREFIX, url);
 	MDB_txn* txn = NULL;
 	if (mdb_txn_begin(db->env, NULL, MDB_RDONLY, &txn) != MDB_SUCCESS)
 		return 0;
-	MDB_val k = { strlen(key), key }, v;
+	MDB_val k = {strlen(key), key}, v;
 	int rc = mdb_get(txn, db->dbi, &k, &v);
 	if (rc != MDB_SUCCESS) {
 		mdb_txn_abort(txn);
@@ -791,8 +807,7 @@ static int crawl_db_get(struct crawl_db* db, const char* url, char** out, size_t
 
 /* numeric record field, 0 when absent (records are machine-written) */
 static long crawl_record_long(const char* rec, const jsmntok_t* toks, int ntok,
-                              int obj, const char* field)
-{
+                              int obj, const char* field) {
 	int i = obj + 1;
 	while (i < ntok) {
 		if (toks[i].type != JSMN_STRING)
@@ -813,8 +828,7 @@ static long crawl_record_long(const char* rec, const jsmntok_t* toks, int ntok,
 }
 
 /* extract the raw embedded NIP-11 document (any JSON value) */
-static char* crawl_record_raw(const char* rec, const jsmntok_t* toks, int ntok, int obj)
-{
+static char* crawl_record_raw(const char* rec, const jsmntok_t* toks, int ntok, int obj) {
 	int i = obj + 1;
 	while (i < ntok) {
 		if (toks[i].type != JSMN_STRING)
@@ -840,8 +854,7 @@ static char* crawl_record_raw(const char* rec, const jsmntok_t* toks, int ntok, 
 
 /* load a record back into meta (document fields + scores + raw) so
  * re-crawls and failed probes can upsert without losing history */
-static int crawl_db_load_meta(struct crawl_db* db, const char* url, struct crawl_meta* m)
-{
+static int crawl_db_load_meta(struct crawl_db* db, const char* url, struct crawl_meta* m) {
 	char* rec = NULL;
 	size_t len = 0;
 	if (!crawl_db_get(db, url, &rec, &len))
@@ -878,8 +891,7 @@ static int crawl_db_load_meta(struct crawl_db* db, const char* url, struct crawl
 
 /* upsert a failed probe: bump probes_fail, stamp the attempt + classified
  * error, keep the last good document; creates a minimal record when new */
-static void crawl_score_probe_fail(struct crawl_db* db, const char* url, const char* err)
-{
+static void crawl_score_probe_fail(struct crawl_db* db, const char* url, const char* err) {
 	struct crawl_meta m;
 	crawl_meta_init(&m);
 	if (!crawl_db_load_meta(db, url, &m)) {
@@ -901,8 +913,7 @@ static void crawl_score_probe_fail(struct crawl_db* db, const char* url, const c
 }
 
 /* catalog record put under the crawl/relay/ keyspace */
-static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len)
-{
+static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, size_t rec_len) {
 	char key[CRAWL_MAX_URL + 16];
 	size_t key_len = (size_t)snprintf(key, sizeof(key), "%s%s", CRAWL_KEY_PREFIX, url);
 	return crawl_db_put_key(db, key, key_len, rec, rec_len);
@@ -910,8 +921,7 @@ static int crawl_db_put(struct crawl_db* db, const char* url, const char* rec, s
 
 /* collect the catalog's relay URLs (prefix stripped) into a list — used by
  * discovery to skip candidates we already know about */
-static int crawl_db_load_urls(struct crawl_db* db, struct crawl_urls* urls)
-{
+static int crawl_db_load_urls(struct crawl_db* db, struct crawl_urls* urls) {
 	MDB_txn* txn = NULL;
 	MDB_cursor* cur = NULL;
 	size_t prefix_len = strlen(CRAWL_KEY_PREFIX);
@@ -961,8 +971,7 @@ struct crawl_rows {
 	size_t cap;
 };
 
-static void crawl_rows_free(struct crawl_rows* r)
-{
+static void crawl_rows_free(struct crawl_rows* r) {
 	for (size_t i = 0; i < r->count; i++) {
 		free(r->url[i]);
 		free(r->software[i]);
@@ -988,39 +997,48 @@ static int crawl_rows_add(struct crawl_rows* r, const char* url,
                           const char* from, const char* last_error,
                           int64_t fetched_at,
                           long probes_ok, long probes_fail, long latency_ms,
-                          long events_seen)
-{
+                          long events_seen) {
 	if (r->count == r->cap) {
 		size_t ncap = r->cap ? r->cap * 2 : 16;
 		char** nurl = realloc(r->url, ncap * sizeof(char*));
-		if (!nurl) return 0;
+		if (!nurl)
+			return 0;
 		r->url = nurl;
 		char** nsw = realloc(r->software, ncap * sizeof(char*));
-		if (!nsw) return 0;
+		if (!nsw)
+			return 0;
 		r->software = nsw;
 		char** nname = realloc(r->name, ncap * sizeof(char*));
-		if (!nname) return 0;
+		if (!nname)
+			return 0;
 		r->name = nname;
 		char** nfrom = realloc(r->from, ncap * sizeof(char*));
-		if (!nfrom) return 0;
+		if (!nfrom)
+			return 0;
 		r->from = nfrom;
 		char** nerr = realloc(r->last_error, ncap * sizeof(char*));
-		if (!nerr) return 0;
+		if (!nerr)
+			return 0;
 		r->last_error = nerr;
 		int64_t* nft = realloc(r->fetched_at, ncap * sizeof(int64_t));
-		if (!nft) return 0;
+		if (!nft)
+			return 0;
 		r->fetched_at = nft;
 		long* npo = realloc(r->probes_ok, ncap * sizeof(long));
-		if (!npo) return 0;
+		if (!npo)
+			return 0;
 		r->probes_ok = npo;
 		long* npf = realloc(r->probes_fail, ncap * sizeof(long));
-		if (!npf) return 0;
+		if (!npf)
+			return 0;
 		r->probes_fail = npf;
 		long* nlat = realloc(r->latency_ms, ncap * sizeof(long));
-		if (!nlat) return 0;
+		if (!nlat)
+			return 0;
 		r->latency_ms = nlat;
 		long* nev = realloc(r->events_seen, ncap * sizeof(long));
-		if (!nev) return 0;
+		if (!nev)
+			return 0;
 		r->events_seen = nev;
 		r->cap = ncap;
 	}
@@ -1043,8 +1061,7 @@ static int crawl_rows_add(struct crawl_rows* r, const char* url,
 
 /* extract one field from a stored record JSON object; empty string when absent */
 static void crawl_record_field(const char* rec, const jsmntok_t* toks, int ntok,
-                               int obj, const char* field, char* out, size_t out_size)
-{
+                               int obj, const char* field, char* out, size_t out_size) {
 	out[0] = '\0';
 	int i = obj + 1;
 	while (i < ntok) {
@@ -1063,8 +1080,7 @@ static void crawl_record_field(const char* rec, const jsmntok_t* toks, int ntok,
 	}
 }
 
-static int crawl_record_fetched_at(const char* rec, const jsmntok_t* toks, int ntok, int obj)
-{
+static int crawl_record_fetched_at(const char* rec, const jsmntok_t* toks, int ntok, int obj) {
 	int i = obj + 1;
 	while (i < ntok) {
 		if (toks[i].type != JSMN_STRING)
@@ -1085,8 +1101,7 @@ static int crawl_record_fetched_at(const char* rec, const jsmntok_t* toks, int n
 }
 
 /* scan the crawl/relay/ prefix into rows, sorted by key (LMDB order) */
-static int crawl_db_load_rows(struct crawl_db* db, struct crawl_rows* rows)
-{
+static int crawl_db_load_rows(struct crawl_db* db, struct crawl_rows* rows) {
 	MDB_txn* txn = NULL;
 	MDB_cursor* cur = NULL;
 	if (mdb_txn_begin(db->env, NULL, MDB_RDONLY, &txn) != MDB_SUCCESS)
@@ -1138,14 +1153,14 @@ static int crawl_db_load_rows(struct crawl_db* db, struct crawl_rows* rows)
 }
 
 /* human-readable age: "5s" / "3m" / "2h" / "4d" */
-static void crawl_age_str(int64_t fetched_at, time_t now, char* out, size_t out_size)
-{
+static void crawl_age_str(int64_t fetched_at, time_t now, char* out, size_t out_size) {
 	if (fetched_at <= 0) {
 		snprintf(out, out_size, "-");
 		return;
 	}
 	long long dt = (long long)now - (long long)fetched_at;
-	if (dt < 0) dt = 0;
+	if (dt < 0)
+		dt = 0;
 	if (dt < 60)
 		snprintf(out, out_size, "%llds", dt);
 	else if (dt < 3600)
@@ -1157,17 +1172,26 @@ static void crawl_age_str(int64_t fetched_at, time_t now, char* out, size_t out_
 }
 
 /* two-pass renderer — column widths fit the widest value, nothing truncated */
-static void crawl_rows_render(const struct crawl_rows* rows)
-{
+static void crawl_rows_render(const struct crawl_rows* rows) {
 	size_t w_url = strlen("RELAY"), w_sw = strlen("SOFTWARE"), w_name = strlen("NAME");
 	size_t w_from = strlen("DISCOVERED-FROM"), w_probe = strlen("PROBE");
 	for (size_t i = 0; i < rows->count; i++) {
 		size_t l;
-		l = strlen(rows->url[i]); if (l > w_url) w_url = l;
-		l = strlen(rows->software[i]); if (l > w_sw) w_sw = l;
-		l = strlen(rows->name[i]); if (l > w_name) w_name = l;
-		l = strlen(rows->from[i]); if (l > w_from) w_from = l;
-		l = strlen(rows->last_error[i]); if (l > w_probe) w_probe = l;
+		l = strlen(rows->url[i]);
+		if (l > w_url)
+			w_url = l;
+		l = strlen(rows->software[i]);
+		if (l > w_sw)
+			w_sw = l;
+		l = strlen(rows->name[i]);
+		if (l > w_name)
+			w_name = l;
+		l = strlen(rows->from[i]);
+		if (l > w_from)
+			w_from = l;
+		l = strlen(rows->last_error[i]);
+		if (l > w_probe)
+			w_probe = l;
 	}
 	printf("%-4s %-*s %-*s %-*s %-*s %-5s %-6s %-6s %-.*s %s\n", "NR",
 	       (int)w_url, "RELAY", (int)w_sw, "SOFTWARE",
@@ -1185,9 +1209,7 @@ static void crawl_rows_render(const struct crawl_rows* rows)
 			snprintf(lat, sizeof(lat), "%ld", rows->latency_ms[i]);
 		else
 			snprintf(lat, sizeof(lat), "-");
-		const char* probe = rows->last_error[i][0] != '\0'
-		                        ? rows->last_error[i]
-		                        : (rows->probes_ok[i] > 0 ? "ok" : "-");
+		const char* probe = rows->last_error[i][0] != '\0' ? rows->last_error[i] : (rows->probes_ok[i] > 0 ? "ok" : "-");
 		printf("%-4zu %-*s %-*s %-*s %-*s %-5s %-6s %-6ld %-.*s %s\n", i + 1,
 		       (int)w_url, rows->url[i][0] ? rows->url[i] : "-",
 		       (int)w_sw, rows->software[i][0] ? rows->software[i] : "-",
@@ -1197,8 +1219,7 @@ static void crawl_rows_render(const struct crawl_rows* rows)
 	}
 }
 
-static int crawl_render_db(struct crawl_db* db)
-{
+static int crawl_render_db(struct crawl_db* db) {
 	struct crawl_rows rows = {0};
 	if (!crawl_db_load_rows(db, &rows)) {
 		fprintf(stderr, "crawl: failed to read catalog at %s\n", db->path);
@@ -1221,8 +1242,7 @@ static int crawl_render_db(struct crawl_db* db)
  * occasionally carry raw UTF-8 or mojibake ("relaÃ§Ã£o.0xchat.com") that
  * getaddrinfo can never resolve. Ports must be numeric 1..65535 and any
  * path/query printable ASCII. */
-static int crawl_valid_relay_host(const char* url)
-{
+static int crawl_valid_relay_host(const char* url) {
 	const char* p = strstr(url, "://");
 	if (p == NULL)
 		return 0;
@@ -1297,8 +1317,7 @@ static int crawl_valid_relay_host(const char* url)
 /* normalize an r-tag value into a canonical relay URL: trim whitespace,
  * tolerate scheme-relative "//host", upgrade bare hosts to wss://, and
  * strip trailing slashes ("wss://host/" == "wss://host" for dedupe) */
-static int crawl_normalize_url(const char* in, char* out, size_t out_size)
-{
+static int crawl_normalize_url(const char* in, char* out, size_t out_size) {
 	while (isspace((unsigned char)*in))
 		in++;
 	if (*in == '\0' || strlen(in) >= out_size)
@@ -1331,8 +1350,7 @@ static int crawl_normalize_url(const char* in, char* out, size_t out_size)
 	return out[0] != '\0';
 }
 
-static int crawl_urls_contains(const struct crawl_urls* l, const char* needle)
-{
+static int crawl_urls_contains(const struct crawl_urls* l, const char* needle) {
 	for (size_t i = 0; i < l->count; i++) {
 		if (strcmp(l->items[i], needle) == 0)
 			return 1;
@@ -1344,8 +1362,7 @@ static int crawl_urls_contains(const struct crawl_urls* l, const char* needle)
  * ("- wss://..."), CSV ("wss://...,..."), bare hosts ("nos.lol"), strips
  * comments/quotes, upgrades bare hosts to wss://, and skips private/CGNAT
  * IPv4 relay hosts. Returns 1 with a canonical dedupable URL in out. */
-int crawl_parse_relay_line(const char* line, char* out, size_t out_size)
-{
+int crawl_parse_relay_line(const char* line, char* out, size_t out_size) {
 	if (line == NULL || out == NULL || out_size == 0)
 		return 0;
 	while (isspace((unsigned char)*line))
@@ -1398,8 +1415,7 @@ int crawl_parse_relay_line(const char* line, char* out, size_t out_size)
 	return 1;
 }
 
-static size_t crawl_fetch_online_list(const char* url, struct crawl_urls* out)
-{
+static size_t crawl_fetch_online_list(const char* url, struct crawl_urls* out) {
 	struct crawl_fetch f;
 	memset(&f, 0, sizeof(f));
 	CURL* curl = curl_easy_init();
@@ -1440,8 +1456,7 @@ static size_t crawl_fetch_online_list(const char* url, struct crawl_urls* out)
 
 #define CRAWL_SEEDER_MAX_URLS 4096
 
-static int crawl_seed_candidate(const struct crawl_urls* acc, const char* raw, int allow_bare)
-{
+static int crawl_seed_candidate(const struct crawl_urls* acc, const char* raw, int allow_bare) {
 	if (raw == NULL || acc->count >= CRAWL_SEEDER_MAX_URLS)
 		return 0;
 	while (isspace((unsigned char)*raw))
@@ -1475,8 +1490,7 @@ static int crawl_seed_candidate(const struct crawl_urls* acc, const char* raw, i
 	return crawl_urls_add((struct crawl_urls*)acc, norm);
 }
 
-static int crawl_seed_subtree_end(const jsmntok_t* toks, int ntok, int idx)
-{
+static int crawl_seed_subtree_end(const jsmntok_t* toks, int ntok, int idx) {
 	int end = idx + 1;
 	while (end < ntok && toks[end].start < toks[idx].end)
 		end++;
@@ -1487,8 +1501,7 @@ static int crawl_seed_subtree_end(const jsmntok_t* toks, int ntok, int idx)
  * relays.json ("relays":[{"url":...}]), NIP-65/66 events (["r"|"d", url]
  * tags), {"relays":{"wss://...":{...}}}, and flat {"urls":[...]}. */
 static void crawl_seed_walk_json(const char* js, const jsmntok_t* toks, int ntok,
-                                 struct crawl_urls* acc)
-{
+                                 struct crawl_urls* acc) {
 	if (ntok < 1 || acc->count >= CRAWL_SEEDER_MAX_URLS)
 		return;
 	if (toks[0].type == JSMN_ARRAY) {
@@ -1526,7 +1539,8 @@ static void crawl_seed_walk_json(const char* js, const jsmntok_t* toks, int ntok
 		int v = i + 1;
 		int vend = crawl_seed_subtree_end(toks, ntok, v);
 		if ((strcmp(key, "url") == 0 || strcmp(key, "relay") == 0 ||
-		     strcmp(key, "relay_url") == 0) && toks[v].type == JSMN_STRING) {
+		     strcmp(key, "relay_url") == 0) &&
+		    toks[v].type == JSMN_STRING) {
 			char val[CRAWL_MAX_URL];
 			crawl_tok_str(js, toks, v, val, sizeof(val));
 			crawl_seed_candidate(acc, val, 1);
@@ -1562,8 +1576,7 @@ static void crawl_seed_walk_json(const char* js, const jsmntok_t* toks, int ntok
 	}
 }
 
-int ipfs_nostr_crawl_parse_seed_text(const char* text, size_t len, char*** out_urls, size_t* out_count)
-{
+int ipfs_nostr_crawl_parse_seed_text(const char* text, size_t len, char*** out_urls, size_t* out_count) {
 	if (out_urls == NULL || out_count == NULL)
 		return 0;
 	*out_urls = NULL;
@@ -1606,8 +1619,7 @@ int ipfs_nostr_crawl_parse_seed_text(const char* text, size_t len, char*** out_u
 	return 1;
 }
 
-void ipfs_nostr_crawl_free_string_list(char** urls, size_t count)
-{
+void ipfs_nostr_crawl_free_string_list(char** urls, size_t count) {
 	if (urls == NULL)
 		return;
 	for (size_t i = 0; i < count; i++)
@@ -1615,8 +1627,7 @@ void ipfs_nostr_crawl_free_string_list(char** urls, size_t count)
 	free(urls);
 }
 
-static void crawl_seeder_event_cb(const char* event_json, void* vctx)
-{
+static void crawl_seeder_event_cb(const char* event_json, void* vctx) {
 	struct crawl_urls* acc = vctx;
 	char** urls = NULL;
 	size_t count = 0;
@@ -1629,8 +1640,7 @@ static void crawl_seeder_event_cb(const char* event_json, void* vctx)
 	ipfs_nostr_crawl_free_string_list(urls, count);
 }
 
-int ipfs_nostr_crawl_fetch_seeder(const char* source, char*** out_urls, size_t* out_count)
-{
+int ipfs_nostr_crawl_fetch_seeder(const char* source, char*** out_urls, size_t* out_count) {
 	if (source == NULL || out_urls == NULL || out_count == NULL)
 		return 0;
 	*out_urls = NULL;
@@ -1639,8 +1649,8 @@ int ipfs_nostr_crawl_fetch_seeder(const char* source, char*** out_urls, size_t* 
 	if (strncmp(source, "ws://", 5) == 0 || strncmp(source, "wss://", 6) == 0) {
 		struct crawl_urls acc = {0};
 		int got = ipfs_nostr_relay_query(
-		    source, "{\"kinds\":[10002,30166,10166],\"limit\":200}",
-		    crawl_seeder_event_cb, &acc, 30);
+		        source, "{\"kinds\":[10002,30166,10166],\"limit\":200}",
+		        crawl_seeder_event_cb, &acc, 30);
 		if (got < 0) {
 			fprintf(stderr, "crawl: seeder %s query failed\n", source);
 			crawl_urls_free(&acc);
@@ -1733,8 +1743,7 @@ int ipfs_nostr_crawl_fetch_seeder(const char* source, char*** out_urls, size_t* 
 static int crawl_load_bootstrap(const char* repo_path, const char* relays_file,
                                 int fetch_online, struct crawl_urls* out,
                                 size_t* n_seeds, size_t* n_online, size_t* n_catalog,
-                                const char* const* seeders, int nseeders, size_t* n_seeder)
-{
+                                const char* const* seeders, int nseeders, size_t* n_seeder) {
 	struct crawl_urls seeds = {0}, online = {0}, catalog = {0}, seeder_urls = {0};
 	char line[1024], norm[CRAWL_MAX_URL];
 
@@ -1812,10 +1821,14 @@ static int crawl_load_bootstrap(const char* repo_path, const char* relays_file,
 		if (!crawl_urls_contains(out, catalog.items[i]))
 			crawl_urls_add(out, catalog.items[i]);
 
-	if (n_seeds) *n_seeds = seeds.count;
-	if (n_online) *n_online = online.count;
-	if (n_catalog) *n_catalog = catalog.count;
-	if (n_seeder) *n_seeder = seeder_urls.count;
+	if (n_seeds)
+		*n_seeds = seeds.count;
+	if (n_online)
+		*n_online = online.count;
+	if (n_catalog)
+		*n_catalog = catalog.count;
+	if (n_seeder)
+		*n_seeder = seeder_urls.count;
 	crawl_urls_free(&seeds);
 	crawl_urls_free(&online);
 	crawl_urls_free(&catalog);
@@ -1831,8 +1844,7 @@ struct crawl_candidates {
 	size_t cap;
 };
 
-static void crawl_candidates_free(struct crawl_candidates* c)
-{
+static void crawl_candidates_free(struct crawl_candidates* c) {
 	for (size_t i = 0; i < c->count; i++) {
 		free(c->url[i]);
 		free(c->from[i]);
@@ -1842,8 +1854,7 @@ static void crawl_candidates_free(struct crawl_candidates* c)
 	memset(c, 0, sizeof(*c));
 }
 
-static int crawl_candidates_contains(const struct crawl_candidates* c, const char* url)
-{
+static int crawl_candidates_contains(const struct crawl_candidates* c, const char* url) {
 	for (size_t i = 0; i < c->count; i++) {
 		if (strcmp(c->url[i], url) == 0)
 			return 1;
@@ -1851,15 +1862,16 @@ static int crawl_candidates_contains(const struct crawl_candidates* c, const cha
 	return 0;
 }
 
-static int crawl_candidates_add(struct crawl_candidates* c, const char* url, const char* from)
-{
+static int crawl_candidates_add(struct crawl_candidates* c, const char* url, const char* from) {
 	if (c->count == c->cap) {
 		size_t ncap = c->cap ? c->cap * 2 : 16;
 		char** nurl = realloc(c->url, ncap * sizeof(char*));
-		if (!nurl) return 0;
+		if (!nurl)
+			return 0;
 		c->url = nurl;
 		char** nfrom = realloc(c->from, ncap * sizeof(char*));
-		if (!nfrom) return 0;
+		if (!nfrom)
+			return 0;
 		c->from = nfrom;
 		c->cap = ncap;
 	}
@@ -1881,8 +1893,7 @@ struct crawl_provenance {
 	size_t cap;
 };
 
-static void crawl_provenance_free(struct crawl_provenance* p)
-{
+static void crawl_provenance_free(struct crawl_provenance* p) {
 	for (size_t i = 0; i < p->count; i++) {
 		free(p->id[i]);
 		free(p->relay[i]);
@@ -1892,15 +1903,16 @@ static void crawl_provenance_free(struct crawl_provenance* p)
 	memset(p, 0, sizeof(*p));
 }
 
-static int crawl_provenance_add(struct crawl_provenance* p, const char* id, const char* relay)
-{
+static int crawl_provenance_add(struct crawl_provenance* p, const char* id, const char* relay) {
 	if (p->count == p->cap) {
 		size_t ncap = p->cap ? p->cap * 2 : 64;
 		char** nid = realloc(p->id, ncap * sizeof(char*));
-		if (!nid) return 0;
+		if (!nid)
+			return 0;
 		p->id = nid;
 		char** nrelay = realloc(p->relay, ncap * sizeof(char*));
-		if (!nrelay) return 0;
+		if (!nrelay)
+			return 0;
 		p->relay = nrelay;
 		p->cap = ncap;
 	}
@@ -1914,8 +1926,7 @@ static int crawl_provenance_add(struct crawl_provenance* p, const char* id, cons
 
 /* flush collected provenance into the catalog; duplicates from earlier
  * runs overwrite with the same first-seen value (idempotent) */
-static void crawl_provenance_flush(struct crawl_provenance* p, struct crawl_db* db)
-{
+static void crawl_provenance_flush(struct crawl_provenance* p, struct crawl_db* db) {
 	char key[96];
 	for (size_t i = 0; i < p->count; i++) {
 		size_t key_len = (size_t)snprintf(key, sizeof(key),
@@ -1929,7 +1940,7 @@ struct crawl_harvest {
 	const struct crawl_urls* current; /* normalized query set — excluded */
 	const struct crawl_urls* catalog; /* normalized catalog URLs — excluded */
 	const struct crawl_urls* shitlist;
-	struct NostrStore* store;         /* NULL = ingest disabled (--no-ingest) */
+	struct NostrStore* store; /* NULL = ingest disabled (--no-ingest) */
 	struct crawl_provenance provenance;
 	pthread_mutex_t lock; /* callback fires from pool threads */
 	unsigned long events;
@@ -1937,15 +1948,14 @@ struct crawl_harvest {
 	unsigned long rejected_dup;
 	unsigned long rejected_shit;
 	unsigned long rejected_bad;
-	unsigned long ingested;      /* store_put returned 1 (new) */
-	unsigned long ingest_dupes;  /* store_put returned 2 (already known) */
+	unsigned long ingested;       /* store_put returned 1 (new) */
+	unsigned long ingest_dupes;   /* store_put returned 2 (already known) */
 	unsigned long ingest_invalid; /* store_put returned 0 (bad sig/id) */
 	unsigned long ingest_too_big;
 };
 
 /* one r-tag value: normalize, filter, dedupe, collect */
-static void crawl_harvest_r(struct crawl_harvest* h, const char* from, const char* raw)
-{
+static void crawl_harvest_r(struct crawl_harvest* h, const char* from, const char* raw) {
 	char norm[CRAWL_MAX_URL];
 	if (!crawl_normalize_url(raw, norm, sizeof(norm))) {
 		h->rejected_bad++;
@@ -1973,8 +1983,7 @@ static void crawl_harvest_r(struct crawl_harvest* h, const char* from, const cha
  * r-tags may carry a "read"/"write" marker — element [1] is the URL, the
  * rest is ignored (docs/PLAN_NOSTR_CRAWLER.md phase 2) */
 static void crawl_harvest_event(struct crawl_harvest* h, const char* from,
-                                const char* event_json)
-{
+                                const char* event_json) {
 	jsmntok_t* toks = NULL;
 	int ntok = 0;
 	if (!crawl_json_parse(event_json, strlen(event_json), &toks, &ntok) ||
@@ -2051,15 +2060,13 @@ struct crawl_query_job {
 	int result; /* event count, -1 on dial/timeout failure */
 };
 
-static void crawl_query_event_cb(const char* event_json, void* ctx)
-{
+static void crawl_query_event_cb(const char* event_json, void* ctx) {
 	struct crawl_query_job* j = ctx;
 	crawl_harvest_event(j->h, j->url, event_json);
 }
 
 /* one thread-pool work item: streaming REQ harvest on one relay */
-static void crawl_query_one(void* arg)
-{
+static void crawl_query_one(void* arg) {
 	struct crawl_query_job* j = arg;
 	DBG_SCOPE("crawl", "harvest %s: REQ %s\n", j->url, j->filter);
 	j->result = ipfs_nostr_relay_query(j->url, j->filter, crawl_query_event_cb, j, 30);
@@ -2082,8 +2089,7 @@ int ipfs_nostr_crawl_run(const char* repo_path,
                          int* out_ok,
                          int* out_total,
                          const char* const* seeders,
-                         int nseeders)
-{
+                         int nseeders) {
 	struct crawl_urls relays = {0}, shitlist = {0}, targets = {0};
 	int stored = 0;
 	size_t n_seeds = 0, n_online = 0, n_catalog = 0, n_seeder = 0;
@@ -2215,13 +2221,14 @@ int ipfs_nostr_crawl_run(const char* repo_path,
 	/* print the persisted catalog (includes entries from previous runs) */
 	int rendered = crawl_render_db(&db);
 	crawl_db_close(&db);
-	if (out_ok) *out_ok = stored;
-	if (out_total) *out_total = (int)total;
+	if (out_ok)
+		*out_ok = stored;
+	if (out_total)
+		*out_total = (int)total;
 	return stored > 0 && rendered;
 }
 
-int ipfs_nostr_crawl_report(const char* repo_path)
-{
+int ipfs_nostr_crawl_report(const char* repo_path) {
 	struct crawl_db db;
 	if (!crawl_db_open(repo_path, 0, &db))
 		return 0;
@@ -2242,8 +2249,7 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
                               int* out_new,
                               int* out_candidates,
                               const char* const* seeders,
-                              int nseeders)
-{
+                              int nseeders) {
 	struct crawl_urls relays = {0}, shitlist = {0}, current = {0};
 	struct crawl_urls catalog = {0}, catalog_raw = {0}, query_set = {0};
 	struct crawl_candidates candidates = {0};
@@ -2349,9 +2355,7 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 		limit = 1000;
 
 	struct crawl_harvest h = {
-		&candidates, &current, &catalog, &shitlist, store, {0},
-		PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, 0
-	};
+	        &candidates, &current, &catalog, &shitlist, store, {0}, PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 	char filter[192];
 	/* 10002 = NIP-65 relay-list metadata (gold source: r-tags ARE relay
 	 * lists); 3/1/6 = ambient r-tags; 30166/10166 = NIP-66 announcements */
@@ -2413,7 +2417,7 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 	crawl_urls_free(&query_set);
 
 	fprintf(stderr, "crawl: harvest: %lu event(s), %lu r-tag(s) → %zu candidate(s) "
-	        "(%lu already known, %lu shitlisted, %lu unusable)\n",
+	                "(%lu already known, %lu shitlisted, %lu unusable)\n",
 	        h.events, h.rtags, candidates.count,
 	        h.rejected_dup, h.rejected_shit, h.rejected_bad);
 
@@ -2424,7 +2428,7 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 		crawl_provenance_flush(&h.provenance, &db);
 	if (store)
 		fprintf(stderr, "crawl: ingest: %lu stored, %lu duplicate(s), %lu invalid, "
-		        "%lu oversized — store holds %zu event(s)\n",
+		                "%lu oversized — store holds %zu event(s)\n",
 		        h.ingested, h.ingest_dupes, h.ingest_invalid, h.ingest_too_big,
 		        ipfs_nostr_store_count(store));
 
@@ -2525,14 +2529,16 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
 		fprintf(stderr, "crawl: %d new relay(s) stored\n", stored);
 	} else {
 		fprintf(stderr, "crawl: nothing new discovered "
-		        "(all r-tags were already known or filtered)\n");
+		                "(all r-tags were already known or filtered)\n");
 	}
 
 	/* print the persisted catalog (now including discovered relays) */
 	int rendered = crawl_render_db(&db);
 	crawl_db_close(&db);
-	if (out_new) *out_new = stored;
-	if (out_candidates) *out_candidates = (int)candidates.count;
+	if (out_new)
+		*out_new = stored;
+	if (out_candidates)
+		*out_candidates = (int)candidates.count;
 	crawl_provenance_free(&h.provenance);
 	if (store)
 		ipfs_nostr_store_free(store);
@@ -2556,8 +2562,7 @@ int ipfs_nostr_crawl_discover(const char* repo_path,
  * hosts and resolution failures yield an empty string. Mutates the
  * process-wide _res retransmission budget (2s/1 retry); the export path
  * is single-threaded CLI use. */
-static int crawl_lookup_asn(const char* url, char* asn, size_t cap)
-{
+static int crawl_lookup_asn(const char* url, char* asn, size_t cap) {
 	if (asn != NULL && cap > 0)
 		asn[0] = '\0';
 	if (url == NULL || asn == NULL || cap < 8)
@@ -2644,8 +2649,7 @@ static int crawl_lookup_asn(const char* url, char* asn, size_t cap)
 /* Catalog JSON: {"generated_at":...,"relays":[...]}. The import/CAR/IPNS
  * machinery lives in the CLI (cmd/ipfs/crawl_export.c) where the node-side
  * headers compile without the c-libnostr include collision. Caller frees. */
-char* ipfs_nostr_crawl_catalog_json(const char* repo_path)
-{
+char* ipfs_nostr_crawl_catalog_json(const char* repo_path) {
 	struct crawl_db db;
 	if (!crawl_db_open(repo_path, 0, &db))
 		return NULL;
