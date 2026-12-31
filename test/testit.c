@@ -65,6 +65,7 @@
 #include "repo/test_repo_lock.h"
 #include "nostr/test_nostr_ipfs_kinds.h"
 #include "nostr/test_nostr_store.h"
+#include "nostr/test_nostr_pip.h"
 #include "nostr/test_negentropy.h"
 #include "nostr/test_asmap.h"
 #include "blocks/test_blockstore_shard.h"
@@ -353,6 +354,7 @@ int build_test_collection() {
 	add_test("test_nostr_ipfs_provider_kind", test_nostr_ipfs_provider_kind, 1);
 	add_test("test_nostr_ipfs_pin_request_kind", test_nostr_ipfs_pin_request_kind, 1);
 	add_test("test_nostr_ipfs_pin_confirm_kind", test_nostr_ipfs_pin_confirm_kind, 1);
+	add_test("test_nostr_pip_event_builders", test_nostr_pip_event_builders, 1);
 	add_test("test_negentropy_sync", test_negentropy_sync, 1);
 	add_test("test_asmap_prefix_and_raw_codec", test_asmap_prefix_and_raw_codec, 1);
 	add_test("test_nostr_crawl_source_parsing", test_nostr_crawl_source_parsing, 3);
