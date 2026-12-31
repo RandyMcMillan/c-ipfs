@@ -696,8 +696,13 @@ static void* ipfs_v2_listen_session_thread(void* arg) {
              * otherwise never see peers that only dialed IN, so a provider
              * could not answer a requester that connected to it (observed:
              * C held A's want with no peerstore entry for A, want never
-             * served). The listener session registry is the way back; the
-             * observed addr is informational. */
+             * served). The listener session registry is the way back.
+             * Do NOT store observed_addr here: getpeername() carries the
+             * peer's EPHEMERAL source port, and prepending it to addr_head
+             * poisons dial candidate lists (dialing 165.22.64.12:59984 gets
+             * ECONNREFUSED ahead of the real listen port 4001). Dialable
+             * listen addrs come from Identify / DHT records; replies to an
+             * inbound-only peer go through ipfs_v2_listen_session_find. */
 			if (local_node->peerstore != NULL) {
 				struct Libp2pPeer* inbound_peer = libp2p_peer_new();
 				if (inbound_peer != NULL) {
@@ -706,18 +711,6 @@ static void* ipfs_v2_listen_session_thread(void* arg) {
 						memcpy(inbound_peer->id, peer_id_str, pid_len);
 						inbound_peer->id_size = pid_len;
 						inbound_peer->connection_type = CONNECTION_TYPE_CONNECTED;
-						if (observed_addr[0] != 0) {
-							struct MultiAddress* obs = multiaddress_new_from_string(observed_addr);
-							if (obs != NULL) {
-								struct Libp2pLinkedList* node = libp2p_utils_linked_list_new();
-								if (node != NULL) {
-									node->item = obs;
-									inbound_peer->addr_head = node;
-								} else {
-									multiaddress_free(obs);
-								}
-							}
-						}
 						libp2p_peerstore_add_peer(local_node->peerstore, inbound_peer);
 						libp2p_peer_free(inbound_peer);
 					} else {
