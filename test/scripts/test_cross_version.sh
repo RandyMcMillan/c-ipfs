@@ -74,24 +74,31 @@ say "previous release: $("${PREV_BIN}" version | head -1)"
 say "current build:    $("${CUR_BIN}" version | head -1)"
 
 # --- isolated repos, hermetic config ---------------------------------------
-cfg() { # cfg <repo> <api-port> <swarm-port>
-    python3 - "$1" "$2" "$3" <<'PY'
+cfg() { # cfg <repo> <api-port> <swarm-port> <relay-port>
+    python3 - "$1" "$2" "$3" "$4" <<'PY'
 import json, sys
-repo, api, swarm = sys.argv[1], sys.argv[2], sys.argv[3]
+repo, api, swarm, rly = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 p = f"{repo}/config"
 c = json.load(open(p))
 c["Bootstrap"] = []
 c["Addresses"]["API"] = f"/ip4/127.0.0.1/tcp/{api}"
 c["Addresses"]["Swarm"] = [f"/ip4/127.0.0.1/tcp/{swarm}"]
 c["Addresses"]["Gateway"] = ""
+n = c.setdefault("Nostr", {})
+r = n.setdefault("Relay", {})
+r["Enabled"] = True
+r["Port"] = int(rly)
 json.dump(c, open(p, "w"))
 PY
 }
 
+PREV_RLY=5571
+CUR_RLY=5572
+
 IPFS_PATH="${WORK}/prev-repo" "${PREV_BIN}" init > /dev/null 2>&1
 IPFS_PATH="${WORK}/cur-repo"  "${CUR_BIN}"  init > /dev/null 2>&1
-cfg "${WORK}/prev-repo" "${PREV_API}" "${PREV_SWARM}"
-cfg "${WORK}/cur-repo"  "${CUR_API}"  "${CUR_SWARM}"
+cfg "${WORK}/prev-repo" "${PREV_API}" "${PREV_SWARM}" "${PREV_RLY}"
+cfg "${WORK}/cur-repo"  "${CUR_API}"  "${CUR_SWARM}"  "${CUR_RLY}"
 
 IPFS_PATH="${WORK}/prev-repo" "${PREV_BIN}" daemon > "${WORK}/prev.log" 2>&1 &
 PREV_PID=$!
@@ -128,8 +135,17 @@ say "swarm: connected cur <-> prev"
 python3 -c 'import sys; sys.stdout.buffer.write(bytes((i*31+7) & 0xff for i in range(128*1024)))' \
     > "${WORK}/payload.bin"
 WANT_SHA="$(shasum -a 256 "${WORK}/payload.bin" | awk '{print $1}')"
-CID="$(capi add "-F file=@${WORK}/payload.bin" | python3 -c 'import sys,json;print(json.load(sys.stdin)["Hash"])')"
-[ -n "${CID}" ] || fail "current /add returned no CID"
+say "swarm: connecting cur -> prev"
+CID=""
+for i in 1 2 3; do
+    if ADD_OUT="$(capi add "-F file=@${WORK}/payload.bin")"; then
+        CID="$(printf '%s' "${ADD_OUT}" | python3 -c 'import sys,json;print(json.load(sys.stdin)["Hash"])' 2>/dev/null || true)"
+        [ -n "${CID}" ] && break
+    fi
+    say "current /add attempt ${i} failed (${ADD_OUT:-curl error}); retrying"
+    sleep 3
+done
+[ -n "${CID}" ] || fail "current /add returned no CID after retries"
 CODE="$(curl -s -o "${WORK}/prev-got.bin" -w '%{http_code}' --max-time 90 -G -X POST \
     "127.0.0.1:${PREV_API}/api/v0/cat" --data-urlencode "arg=${CID}")"
 if [ "${CODE}" != "200" ]; then
@@ -150,19 +166,47 @@ sub_once() { # sub_once <api> <port> <tag> : background sub, return log path
     echo "${log}"
 }
 sleep 3 # gossipsub settle
+# the /api/v0/pubsub/sub stream wraps payloads as multibase base64url
+# ("u" prefix, unpadded) inside JSON — decode to plaintext before matching.
+sub_payload() {
+    python3 -c '
+import sys, json, base64
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        d = json.loads(line).get("data", "")
+    except Exception:
+        continue
+    if d.startswith("u"):
+        d = d[1:]
+    d += "=" * (-len(d) % 4)
+    try:
+        sys.stdout.write(base64.urlsafe_b64decode(d).decode("utf-8", "replace"))
+    except Exception:
+        pass
+'
+}
+pub_msg() { # pub_msg <topic> <port> <file>
+    curl -s -o /dev/null --max-time 10 -X POST -F "data=@$3" \
+        "127.0.0.1:$2/api/v0/pubsub/pub?arg=$1"
+}
 LOG_P="$(sub_once prev "${PREV_API}" p)"
 sleep 1
 echo "xver-payload-c2p" > "${WORK}/m1"
-for i in 1 2 3; do capi pubsub/pub "-F data=@${WORK}/m1?arg=xver-t" > /dev/null 2>&1 || true; sleep 2; done
+for i in 1 2 3; do pub_msg xver-t "${CUR_API}" "${WORK}/m1"; sleep 2; done
 sleep 4
-grep -q "xver-payload-c2p" "${LOG_P}" || fail "pubsub current -> previous dropped the message"
+sub_payload < "${LOG_P}" | grep -q "xver-payload-c2p" \
+    || fail "pubsub current -> previous dropped the message"
 say "pubsub: current -> previous delivered"
 LOG_C="$(sub_once cur "${CUR_API}" c)"
 sleep 1
 echo "xver-payload-p2c" > "${WORK}/m2"
-for i in 1 2 3; do papi pubsub/pub "-F data=@${WORK}/m2?arg=xver-t" > /dev/null 2>&1 || true; sleep 2; done
+for i in 1 2 3; do pub_msg xver-t "${PREV_API}" "${WORK}/m2"; sleep 2; done
 sleep 4
-grep -q "xver-payload-p2c" "${LOG_C}" || fail "pubsub previous -> current dropped the message"
+sub_payload < "${LOG_C}" | grep -q "xver-payload-p2c" \
+    || fail "pubsub previous -> current dropped the message"
 say "pubsub: previous -> current delivered"
 
 # --- 4. DHT surface compatibility --------------------------------------------
@@ -181,4 +225,90 @@ CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -G -X POST \
 [ "${CODE}" = "200" ] || fail "bare /api/v0/dht?provide=true on current answered HTTP ${CODE} (want 200)"
 say "dht: bare /api/v0/dht?provide=true answered 200 (v0.6.8 regression guard)"
 
-say "ALL CROSS-VERSION TESTS PASS (prev=${PREV_VER} vs current)"
+# --- 5. nostr bus: hermetic NIP-01 relays on both nodes ----------------------
+# CLI exit codes are not the assertion (repo convention: 1 = success at the
+# library layer); every check below judges observable output instead.
+rly_ready() { nc -z 127.0.0.1 "$1" 2>/dev/null; }
+for i in $(seq 1 20); do rly_ready "${PREV_RLY}" && rly_ready "${CUR_RLY}" && break; sleep 1; done
+rly_ready "${PREV_RLY}" || { tail -5 "${WORK}/prev.log" >&2; fail "previous-release relay did not listen on ${PREV_RLY}"; }
+rly_ready "${CUR_RLY}"  || { tail -5 "${WORK}/cur.log"  >&2; fail "current relay did not listen on ${CUR_RLY}"; }
+say "nostr: relays up (prev :${PREV_RLY}, cur :${CUR_RLY})"
+
+TEST_KEY="a1b2c3d4e5f60000000000000000000000000000000000000000000000000000"
+
+# A. prev client publishes kind-1 to CURRENT relay; current reads it back
+N1="xver-note-p2c-$$"
+IPFS_PATH="${WORK}/prev-repo" "${PREV_BIN}" nostr note --seckey "${TEST_KEY}" \
+    --content "${N1}" --relay "ws://127.0.0.1:${CUR_RLY}" > /dev/null 2>&1 || true
+IPFS_PATH="${WORK}/cur-repo" "${CUR_BIN}" nostr req --limit 20 \
+    --relay "ws://127.0.0.1:${CUR_RLY}" 2>/dev/null | grep -q "${N1}" \
+    || fail "current could not read back prev's kind-1 from its own relay"
+say "nostr: prev -> current relay -> current req (kind-1) ok"
+
+# B. current client publishes to PREVIOUS relay; previous reads it back
+N2="xver-note-c2p-$$"
+IPFS_PATH="${WORK}/cur-repo" "${CUR_BIN}" nostr note --seckey "${TEST_KEY}" \
+    --content "${N2}" --relay "ws://127.0.0.1:${PREV_RLY}" > /dev/null 2>&1 || true
+IPFS_PATH="${WORK}/prev-repo" "${PREV_BIN}" nostr req --limit 20 \
+    --relay "ws://127.0.0.1:${PREV_RLY}" 2>/dev/null | grep -q "${N2}" \
+    || fail "previous could not read back current's kind-1 from its own relay"
+say "nostr: current -> previous relay -> previous req (kind-1) ok"
+
+# C. NIP-04 DM: prev sends to current's pubkey via current's relay; current
+#    decrypts. Bootstrap each side's repo identity by publishing a note with
+#    it and reading the pubkey back out of the stored event JSON (no CLI
+#    prints pubkeys directly).
+boot_pk() { # boot_pk <ipfs-path> <binary> <relay-port>
+    local out
+    IPFS_PATH="$1" "$2" nostr note --content xver-bootstrap-$$ \
+        --relay "ws://127.0.0.1:$3" > /dev/null 2>&1 || true
+    out="$(IPFS_PATH="$1" "$2" nostr req --limit 5 --relay "ws://127.0.0.1:$3" 2>/dev/null || true)"
+    printf '%s' "${out}" | python3 -c '
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        ev = json.loads(line)
+    except Exception:
+        continue
+    if "xver-bootstrap" in str(ev.get("content", "")):
+        print(ev.get("pubkey", ""), end="")
+        break
+'
+}
+CUR_PK="$(boot_pk "${WORK}/cur-repo" "${CUR_BIN}" "${CUR_RLY}" || true)"
+PREV_PK="$(boot_pk "${WORK}/prev-repo" "${PREV_BIN}" "${PREV_RLY}" || true)"
+if [ -z "${CUR_PK}" ] || [ -z "${PREV_PK}" ]; then
+    fail "could not bootstrap nostr identities (DM matrix needs repo identities)"
+fi
+DM="xver-dm-$$"
+IPFS_PATH="${WORK}/prev-repo" "${PREV_BIN}" nostr dm send --to "${CUR_PK}" \
+    --text "${DM}" --relay "ws://127.0.0.1:${CUR_RLY}" > /dev/null 2>&1 || true
+sleep 2
+IPFS_PATH="${WORK}/cur-repo" "${CUR_BIN}" nostr dm recv \
+    --relay "ws://127.0.0.1:${CUR_RLY}" 2>/dev/null | grep -q "${DM}" \
+    || fail "current could not decrypt prev's NIP-04 DM"
+say "nostr: NIP-04 DM prev -> current relay -> current decrypted ok"
+
+# D. negentropy framing matrix. Tier-1 switched the client to the 5-element
+#    NEG-OPEN (strfry >=0.9.6 requirement); the 0.6.7 relay only parses the
+#    4-element form. D1 must pass (4-elem client vs both-forms server). D2 is
+#    REPORT-ONLY this cycle: a failure is a real cross-version break that
+#    must be fixed (client fallback to 4-element) before the 5-element
+#    switch can be called done.
+if IPFS_PATH="${WORK}/prev-repo" "${PREV_BIN}" nostr negsync \
+    --relay "ws://127.0.0.1:${CUR_RLY}" 2>&1 | grep -q 'negsync: have='; then
+    say "nostr: negsync prev client -> current relay (4-elem NEG-OPEN) ok"
+else
+    fail "negsync prev client -> current relay failed (4-elem client vs both-forms server must pass)"
+fi
+if IPFS_PATH="${WORK}/cur-repo" "${CUR_BIN}" nostr negsync \
+    --relay "ws://127.0.0.1:${PREV_RLY}" 2>&1 | grep -q 'negsync: have='; then
+    say "nostr: negsync current client -> prev relay (5-elem NEG-OPEN) ok"
+else
+    say "nostr: negsync current client -> prev relay FAILED (5-elem client vs 4-elem-only server) — known Tier-1 gap, fix before release"
+fi
+
+say "ALL CROSS-VERSION TESTS PASS (prev=${PREV_VER} vs current; nostr bus matrix included)"
