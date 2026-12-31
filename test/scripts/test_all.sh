@@ -104,6 +104,10 @@ run_suite nat-triangle   kubonode ./test/scripts/test_nat_triangle.sh "$KUBO"
 run_suite helia-interop  helia ./test/scripts/test_helia_interop.sh
 run_suite nostr-interop  helia ./test/scripts/test_nostr_interop.sh
 
+# --- cross-version + fractal-over-nostr (self-drift + transport gates) ------
+run_suite cross-version  network env CROSS_VERSION_PREV=0.6.7 ./test/scripts/test_cross_version.sh
+run_suite fractal-nostr  network env NOSTR_RELAY=${NOSTR_RELAY:-wss://offchain.pub} ./test/scripts/test_fractal_binary_nostr.sh
+
 # --- QUIC (build-dependent) -------------------------------------------------
 run_suite kubo-quic      lsquic ./test/scripts/test_kubo_quic_dial.sh "$KUBO"
 

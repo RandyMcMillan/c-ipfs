@@ -75,7 +75,15 @@ Cross-version interop — previous published release vs the current tree, hermet
 make cross-version
 ```
 
-`make cross-version` downloads the previous release's published binary (default `CROSS_VERSION_PREV=0.6.7`, cached + checksum-verified under `.cross-version-cache/`), runs it as a separate node against the current build, and hard-gates swarm connect, cross-version bitswap (byte-exact), pubsub both directions, DHT surface compatibility (including the bare `/api/v0/dht?provide=` form), and a nostr bus matrix over both nodes' built-in relays (kind-1 publish/read-back both directions, NIP-04 DM decrypt, negentropy NEG-OPEN framing each way — the 5-element client vs 4-element-only old relay direction is report-only until the fallback lands) — catching protocol self-drift a same-build battery cannot see. Two daemons by design: two `libipfs.a` archives can never share one process (identical symbols, linker interposition).
+`make cross-version` downloads the previous release's published binary (default `CROSS_VERSION_PREV=0.6.7`, cached + checksum-verified under `.cross-version-cache/`), runs it as a separate node against the current build, and hard-gates swarm connect, cross-version bitswap (byte-exact), pubsub both directions, DHT surface compatibility (including the bare `/api/v0/dht?provide=` form), and a nostr bus matrix over both nodes' built-in relays (kind-1 publish/read-back both directions, NIP-04 DM decrypt, negentropy NEG-OPEN framing each way) — catching protocol self-drift a same-build battery cannot see. Two daemons by design: two `libipfs.a` archives can never share one process (identical symbols, linker interposition).
+
+Fractal binary over a real nostr relay — broadcast, reconstruct, bit-verify, execute:
+
+```bash
+make fractal-nostr
+```
+
+`make fractal-nostr` packetizes a real built binary (`main/c-gnostr`), publishes the kind-39078 manifest + kind-39079 base64 slices to a real relay (default syd1, `NOSTR_RELAY` override), fetches them back in a fresh repo purely from the relay — Schnorr-verifying every event, intentionally omitting one leaf to force XOR repair — reconstructs the binary bit-exact (sha256), and executes it. Network + reachable relay required (like mm-comms, not CI-hermetic).
 
 Notes:
 - QUIC/BoringSSL linkage is optional: tests use `HAS_LSQUIC=true`; otherwise OpenSSL.

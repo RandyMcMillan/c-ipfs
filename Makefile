@@ -490,7 +490,7 @@ test: test-build test-run
 #   make test-all NETWORK=1      + public-network suites
 #   make test-all KUBO=/path     pick the kubo binary
 test-all:
-	./test/scripts/test_all.sh
+	NETWORK='$(NETWORK)' HAS_LSQUIC=true ./test/scripts/test_all.sh
 
 # ---------------------------------------------------------------------------
 # Helia (JS libp2p) interop harness — see helia/README.md and docs/INTEROP.md
@@ -509,6 +509,13 @@ test-helia: all
 # (two daemons; two libipfs.a archives can never share one process).
 cross-version: main
 	CROSS_VERSION_CURRENT=$(CURDIR)/main/ipfs ./test/scripts/test_cross_version.sh
+
+# Fractal binary over a REAL nostr relay: packetize -> broadcast (kinds
+# 39078/39079) -> fetch from the relay only -> XOR-repair -> bit-verify
+# (sha256) -> EXECUTE the reconstructed binary. Needs network + a reachable
+# relay (NOSTR_RELAY override; default syd1).
+fractal-nostr: main
+	./test/scripts/test_fractal_binary_nostr.sh
 
 # WASM codec kit + browser playground (docs/wasm/index.html):
 #   make wasm-build                     build cipfs-codec.wasm (emcc or Docker) + sync docs/wasm/
