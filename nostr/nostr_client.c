@@ -533,44 +533,37 @@ static int neg_on_msg(const char* msg, size_t len, void* vctx) {
     return nc->rc != 0;
 }
 
-int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
-                              const char *initial_hex,
-                              ipfs_nostr_neg_step step, void *ctx) {
-	struct relay_url ru;
-	if (relay_url == NULL || filter_json == NULL || initial_hex == NULL || step == NULL ||
-	    !parse_relay_url(relay_url, &ru))
-		return -1;
-	struct Libp2pV2Stream *s = libp2p_net_ws_dial_ex(ru.host, ru.port, ru.tls);
-	if (s == NULL)
-		return -1;
-	libp2p_net_ws_stream_set_text(s, 1);
-
+/* One NEG-OPEN/NEG-MSG exchange on an already-dialed stream. with_idsize
+ * selects the strfry >=0.9.6 form (["NEG-OPEN",sub,filter,32,hex]); without
+ * it the legacy 4-element form goes on the wire. Returns 0 on completed
+ * reconciliation, -1 on dial/EOF/deadline failure, -2 on protocol error,
+ * -3 when the relay rejected the open (NEG-ERR, NOTICE, or CLOSED). */
+static int neg_sync_attempt(struct Libp2pV2Stream *s, const char *filter_json,
+                            const char *initial_hex, int with_idsize,
+                            ipfs_nostr_neg_step step, void *ctx)
+{
 	size_t cap = strlen(filter_json) + strlen(initial_hex) + 40;
 	char *msg = (char *)malloc(cap);
-	if (msg == NULL) {
-		s->close(s);
+	if (msg == NULL)
 		return -1;
-	}
-	snprintf(msg, cap, "[\"NEG-OPEN\",\"cipfs\",%s,32,\"%s\"]", filter_json, initial_hex);
+	if (with_idsize)
+		snprintf(msg, cap, "[\"NEG-OPEN\",\"cipfs\",%s,32,\"%s\"]", filter_json, initial_hex);
+	else
+		snprintf(msg, cap, "[\"NEG-OPEN\",\"cipfs\",%s,\"%s\"]", filter_json, initial_hex);
 	ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
 	free(msg);
-	if (w <= 0) {
-		s->close(s);
+	if (w <= 0)
 		return -1;
-	}
 
     struct neg_rx_ctx* nc = (struct neg_rx_ctx*)calloc(1, sizeof(*nc));
-    if (nc == NULL) {
-        s->close(s);
+    if (nc == NULL)
         return -1;
-    }
     nc->stream = s;
     nc->step = step;
     nc->step_ctx = ctx;
     struct ipfs_nostr_rx* rx = ipfs_nostr_rx_new(neg_on_msg, nc);
     if (rx == NULL) {
         free(nc);
-        s->close(s);
         return -1;
     }
 	char buf[65536];
@@ -596,6 +589,33 @@ int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
     free(nc);
 	const char *close_msg = "[\"NEG-CLOSE\",\"cipfs\"]";
 	s->write(s, (unsigned char *)close_msg, strlen(close_msg));
-	s->close(s);
 	return rc;
+}
+
+int ipfs_nostr_relay_neg_sync(const char *relay_url, const char *filter_json,
+                              const char *initial_hex,
+                              ipfs_nostr_neg_step step, void *ctx) {
+	struct relay_url ru;
+	if (relay_url == NULL || filter_json == NULL || initial_hex == NULL || step == NULL ||
+	    !parse_relay_url(relay_url, &ru))
+		return -1;
+	struct Libp2pV2Stream *s = libp2p_net_ws_dial_ex(ru.host, ru.port, ru.tls);
+	if (s == NULL)
+		return -1;
+	libp2p_net_ws_stream_set_text(s, 1);
+	int rc = neg_sync_attempt(s, filter_json, initial_hex, 1, step, ctx);
+	s->close(s);
+	if (rc != -2 && rc != -3)
+		return rc;
+	/* The relay rejected the 5-element open (NEG-ERR/-3 fast-fail, or the
+	 * CLOSED/NOTICE forms of it). strfry <0.9.6 and c-ipfs <=0.6.7 relays
+	 * only parse the 4-element form — fall back once so a new client can
+	 * still sync old relays (cross-version interop). */
+	s = libp2p_net_ws_dial_ex(ru.host, ru.port, ru.tls);
+	if (s == NULL)
+		return rc;
+	libp2p_net_ws_stream_set_text(s, 1);
+	int rc2 = neg_sync_attempt(s, filter_json, initial_hex, 0, step, ctx);
+	s->close(s);
+	return rc2;
 }
