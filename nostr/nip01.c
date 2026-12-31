@@ -237,7 +237,7 @@ static void handle_req(struct nip01_out* out, struct NostrStore* store,
 		nf.limit = rf.limit;
 		nf.search = rf.search[0] ? rf.search : NULL;
 
-		struct query_reply_ctx q = { out, sub, (int)strlen(sub) };
+		struct query_reply_ctx q = {out, sub, (int)strlen(sub)};
 		ipfs_nostr_store_query(store, &nf, query_reply_cb, &q);
 		if (out->failed)
 			return;
@@ -325,7 +325,7 @@ static struct neg_sub* neg_sub_open(struct nip01_session* sess, const char* id) 
 	neg_sub_remove(sess, id);
 	struct neg_sub* subs = (struct neg_sub*)sess->subs;
 	struct neg_sub* grown = (struct neg_sub*)realloc(
-		subs, (size_t)(sess->num_subs + 1) * sizeof(*subs));
+	        subs, (size_t)(sess->num_subs + 1) * sizeof(*subs));
 	if (grown == NULL)
 		return NULL;
 	sess->subs = grown;
@@ -355,8 +355,13 @@ static void handle_neg_open(struct nip01_session* sess, struct nip01_out* out,
 		/* candidate id-size int: confirm it is all digits, then skip it */
 		size_t a = (size_t)t[msg_tok].start, b = (size_t)t[msg_tok].end;
 		int alldig = b > a;
-		for (size_t k = a; k < b; k++) if (json[k] < '0' || json[k] > '9') { alldig = 0; break; }
-		if (alldig) msg_tok++;
+		for (size_t k = a; k < b; k++)
+			if (json[k] < '0' || json[k] > '9') {
+				alldig = 0;
+				break;
+			}
+		if (alldig)
+			msg_tok++;
 	}
 	if (msg_tok >= ntok || t[msg_tok].type != JSMN_STRING) {
 		send_neg_err(out, sub_id, "CLOSED");
@@ -485,7 +490,7 @@ void ipfs_nostr_nip01_session_handle(struct nip01_session* sess, const char* jso
                                      size_t len,
                                      int (*send)(const char* msg, size_t len, void* ctx),
                                      void* ctx) {
-	struct nip01_out out = { send, ctx, 0 };
+	struct nip01_out out = {send, ctx, 0};
 	if (sess == NULL || sess->store == NULL || json == NULL || len == 0 ||
 	    len > NOSTR_NIP01_MAX_MSG)
 		return;
