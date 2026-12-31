@@ -1640,7 +1640,7 @@ int ipfs_nostr_crawl_fetch_seeder(const char* source, char*** out_urls, size_t* 
 		struct crawl_urls acc = {0};
 		int got = ipfs_nostr_relay_query(
 		    source, "{\"kinds\":[10002,30166,10166],\"limit\":200}",
-		    crawl_seeder_event_cb, &acc);
+		    crawl_seeder_event_cb, &acc, 30);
 		if (got < 0) {
 			fprintf(stderr, "crawl: seeder %s query failed\n", source);
 			crawl_urls_free(&acc);
@@ -2062,7 +2062,7 @@ static void crawl_query_one(void* arg)
 {
 	struct crawl_query_job* j = arg;
 	DBG_SCOPE("crawl", "harvest %s: REQ %s\n", j->url, j->filter);
-	j->result = ipfs_nostr_relay_query(j->url, j->filter, crawl_query_event_cb, j);
+	j->result = ipfs_nostr_relay_query(j->url, j->filter, crawl_query_event_cb, j, 30);
 	if (j->result < 0)
 		fprintf(stderr, "%s: harvest query failed (connect/timeout)\n", j->url);
 	else

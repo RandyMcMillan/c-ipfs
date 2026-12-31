@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -O0 -I../include -g3 -Wall -std=gnu99 -MMD -MP
+CFLAGS = -fPIC -O0 -I../include -g3 -Wall -std=gnu99 -MMD -MP
 
 OBJS = rbsr.o
 

@@ -537,14 +537,29 @@ int ipfs_core_http_process_dht_get(struct IpfsNode* local_node, struct HttpReque
  * @param response where to put the results
  * @returns true(1) on success, false(0) otherwise
  */
+static const char* http_param_value(struct HttpRequest* request, const char* name);
+static int ipfs_core_http_process_dht_findprovs(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response);
+
 int ipfs_core_http_process_dht(struct IpfsNode* local_node, struct HttpRequest* request, struct HttpResponse** response) {
 	int retVal = 0;
-	if (strcmp(request->sub_command, "provide") == 0) {
+	const char* sub = request->sub_command;   /* NULL for the bare /api/v0/dht path */
+	if (sub != NULL && strcmp(sub, "provide") == 0) {
 		// do a dht provide
 		retVal = ipfs_core_http_process_dht_provide(local_node, request, response);
-	} else if (strcmp(request->sub_command, "get") == 0) {
+	} else if (sub != NULL && strcmp(sub, "get") == 0) {
 		// do a dht get
 		retVal = ipfs_core_http_process_dht_get(local_node, request, response);
+	} else {
+		/* Kubo style: /api/v0/dht?arg=<cid>&provide=true|findprovs=true —
+		 * the action rides in query params, sub_command is NULL. strcmp on
+		 * the NULL sub_command used to segfault the daemon. */
+		const char* provide = http_param_value(request, "provide");
+		const char* findprovs = http_param_value(request, "findprovs");
+		if (provide != NULL && strcmp(provide, "false") != 0) {
+			retVal = ipfs_core_http_process_dht_provide(local_node, request, response);
+		} else if (findprovs != NULL && strcmp(findprovs, "false") != 0) {
+			retVal = ipfs_core_http_process_dht_findprovs(local_node, request, response);
+		}
 	}
 	return retVal;
 }

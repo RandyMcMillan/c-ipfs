@@ -15,10 +15,11 @@ char *ipfs_nostr_relay_query_single(const char *relay_url, const char *filter_js
  * failure. The event_json pointer is only valid inside the callback. */
 typedef void (*ipfs_nostr_event_cb)(const char *event_json, void *ctx);
 int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
-                           ipfs_nostr_event_cb cb, void *ctx);
+                           ipfs_nostr_event_cb cb, void *ctx, int timeout_sec);
 
 /* Negentropy exchange (strfry framing) over one websocket: sends
- * ["NEG-OPEN","cipfs",filter,initial_hex], then alternates NEG-MSG with
+ * ["NEG-OPEN","cipfs",filter,32,initial_hex] (32 = idSize; strfry >=0.9.6
+ * requires the 5-element form), then alternates NEG-MSG with
  * the relay. step(their_payload_hex, ctx) returns a malloc'd hex string
  * for the next NEG-MSG, or NULL when the sync is complete (empty
  * response). Returns 0 on success, -1 on dial/write/timeout failure, -2

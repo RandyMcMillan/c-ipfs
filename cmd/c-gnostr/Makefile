@@ -1,6 +1,6 @@
 CC = gcc
 IPFS_VERSION := $(shell cat ../../VERSION 2>/dev/null || echo 0.0.0-dev)
-CFLAGS = -O0 -I../../include -I../../secp256k1/include -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -g3 -Wall -std=gnu99 -MMD -MP
+CFLAGS = -fPIC -O0 -I../../include -I../../secp256k1/include -DC_IPFS_VERSION='"$(IPFS_VERSION)"' -g3 -Wall -std=gnu99 -MMD -MP
 # flavor-correct TLS libs: chacha20.o carries BoringSSL refs in HAS_LSQUIC
 # builds (the fourth single-flavor-blindness catch of the day).
 ifdef HAS_LSQUIC

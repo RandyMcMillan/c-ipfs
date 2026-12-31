@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -O2 -std=c99 -MMD -MP
+CFLAGS = -fPIC -Wall -Wextra -O2 -std=c99 -MMD -MP
 
 TARGETS = dag_cbor_encode
 

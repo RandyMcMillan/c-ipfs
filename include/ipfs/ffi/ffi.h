@@ -119,6 +119,14 @@ char* ipfs_ffi_nostr_relay_query(const char* relay_url, const char* filter_json,
 char* ipfs_ffi_nostr_giftwrap_send(const char* sk_hex, const char* to_hex, const char* text);
 char* ipfs_ffi_nostr_giftwrap_recv(const char* sk_hex, const char* wrap_json);
 int64_t ipfs_ffi_nostr_event_verify(const char* json_str);
+/* PIP quorum: seal JSON + JSON array of attestation events (+ optional JSON
+ * array of member pubkeys, NULL/"" = no membership check) -> malloc'd JSON
+ * {"valid","attest_count","distinct","quorum","satisfied","seal_pubkey","reason"}.
+ * Free with ipfs_ffi_free_string. */
+char* ipfs_ffi_nostr_pip_seal_verify(const char* seal_json, const char* attest_events_json,
+                                     const char* members_json, int quorum);
+/* PIP membership join (kind 39082): signed event JSON, NULL on error. */
+char* ipfs_ffi_nostr_pip_join(const char* sk, const char* root_id, const char* members_json);
 
 /* ---------------------------------------------------------------------------
  * Git FFI
@@ -238,6 +246,83 @@ int ipfs_ffi_bw_totals(uint64_t* total_in, uint64_t* total_out);
  */
 char* ipfs_ffi_run_command_on_node(const char* repo_path, uint64_t handle,
                                    int argc, char** argv);
+
+/* ---------------------------------------------------------------------------
+ * Tier-2 surface: pin, nostr relay/store, crawler, asmap, observed addresses
+ * --------------------------------------------------------------------------- */
+
+/* Recursive pin add of a base58 CID (with or without a leading /ipfs/).
+ * 1 on success, 0 with ipfs_ffi_last_error() on failure. */
+int64_t ipfs_ffi_pin_add(uint64_t handle, const char* cid_base58);
+
+/* Start the built-in NIP-01 nostr relay on the node (config Nostr.Relay must
+ * be enabled; port comes from the config). 1 started, 0 failed. */
+int64_t ipfs_ffi_nostr_relay_start(uint64_t handle);
+
+/* Export the node's nostr event store to a CAR file. 1 ok, 0 failed. */
+int64_t ipfs_ffi_nostr_store_export(const char* repo_path, const char* output_car);
+
+/* Import a CAR (written by store-export, or any node) into the repo store.
+ * 1 ok, 0 failed. */
+int64_t ipfs_ffi_nostr_store_import(const char* repo_path, const char* car_path);
+
+/* Run the relay crawler. relays_file/shitlist_file/seeders may be NULL.
+ * On success out_ok/out_total receive the stored/harvested counts and the
+ * return is 1; 0 on failure (ipfs_ffi_last_error). seeders is a NULL-
+ * terminated array of seeder sources. */
+int64_t ipfs_ffi_nostr_crawl(const char* repo_path,
+                             const char* relays_file,
+                             const char* shitlist_file,
+                             int workers,
+                             long timeout_ms,
+                             int fetch_online,
+                             const char* const* seeders,
+                             int* out_ok,
+                             int* out_total);
+
+/* Export the repo's asmap (loaded from CSV or built in-process) to a Bitcoin
+ * Core binary asmap.raw file. 1 ok, 0 failed. csv_path may be NULL to use
+ * the repo's existing asmap store. */
+int64_t ipfs_ffi_asmap_export(const char* repo_path, const char* csv_path,
+                              const char* output_raw);
+
+/* The node's observed addresses (Identify observedAddr), newline-separated
+ * and malloc'd, or NULL with ipfs_ffi_last_error() when none are known. */
+char* ipfs_ffi_node_observed_addrs(uint64_t handle);
+/* The node's reserved circuit (relay) addresses, newline-separated and
+ * malloc'd, or NULL with ipfs_ffi_last_error() when no reservation is active. */
+char* ipfs_ffi_node_circuit_addrs(uint64_t handle);
+
+/* ---------------------------------------------------------------------------
+ * Batch 3: negentropy sync + nostr hybrid routing
+ * --------------------------------------------------------------------------- */
+
+/* Negentropy (strfry) set reconciliation between the repo's nostr store and
+ * one relay. filter_json is a NIP-01 filter object ({} = everything);
+ * author_hex/since/kinds narrow it further (kinds is a NULL-terminated
+ * array, may be NULL). fetch_missing pushes a REQ for the ids the relay
+ * has that we lack and stores them; push_local publishes our extra events.
+ * out_have/out_need/out_fetched/out_pushed receive the counts (any may be
+ * NULL). 0 ok, -1 failed (ipfs_ffi_last_error). */
+int64_t ipfs_ffi_nostr_negsync(const char* repo_path,
+                               const char* relay_url,
+                               const char* filter_json,
+                               const char* author_hex,
+                               long long since,
+                               const int* kinds,
+                               int fetch_missing,
+                               int push_local,
+                               int* out_have,
+                               int* out_need,
+                               int* out_fetched,
+                               int* out_pushed);
+
+/* Hybrid routing: announce a CID as a kind-30023 provider record on a relay
+ * (signed with the 64-hex secp256k1 privkey), or resolve a CID back to its
+ * multiaddr (malloc'd string, NULL + ipfs_ffi_last_error when not found). */
+int64_t ipfs_ffi_nostr_announce_cid(const char* relay_url, const char* cid,
+                                    const char* multiaddr, const char* seckey_hex);
+char* ipfs_ffi_nostr_resolve_cid(const char* relay_url, const char* cid);
 
 /* ---------------------------------------------------------------------------
  * Memory

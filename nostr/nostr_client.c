@@ -46,6 +46,33 @@ void ipfs_nostr_rx_free(struct ipfs_nostr_rx* rx) {
 /* Length of the complete JSON value starting at s[0] (whitespace skipped),
  * or 0 when the buffer ends before the value closes. String/escape aware so
  * brackets inside event content do not affect nesting depth. */
+
+/* Build the REQ filter clause from a caller filter string. Accepts either a
+ * single filter object ("{...}") — emitted as-is — or a filter array
+ * ("[f1,f2,...]") whose outer brackets are stripped so the elements become
+ * the NIP-01 REQ varargs. Returns a malloc'd clause or NULL. */
+static char *req_filter_clause(const char *filter_json) {
+    while (*filter_json == ' ' || *filter_json == '\t' ||
+           *filter_json == '\r' || *filter_json == '\n')
+        filter_json++;
+    if (*filter_json == '{')
+        return strdup(filter_json);            /* single object */
+    if (*filter_json == '[') {
+        const char *end = filter_json + strlen(filter_json);
+        while (end > filter_json &&
+               (end[-1] == ' ' || end[-1] == '\t' ||
+                end[-1] == '\r' || end[-1] == '\n' || end[-1] == ']'))
+            end--;
+        size_t n = (size_t)(end - filter_json);
+        char *out = (char *)malloc(n + 1);
+        if (out == NULL) return NULL;
+        memcpy(out, filter_json + 1, n - 1);   /* drop the leading '[' */
+        out[n - 1] = '\0';
+        return out;
+    }
+    return strdup(filter_json);                /* fallback */
+}
+
 static size_t nostr_json_value_span(const char* s, size_t n) {
     size_t i = 0;
     while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
@@ -312,14 +339,14 @@ char *ipfs_nostr_relay_query_single(const char *relay_url, const char *filter_js
         return NULL;
     libp2p_net_ws_stream_set_text(s, 1);
 
-    /* ["REQ","cipfs",<filter>] ... first EVENT wins, EOSE ends */
-    size_t msg_cap = strlen(filter_json) + 24;
+    /* ["REQ","cipfs",<filter|filters>] ... first EVENT wins, EOSE ends */
+    char *clause = req_filter_clause(filter_json);
+    if (clause == NULL) { s->close(s); return NULL; }
+    size_t msg_cap = strlen(clause) + 24;
     char *msg = (char *)malloc(msg_cap);
-    if (msg == NULL) {
-        s->close(s);
-        return NULL;
-    }
-    snprintf(msg, msg_cap, "[\"REQ\",\"cipfs\",%s]", filter_json);
+    if (msg == NULL) { free(clause); s->close(s); return NULL; }
+    snprintf(msg, msg_cap, "[\"REQ\",\"cipfs\",%s]", clause);
+    free(clause);
     ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
     free(msg);
     if (w <= 0) {
@@ -381,7 +408,7 @@ static int query_on_msg(const char* msg, size_t len, void* vctx) {
 }
 
 int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
-                           ipfs_nostr_event_cb cb, void *ctx) {
+                           ipfs_nostr_event_cb cb, void *ctx, int timeout_sec) {
     struct relay_url ru;
     if (relay_url == NULL || filter_json == NULL || !parse_relay_url(relay_url, &ru))
         return -1;
@@ -390,14 +417,14 @@ int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
         return -1;
     libp2p_net_ws_stream_set_text(s, 1);
 
-    /* ["REQ","cipfs-req",<filter>] — events stream until EOSE */
-    size_t msg_cap = strlen(filter_json) + 28;
+    /* ["REQ","cipfs-req",<filter|filters>] — events stream until EOSE */
+    char *clause = req_filter_clause(filter_json);
+    if (clause == NULL) { s->close(s); return -1; }
+    size_t msg_cap = strlen(clause) + 28;
     char *msg = (char *)malloc(msg_cap);
-    if (msg == NULL) {
-        s->close(s);
-        return -1;
-    }
-    snprintf(msg, msg_cap, "[\"REQ\",\"cipfs-req\",%s]", filter_json);
+    if (msg == NULL) { free(clause); s->close(s); return -1; }
+    snprintf(msg, msg_cap, "[\"REQ\",\"cipfs-req\",%s]", clause);
+    free(clause);
     ssize_t w = s->write(s, (unsigned char *)msg, strlen(msg));
     free(msg);
     if (w <= 0) {
@@ -412,7 +439,8 @@ int ipfs_nostr_relay_query(const char *relay_url, const char *filter_json,
         return -1;
     }
     char buf[65536];
-    time_t deadline = time(NULL) + 20;
+    int wait_sec = timeout_sec > 0 ? timeout_sec : 20;
+    time_t deadline = time(NULL) + wait_sec;
     while (time(NULL) < deadline && !qc.done) {
         int n = relay_read(s, buf, sizeof(buf), 1000);
         if (n < 0)
@@ -465,6 +493,19 @@ struct neg_rx_ctx {
 
 static int neg_on_msg(const char* msg, size_t len, void* vctx) {
     struct neg_rx_ctx* nc = vctx;
+    /* A relay NOTICE that carries a negentropy error means the relay could
+     * not parse our NEG-OPEN; fail fast instead of waiting out the deadline. */
+    if (len >= 9 && memcmp(msg, "[\"NOTICE\"", 9) == 0) {
+        if (strstr(msg, "negentropy") != NULL) {
+            char* m = strndup(msg, len);
+            if (m != NULL) {
+                fprintf(stderr, "relay negentropy notice: %s\n", m);
+                free(m);
+            }
+            nc->rc = -3;
+            return 1;
+        }
+    }
     if (len >= 10 && memcmp(msg, "[\"NEG-ERR\"", 10) == 0) {
         char* m = strndup(msg, len);
         if (m != NULL) {
