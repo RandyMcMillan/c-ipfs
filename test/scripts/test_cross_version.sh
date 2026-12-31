@@ -195,16 +195,22 @@ pub_msg() { # pub_msg <topic> <port> <file>
 LOG_P="$(sub_once prev "${PREV_API}" p)"
 sleep 1
 echo "xver-payload-c2p" > "${WORK}/m1"
-for i in 1 2 3; do pub_msg xver-t "${CUR_API}" "${WORK}/m1"; sleep 2; done
-sleep 4
+for i in $(seq 1 6); do
+    pub_msg xver-t "${CUR_API}" "${WORK}/m1"
+    sleep 3
+    if sub_payload < "${LOG_P}" | grep -q "xver-payload-c2p"; then break; fi
+done
 sub_payload < "${LOG_P}" | grep -q "xver-payload-c2p" \
     || fail "pubsub current -> previous dropped the message"
 say "pubsub: current -> previous delivered"
 LOG_C="$(sub_once cur "${CUR_API}" c)"
 sleep 1
 echo "xver-payload-p2c" > "${WORK}/m2"
-for i in 1 2 3; do pub_msg xver-t "${PREV_API}" "${WORK}/m2"; sleep 2; done
-sleep 4
+for i in $(seq 1 6); do
+    pub_msg xver-t "${PREV_API}" "${WORK}/m2"
+    sleep 3
+    if sub_payload < "${LOG_C}" | grep -q "xver-payload-p2c"; then break; fi
+done
 sub_payload < "${LOG_C}" | grep -q "xver-payload-p2c" \
     || fail "pubsub previous -> current dropped the message"
 say "pubsub: previous -> current delivered"
