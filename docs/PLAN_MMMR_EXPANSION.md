@@ -182,3 +182,25 @@ completions and man pages never drift:
 4. Shell completions + man pages (Rust first, then C registry walker).
 5. Oracle Always Free ARM64 + Hetzner + Tailscale providers as accounts
    come online.
+
+## Shakedown findings (2027-01-02, test_dynamic_churn.sh first full run)
+
+- **Dynamic topology heals**: 7-phase churn (3→+3→+3→−2→+3→−5→+2) completed;
+  swarm mesh re-formed after every mutation (peer counts 2–12 across up to 10
+  regions), cross-region bitswap byte-exact at EVERY phase, nostr relay
+  matrix green at every size. CI-visible twins: scripts/do-standing.sh +
+  test/mmr-fleet.env + mmr-rendezvous.yml.
+- **FINDING: fleet-originated pubsub does not propagate** — messages
+  published via /api/v0/pubsub/pub ON a fleet node never reach other fleet
+  nodes' subscribers, 7/7 phases, while an outside-dialed publisher's
+  message DID deliver the same day. Direction/topology-dependent gossipsub
+  forwarding bug; reproducible on demand with the churn script.
+- **FINDING: WAN bitswap fetch via the standing fleet** — M1 (0.7.1, release)
+  connected + identified to standing nodes with the block provably pinned:
+  /cat returns empty/error. But churn-internal fleet↔fleet fetches are
+  byte-exact. Open isolating variable: the standing nodes' RESERVED (anchor)
+  IPs vs the churn nodes' direct IPs. Next probe: fetch a churn node over
+  its direct IP from M1.
+- **Cost incident**: do-fleet.sh `down` only destroys state-file entries —
+  14 orphans accumulated across runs and were deleted via direct API. The
+  churn script now tears down by tag; do-fleet.sh needs the same fix.
