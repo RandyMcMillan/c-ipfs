@@ -30,6 +30,9 @@ struct WantListQueueEntry {
 	int attempts;
 	int processing;  // engine is currently working on this entry
 	int should_free; // a session removed while processing; free when done
+	int terminal;    // engine gave up (attempts exhausted); waiters must stop
+	                 // re-waiting — each waiter drops its own LOCAL session
+	                 // ref, and the last drop frees the entry
 	struct WantListQueueEntry* next;
 	pthread_mutex_t block_mutex;
 	pthread_cond_t block_cond;

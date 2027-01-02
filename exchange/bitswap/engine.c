@@ -49,17 +49,18 @@ void* ipfs_bitswap_engine_wantlist_processor_start(void* ctx) {
 				// corrupted entry; drop it without freeing the broken pointer
 				item->processing = 0;
 			} else if (item->attempts > 10) {
-				/* Exhausted retries: wake local waiters (block stays NULL)
-				 * before dropping their sessions, iterating backwards so
-				 * vector_delete does not skip entries. */
+				/* Exhausted retries: mark the entry terminal and wake local
+				 * waiters (block stays NULL). Each waiter owns its LOCAL
+				 * session ref and drops it via want_manager_remove after
+				 * waking; the last drop frees the entry. The engine must
+				 * NOT remove LOCAL refs here — a waiter is still blocked
+				 * on item->block_cond, and freeing out from under it was
+				 * an ASan heap-use-after-free in ipfs_bitswap_get_block
+				 * (2027-01-02). */
 				pthread_mutex_lock(&item->block_mutex);
+				item->terminal = 1;
 				pthread_cond_broadcast(&item->block_cond);
 				pthread_mutex_unlock(&item->block_mutex);
-				for (size_t i = item->sessionsRequesting->total; i > 0; i--) {
-					struct WantListSession* curr_session = (struct WantListSession*)libp2p_utils_vector_get(item->sessionsRequesting, i - 1);
-					if (curr_session != NULL && curr_session->type != WANTLIST_SESSION_TYPE_ENGINE)
-						ipfs_bitswap_wantlist_queue_remove(context->localWantlist, item->cid, curr_session);
-				}
 				ipfs_bitswap_wantlist_queue_done_processing(context->localWantlist, item);
 			} else {
 				// if there is something on the queue process it.

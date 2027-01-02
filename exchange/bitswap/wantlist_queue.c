@@ -133,6 +133,10 @@ int ipfs_bitswap_wantlist_queue_remove(struct WantListQueue* wantlist, const str
 						}
 						curr = &(*curr)->next;
 					}
+					/* Serialize with any get_block waiter holding
+					 * block_mutex (see done_processing). */
+					pthread_mutex_lock(&entry->block_mutex);
+					pthread_mutex_unlock(&entry->block_mutex);
 					ipfs_bitswap_wantlist_queue_entry_free(entry);
 				}
 			}
@@ -223,6 +227,13 @@ void ipfs_bitswap_wantlist_queue_done_processing(struct WantListQueue* wantlist,
 			}
 			curr = &(*curr)->next;
 		}
+		/* A get_block waiter holds block_mutex across its final read of
+		 * entry->block and its cond waits; serialize the free with those
+		 * (lock order wantlist -> block, same as ipfs_bitswap_has_block).
+		 * Without this the free destroyed block_mutex/block_cond under a
+		 * waiting thread (ASan heap-use-after-free, 2027-01-02). */
+		pthread_mutex_lock(&entry->block_mutex);
+		pthread_mutex_unlock(&entry->block_mutex);
 		ipfs_bitswap_wantlist_queue_entry_free(entry);
 	}
 	pthread_mutex_unlock(&wantlist->wantlist_mutex);
@@ -247,6 +258,7 @@ struct WantListQueueEntry* ipfs_bitswap_wantlist_queue_entry_new() {
 		entry->asked_network = 0;
 		entry->processing = 0;
 		entry->should_free = 0;
+		entry->terminal = 0;
 		entry->next = NULL;
 		entry->future = NULL;
 		pthread_mutex_init(&entry->block_mutex, NULL);

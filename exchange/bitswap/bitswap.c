@@ -349,7 +349,7 @@ int ipfs_bitswap_get_block(struct Exchange* exchange, struct Cid* cid, struct Bl
 			ts.tv_nsec = tv.tv_usec * 1000;
 
 			pthread_mutex_lock(&want_entry->block_mutex);
-			while (want_entry->block == NULL) {
+			while (want_entry->block == NULL && !want_entry->terminal) {
 				int rc = pthread_cond_timedwait(&want_entry->block_cond, &want_entry->block_mutex, &ts);
 				if (rc == ETIMEDOUT) {
 					break;
