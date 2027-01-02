@@ -260,7 +260,12 @@ c-libp2p: libwebsockets
 	cd c-libp2p/v2 && $(MAKE) all
 
 lmdb:
-	cd lmdb/libraries/liblmdb && $(MAKE) all XCFLAGS="-fno-unwind-tables"
+	@case "$$(uname -s)" in \
+		MSYS*|CYGWIN*) LMDB_XCFLAGS="-fno-unwind-tables -DMDB_USE_ROBUST=0" ;; \
+		*) LMDB_XCFLAGS="-fno-unwind-tables" ;; \
+	esac; \
+	echo "  lmdb XCFLAGS=$$LMDB_XCFLAGS"; \
+	cd lmdb/libraries/liblmdb && $(MAKE) all XCFLAGS="$$LMDB_XCFLAGS"
 
 # Root secp256k1 (bitcoin-core, pinned in .gitmodules): THE secp256k1 for
 # all c-ipfs code (nostr/, crypto/, FFI, main). The differential gates build
