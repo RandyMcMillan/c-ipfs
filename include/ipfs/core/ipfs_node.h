@@ -26,7 +26,9 @@ struct NostrStore;
  * MODE_API_AVAILABLE: If you want to, the API is running
  * MODE_ONLINE: You are the API
  */
-enum NodeMode { MODE_OFFLINE, MODE_API_AVAILABLE, MODE_ONLINE };
+enum NodeMode { MODE_OFFLINE,
+                MODE_API_AVAILABLE,
+                MODE_ONLINE };
 
 struct IpfsNode {
 	/***
@@ -50,6 +52,12 @@ struct IpfsNode {
 	struct Dialer* dialer;
 	struct SwarmContext* swarm;
 	struct Libp2pDiscovery* discovery;
+	/* v2 mDNS service handle (libp2p_v2_mdns_t*). Started by
+	 * ipfs_mdns_discovery_start; owned here so ipfs_node_free can stop
+	 * and join the service before freeing node memory the mDNS callback
+	 * (mdns_peer_found -> node->identity key / peerstore) still touches
+	 * (ASan heap-use-after-free, 2027-01-02). */
+	void* mdns_service;
 	transport_registry_t transport_registry;
 	/* shared nostr event store (#37/#38/#39); opened lazily via
 	 * ipfs_node_nostr_store() — never touch these directly */

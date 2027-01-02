@@ -27,6 +27,8 @@
 #include "ipfs/nostr/store.h"
 #include "ipfs/transport/noise_v2_bridge.h"
 #include "ipfs/transport/transport.h"
+#include "ipfs/transport/swarm_dialer_v2_bridge.h"
+#include "libp2p/v2/mdns.h"
 
 struct IpfsNode* ipfs_node_new() {
 	struct IpfsNode* node = malloc(sizeof(struct IpfsNode));
@@ -337,6 +339,18 @@ int ipfs_node_free(struct IpfsNode* node) {
 		/* stop and join QUIC listeners so they cannot accept or pump on a
 		 * freed node/peerstore/repo */
 		ipfs_null_stop_quic_listeners(node);
+		/* stop and join the mDNS service: mdns_peer_found() runs on the
+		 * mDNS thread and dereferences node (identity key, dial cache) —
+		 * freeing under it was an ASan heap-use-after-free (2027-01-02) */
+		if (node->mdns_service != NULL) {
+			libp2p_v2_mdns_stop(node->mdns_service);
+			libp2p_v2_mdns_free(node->mdns_service);
+			node->mdns_service = NULL;
+		}
+		/* drain detached v2 dial accept threads: they negotiate protocols
+		 * against node->protocol_handlers, which we free below (ASan
+		 * heap-use-after-free, 2027-01-02) */
+		ipfs_v2_bridge_wait_accept_threads(5000);
 		/* detach topic associations first: the assoc loop thread
 		 * dereferences node->routing every 60s (UAF SEGV otherwise) */
 		ipfs_topic_assoc_leave_node(node);

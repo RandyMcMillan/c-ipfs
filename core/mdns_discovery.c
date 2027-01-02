@@ -45,11 +45,12 @@ void* ipfs_mdns_discovery_start(struct IpfsNode* node, int tcp_port) {
 	if (node->identity == NULL || node->identity->peer == NULL || node->identity->peer->id == NULL)
 		return NULL;
 	libp2p_v2_mdns_t* m = libp2p_v2_mdns_new(node->identity->peer->id, (uint16_t)tcp_port,
-						 mdns_peer_found, node);
+	                                         mdns_peer_found, node);
 	if (m == NULL || !libp2p_v2_mdns_start(m)) {
 		libp2p_logger_error("mdns", "mDNS service failed to start (multicast unavailable?)\n");
 		libp2p_v2_mdns_free(m);
 		return NULL;
 	}
+	node->mdns_service = m;
 	return m;
 }

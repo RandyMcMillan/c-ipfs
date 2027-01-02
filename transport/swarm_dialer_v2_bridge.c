@@ -3,6 +3,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/time.h>
 #include <arpa/inet.h>
 
 #include "ipfs/transport/swarm_dialer_v2_bridge.h"
@@ -797,8 +798,18 @@ struct v2_accept_args {
 	char dialed_addr[256];
 };
 
+/* Active detached v2 dial accept threads. ipfs_node_free drains them
+ * (ipfs_v2_bridge_wait_accept_threads) before freeing node->protocol_handlers,
+ * which the threads negotiate against (ASan heap-use-after-free, 2027-01-02). */
+static pthread_mutex_t g_accept_threads_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_accept_threads_cond = PTHREAD_COND_INITIALIZER;
+static unsigned g_accept_threads_active = 0;
+
 static void* v2_cached_accept_thread(void* arg) {
 	struct v2_accept_args* a = (struct v2_accept_args*)arg;
+	pthread_mutex_lock(&g_accept_threads_lock);
+	g_accept_threads_active++;
+	pthread_mutex_unlock(&g_accept_threads_lock);
 	libp2p_v2_logger_info("v2-bridge", "client accept loop started\n");
 
 	struct Libp2pPeer remote_peer;
@@ -857,9 +868,38 @@ static void* v2_cached_accept_thread(void* arg) {
 	}
 	pthread_mutex_unlock(&g_v2_sessions_lock);
 
+	pthread_mutex_lock(&g_accept_threads_lock);
+	if (g_accept_threads_active > 0)
+		g_accept_threads_active--;
+	pthread_cond_broadcast(&g_accept_threads_cond);
+	pthread_mutex_unlock(&g_accept_threads_lock);
 	libp2p_yamux_session_free(a->session);
 	free(a);
 	return NULL;
+}
+
+void ipfs_v2_bridge_wait_accept_threads(unsigned timeout_ms) {
+	struct timespec ts;
+	if (timeout_ms > 0) {
+		struct timeval tv;
+		gettimeofday(&tv, NULL);
+		ts.tv_sec = tv.tv_sec + timeout_ms / 1000;
+		ts.tv_nsec = (tv.tv_usec + (long)(timeout_ms % 1000) * 1000L) * 1000L;
+		if (ts.tv_nsec >= 1000000000L) {
+			ts.tv_sec++;
+			ts.tv_nsec -= 1000000000L;
+		}
+	}
+	pthread_mutex_lock(&g_accept_threads_lock);
+	while (g_accept_threads_active > 0) {
+		if (timeout_ms == 0) {
+			pthread_cond_wait(&g_accept_threads_cond, &g_accept_threads_lock);
+			continue;
+		}
+		if (pthread_cond_timedwait(&g_accept_threads_cond, &g_accept_threads_lock, &ts) == ETIMEDOUT)
+			break;
+	}
+	pthread_mutex_unlock(&g_accept_threads_lock);
 }
 
 /* Detach (remove without closing) the cached session entry for peer_id.
@@ -883,6 +923,13 @@ static struct YamuxSession* v2_cache_take(const char* peer_id) {
 		cur = &(*cur)->next;
 	}
 	pthread_mutex_unlock(&g_v2_sessions_lock);
+	/* Ownership transfers to the caller: the registry only borrowed the
+	 * session, and the previous owner (e.g. the keepalive thread's ref)
+	 * can free it while the caller is still using the pointer (ASan
+	 * heap-use-after-free in ipfs_v2_dial_fresh, 2027-01-02). Every
+	 * successful take MUST be paired with a release. */
+	if (s != NULL)
+		libp2p_yamux_session_acquire(s);
 	return s;
 }
 
@@ -930,6 +977,8 @@ int ipfs_v2_dial_fresh(const char* multiaddr_str, const char* peer_id, void* pri
 			                      "dcutr upgrade: closing superseded session for %s\n", peer_id);
 			libp2p_yamux_session_goaway(old, 0);
 		}
+		if (old != NULL)
+			libp2p_yamux_session_release(old);
 		return 0;
 	}
 	if (old != NULL) {
@@ -942,6 +991,14 @@ int ipfs_v2_dial_fresh(const char* multiaddr_str, const char* peer_id, void* pri
 			e->next = g_v2_sessions;
 			g_v2_sessions = e;
 			pthread_mutex_unlock(&g_v2_sessions_lock);
+			/* The registry borrows again; drop the take reference. The
+			 * session's own owners keep it alive while registered. */
+			libp2p_yamux_session_release(old);
+		} else {
+			/* Could not re-register: this reference is all that keeps
+			 * the superseded session alive; close it and release. */
+			libp2p_yamux_session_goaway(old, 0);
+			libp2p_yamux_session_release(old);
 		}
 	}
 	return rc != 0 ? rc : -ECONNABORTED;
