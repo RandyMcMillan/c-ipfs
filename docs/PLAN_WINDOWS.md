@@ -46,6 +46,29 @@ lsquic all ship upstream Windows support. The blocker is first-party code:
   Windows), and pick distribution (GitHub release asset first; scoop/winget
   later; the Homebrew formula stays macOS/Linux).
 
+## Probe wall log (one entry per probe cycle; newest last)
+
+- Wall #5 (cycle 6): all OpenSSL symbol probes read "absent"
+  (`RSA_set0_key`, `X509_VERIFY_PARAM_set1_host`, …) so lws-genrsa.c took
+  its OpenSSL-1.0-era code path and failed on OpenSSL 3.x's opaque `RSA`.
+  Root cause was not the probes themselves (fork fix in wall #4 holds) but
+  the input: the Makefile's `cc -print-file-name=libssl.so` resolves to
+  ghost paths under the repo root on MSYS2, so lws linked probe programs
+  against nonexistent files. Fix: detect `MSYS*|CYGWIN*` and use
+  `/usr/lib/libssl.dll.a;/usr/lib/libcrypto.dll.a` (the real MSYS2 import
+  libs) instead.
+- Wall #4 (cycle 5): `LWS_HAVE_RSA_SET0_KEY` etc. read absent even with
+  correct paths — `CHECK_FUNCTION_EXISTS` links a probe program, and
+  `CMAKE_REQUIRED_LIBRARIES` lacked the OpenSSL libs on the
+  `PC_OPENSSL_FOUND` path. Fork fix: add `${OPENSSL_LIBRARIES}` to
+  `CMAKE_REQUIRED_LIBRARIES` before the symbol probes.
+- Wall #3 (cycles 3–4): `LWS_WITH_GENCRYPTO=OFF` is a dead end —
+  `tls.c:869` calls `lws_genhash_*` unconditionally, so GENCRYPTO must
+  stay ON and the 1.0-era genrsa code must compile (fixed via walls #4/#5).
+- Wall #2 (cycle 2): `EVP_MD_CTX` macro ping-pong under MSYS2 headers.
+- Wall #1 (cycle 1): `net/route.h` missing under MSYS2 (fork-patched in
+  lws; plat/unix guards).
+
 ## Decision log
 
 - 2026-12-06: probe-first approach chosen over a blind `windows-latest`

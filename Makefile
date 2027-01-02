@@ -345,6 +345,18 @@ libwebsockets:
 		case "$$(uname -s)" in \
 		Darwin) SSL_INC=$$(brew --prefix openssl@3)/include; \
 			SSL_LIBS="$$(brew --prefix openssl@3)/lib/libssl.dylib;$$(brew --prefix openssl@3)/lib/libcrypto.dylib" ;; \
+		MSYS*|CYGWIN*) SSL_INC=/usr/include; \
+			if [ ! -f "$$SSL_INC/openssl/ssl.h" ] && command -v pkg-config >/dev/null 2>&1; then \
+				SSL_INC=$$(pkg-config --variable=includedir openssl 2>/dev/null || echo /usr/include); \
+			fi; \
+			if [ ! -f "$$SSL_INC/openssl/ssl.h" ]; then \
+				echo "error: openssl/ssl.h not found -- install openssl-devel (or build with HAS_LSQUIC=true)" >&2; exit 1; \
+			fi; \
+			if [ -f /usr/lib/libssl.dll.a ]; then \
+				SSL_LIBS="/usr/lib/libssl.dll.a;/usr/lib/libcrypto.dll.a"; \
+			else \
+				SSL_LIBS="$$(cc -print-file-name=libssl.dll.a);$$(cc -print-file-name=libcrypto.dll.a)"; \
+			fi ;; \
 		*) SSL_INC=/usr/include; \
 			if [ ! -f "$$SSL_INC/openssl/ssl.h" ] && command -v pkg-config >/dev/null 2>&1; then \
 				SSL_INC=$$(pkg-config --variable=includedir openssl 2>/dev/null || echo /usr/include); \
