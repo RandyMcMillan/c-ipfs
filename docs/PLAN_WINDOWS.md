@@ -48,6 +48,11 @@ lsquic all ship upstream Windows support. The blocker is first-party code:
 
 ## Probe wall log (one entry per probe cycle; newest last)
 
+- Wall #8 (cycle 9): `net/socket.c` — `SO_REUSEPORT` undeclared under
+  MSYS2 (BSD/Linux-ism; cygwin headers lack it). Guarded with
+  `#if defined(SO_REUSEPORT)` in c-libp2p (SO_REUSEADDR already covers
+  rebinding there). With this, the whole `net/` directory compiles under
+  MSYS2; next walls expected in later modules.
 - Wall #7 (cycle 8): c-libp2p link failed — undefined
   `libp2p_stream_new`/`libp2p_protocol_handler_new`/et al. Root cause was
   upstream one directory: `net/sctp.c` uses `IPPROTO_SCTP`, which MSYS2
