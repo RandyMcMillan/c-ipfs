@@ -48,6 +48,13 @@ lsquic all ship upstream Windows support. The blocker is first-party code:
 
 ## Probe wall log (one entry per probe cycle; newest last)
 
+- Wall #10 (cycle 11): LMDB — `mdb.c` calls
+  `pthread_mutexattr_setrobust`/`pthread_mutex_consistent` under
+  `MDB_USE_ROBUST` (default on), which MSYS2/cygwin headers do not
+  declare. LMDB's documented escape hatch is `-DMDB_USE_ROBUST=0`;
+  applied only on `MSYS*|CYGWIN*` in the root Makefile (other platforms
+  keep crash-safe robust lock tables). With this, c-libp2p AND lmdb
+  build; next walls expected in secp256k1 / c-libnostr / c-ipfs modules.
 - Wall #9 (cycle 10): c-libp2p's own test build died in
   `thirdparty/mbedtls` — `libmbedx509.so.0` cannot find `-lmbedcrypto`
   under MSYS2. Root cause: the parent exports `SHARED=true` (for
