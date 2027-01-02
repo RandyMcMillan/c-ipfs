@@ -1,12 +1,15 @@
 name: Windows Probe
 
 # Experimental: how far does the POSIX-only build get under the MSYS2
-# MSYS (cygwin-compat) toolchain on windows-latest? Dispatch-only — never
-# blocks a release. See docs/PLAN_WINDOWS.md. The job always succeeds;
-# the build-log artifact carries the verdict.
+# MSYS (cygwin-compat) toolchain on windows-latest? Dispatch + weekly cron
+# (drift detection) — never on push/PR/tag until Phase 1 is green, and
+# never blocks a release. See docs/PLAN_WINDOWS.md. The step exit code is
+# the verdict; the build-log artifact carries the details.
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1'   # Mondays 05:23 UTC — weekly drift check
 
 permissions:
   contents: read
