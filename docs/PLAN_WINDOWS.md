@@ -48,6 +48,15 @@ lsquic all ship upstream Windows support. The blocker is first-party code:
 
 ## Probe wall log (one entry per probe cycle; newest last)
 
+- Wall #9 (cycle 10): c-libp2p's own test build died in
+  `thirdparty/mbedtls` — `libmbedx509.so.0` cannot find `-lmbedcrypto`
+  under MSYS2. Root cause: the parent exports `SHARED=true` (for
+  c-libp2p's dylib) and the vendored mbedtls Makefile inherited it
+  (`all: shared static`) — but no consumer links the mbedtls shared
+  artifacts at all (c-ipfs/libp2p.a link the .o directly). Fix:
+  `make -C mbedtls all SHARED=` in thirdparty/Makefile. With this,
+  c-libp2p compiles completely under MSYS2; the wall moves to later
+  modules.
 - Wall #8 (cycle 9): `net/socket.c` — `SO_REUSEPORT` undeclared under
   MSYS2 (BSD/Linux-ism; cygwin headers lack it). Guarded with
   `#if defined(SO_REUSEPORT)` in c-libp2p (SO_REUSEADDR already covers
