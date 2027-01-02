@@ -342,7 +342,7 @@ int ipfs_bitswap_network_send_message(const struct BitswapContext* context, stru
 	// get a connection to the peer
 	if (peer->connection_type != CONNECTION_TYPE_CONNECTED || peer->sessionContext == NULL) {
 		libp2p_peer_connect(context->ipfsNode->dialer, peer, context->ipfsNode->peerstore, context->ipfsNode->repo->config->datastore, 10);
-		if (peer->connection_type != CONNECTION_TYPE_CONNECTED)
+		if (peer->connection_type != CONNECTION_TYPE_CONNECTED || peer->sessionContext == NULL)
 			return 0;
 	}
 	struct Stream* bitswap_stream = peer->sessionContext->bitswap_stream;
