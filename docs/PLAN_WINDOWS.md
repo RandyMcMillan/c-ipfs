@@ -48,6 +48,19 @@ lsquic all ship upstream Windows support. The blocker is first-party code:
 
 ## Probe wall log (one entry per probe cycle; newest last)
 
+- Wall #7 (cycle 8): c-libp2p link failed — undefined
+  `libp2p_stream_new`/`libp2p_protocol_handler_new`/et al. Root cause was
+  upstream one directory: `net/sctp.c` uses `IPPROTO_SCTP`, which MSYS2
+  headers do not define, and the compile error halted the whole `net/`
+  build (make stops at sctp.o; protocol.o/stream.o/etc. never compiled).
+  Fixed in c-libp2p: guard the body with `#if defined(IPPROTO_SCTP)` and
+  stub `-1` (no in-tree callers).
+- Wall #6 (cycle 7): lws built to 89/126 then `wol.c` failed —
+  `ETHER_ADDR_LEN` undeclared. MSYS2 is POSIX-compat (not `_WIN32`) and
+  its headers don't define it. Fork fix: default `ETHER_ADDR_LEN` to 6 in
+  `include/libwebsockets.h` when the platform blocks leave it undefined.
+  With walls #4/#5 in place this was the last lws wall: lws now builds
+  completely under MSYS2.
 - Wall #5 (cycle 6): all OpenSSL symbol probes read "absent"
   (`RSA_set0_key`, `X509_VERIFY_PARAM_set1_host`, …) so lws-genrsa.c took
   its OpenSSL-1.0-era code path and failed on OpenSSL 3.x's opaque `RSA`.

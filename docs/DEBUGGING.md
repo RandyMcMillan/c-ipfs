@@ -14,6 +14,12 @@ The full-tree ASan build has two traps:
    the c-libp2p DYLIB link (`_asan.module_ctor` undefined — the plain `gcc
    -dynamiclib` rule lacks the flag) and at `ar` if you override
    LINKER_FLAGS (it carries the sibling archives).
+   Passing `CC=...` on the command line does NOT rebuild up-to-date
+   objects — `make` sees them as fresh and silently links plain objects
+   into your "ASan" binary. Verify with `nm core/*.o | grep -c asan`
+   (expect hundreds), not with exit codes or the binary's size. To
+   instrument a warm tree: `find <module dirs> -name '*.o' -delete` first,
+   then build with `CC=...`.
 2. Working recipe:
    ```bash
    ASC='gcc -fsanitize=address -fno-omit-frame-pointer'
