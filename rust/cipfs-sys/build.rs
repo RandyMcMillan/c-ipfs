@@ -10,7 +10,7 @@ use std::process::Command;
 
 /// The release whose libipfs.a this crate version links by default.
 /// Bumped alongside crate releases.
-const LIBIPFS_RELEASE: &str = "0.7.0";
+const LIBIPFS_RELEASE: &str = "0.7.1";
 
 fn download_pinned_archive() -> PathBuf {
     // Branch on the cargo --target, not the build script's host (env::consts):
