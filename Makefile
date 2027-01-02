@@ -326,7 +326,7 @@ libwebsockets: boringssl
 			-DLWS_OPENSSL_INCLUDE_DIRS=$(CURDIR)/boringssl/include \
 			-DLWS_OPENSSL_LIBRARIES="$(CURDIR)/boringssl/build-c-ipfs/libssl.a;$(CURDIR)/boringssl/build-c-ipfs/libcrypto.a" \
 			-DLWS_WITH_SHARED=OFF -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
-			-DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
+			-DLWS_WITH_GENCRYPTO=OFF -DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
 		cmake --build libwebsockets/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
 else
@@ -358,7 +358,7 @@ libwebsockets:
 			-DLWS_OPENSSL_INCLUDE_DIRS="$$SSL_INC" \
 			-DLWS_OPENSSL_LIBRARIES="$$SSL_LIBS" \
 			-DLWS_WITH_SHARED=OFF -DLWS_WITHOUT_TESTAPPS=ON -DLWS_WITHOUT_TEST_SERVER=ON -DLWS_WITHOUT_TEST_CLIENT=ON -DLWS_WITHOUT_EXTENSIONS=ON \
-			-DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
+			-DLWS_WITH_GENCRYPTO=OFF -DCMAKE_BUILD_TYPE=Release -DLWS_STATIC_PIC=ON && \
 		cmake --build libwebsockets/build-c-ipfs -j$(shell sysctl -n hw.ncpu 2>/dev/null || echo 4); \
 	fi
 endif
