@@ -1,0 +1,90 @@
+name: MM/R Rendezvous
+
+# Dispatch + weekly: exercise the STANDING MM/R fleet (scripts/do-standing.sh,
+# pinned in test/mmr-fleet.env) from a GitHub runner over the public internet.
+# NO repo secrets are needed — the fleet's swarm (4001) and nostr relays
+# (7777) are public; runners dial OUT. Never on push/PR/tag; never blocks a
+# release. Hard gates: version, swarm connect+identify, nostr relay matrix.
+# The cross-WAN bitswap cat is REPORT-ONLY until the WAN bitswap bug is fixed
+# (tracked: test_bitswap_retrieve_file_remote class, reproduced 2027-01-02 via
+# the standing fleet — LAN bitswap is byte-exact, WAN fetch fails with the
+# block provably present on a connected peer).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 6 * * 1'   # Mondays 06:41 UTC, after the windows probe window
+
+permissions:
+  contents: read
+
+jobs:
+  rendezvous:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955
+
+      - name: Read pinned fleet
+        run: cat test/mmr-fleet.env >> "$GITHUB_ENV"
+
+      - name: Install released c-ipfs
+        run: |
+          set -e
+          ver="${MMR_STANDING_VERSION:?}"
+          curl -fsSL -o rel.tar.gz \
+            "https://github.com/RandyMcMillan/c-ipfs/releases/download/v${ver}/c-ipfs_${ver}_linux_amd64.tar.gz"
+          tar xzf rel.tar.gz
+          echo "$PWD/c-ipfs_${ver}_linux_amd64/bin" >> "$GITHUB_PATH"
+
+      - name: Init node and dial the fleet
+        run: |
+          set -e
+          export IPFS_PATH="$PWD/.rendezvous-repo"
+          c-ipfs init
+          nohup c-ipfs daemon > daemon.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS -X POST http://127.0.0.1:5011/api/v0/id >/dev/null 2>&1 && break
+            sleep 2
+          done
+          IFS=',' read -ra PEERS <<< "$MMR_STANDING_PEERS"
+          ok=0
+          for p in "${PEERS[@]}"; do
+            if curl -fsS -X POST "http://127.0.0.1:5011/api/v0/swarm/connect?arg=$p" >/dev/null; then
+              echo "connected: $p"; ok=$((ok+1))
+            else
+              echo "FAIL connect: $p"
+            fi
+          done
+          [ "$ok" -eq "${#PEERS[@]}" ] || { echo "not all peers connected"; exit 1; }
+
+      - name: Nostr relay matrix (hard gate)
+        run: |
+          set -e
+          IFS=',' read -ra RELAYS <<< "$MMR_STANDING_RELAYS"
+          sk=$(openssl rand -hex 32)
+          msg="rendezvous-$GITHUB_RUN_ID-$RANDOM"
+          pub=$(c-ipfs nostr note --seckey "$sk" --content "$msg" --tag t=c-ipfs-ops \
+                  $(for r in "${RELAYS[@]}"; do printf -- '--relay %s ' "$r"; done) 2>/dev/null \
+                | python3 -c 'import sys,json; print(json.load(sys.stdin)["pubkey"])')
+          [ -n "$pub" ] || { echo "publish produced no event"; exit 1; }
+          sleep 4
+          for r in "${RELAYS[@]}"; do
+            n=$(c-ipfs nostr req --limit 5 --relay "$r" 2>/dev/null | grep -c "$msg" || true)
+            echo "$r : $n"
+            [ "$n" -ge 1 ] || { echo "FAIL relay readback $r"; exit 1; }
+          done
+          echo "relay matrix PASS (${#RELAYS[@]}/${#RELAYS[@]})"
+
+      - name: Cross-WAN bitswap (report-only until WAN bitswap is fixed)
+        continue-on-error: true
+        run: |
+          IFS=',' read -ra PEERS <<< "$MMR_STANDING_PEERS"
+          sha=$(curl -fsS --max-time 120 -X POST \
+            "http://127.0.0.1:5011/api/v0/cat?arg=$MMR_STANDING_CID" | sha256sum | awk '{print $1}')
+          echo "fetched sha256: $sha (known-good content pinned on the fleet)"
+          if [ "$sha" = "ca298e1e75a335666fa4bd526e6ea38575a090469567714bc44b5784513cf4de" ]; then
+            echo "WAN bitswap PASS"
+          else
+            echo "WAN bitswap FAIL (known bug — report-only, see workflow header)"
+          fi
