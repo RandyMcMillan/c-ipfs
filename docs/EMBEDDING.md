@@ -93,3 +93,58 @@ C/FFI ↔ WASM capability and limit matrix.
 - **Multipart and NDJSON HTTP consumers:** `/api/v0/pubsub/pub` accepts
   raw request bodies as well as multipart; `/api/v0/pubsub/sub` emits
   strict NDJSON with no bare-newline keepalives (fixed in v0.4.23).
+
+## C# / P/Invoke (downstream scope)
+
+Downstream C# FFI is a **supported consumption pattern** — the first
+known consumer is rsafier's C# project. The C# binding itself is
+**downstream scope**: no C# code, projects, or CI live in this repo.
+This repo owns the native contract that makes P/Invoke possible; the
+consumer owns the binding and its tests.
+
+### The contract we guarantee
+
+- **Shared library per platform** (the P/Invoke target): `libipfs.so`
+  (Linux), `libipfs.dylib` (macOS). The Windows DLL tracks
+  `docs/PLAN_WINDOWS.md` — Phase 1 ships an MSYS-runtime DLL that needs
+  `msys-2.0.dll` alongside; the clean native DLL is Phase 2.
+- **Plain C ABI** (`extern "C"`): scalar handles (`uint64_t`), no
+  by-value structs, no varargs, strings as NUL-terminated `char*`
+  released through `ipfs_ffi_free_string` / `ipfs_ffi_free_buffer` —
+  never let .NET own that memory.
+- **Per-thread errors**: `ipfs_ffi_last_error()` is read on the calling
+  thread immediately after a failing call.
+
+### Minimal P/Invoke shape
+
+`[DllImport("ipfs", ...)]` resolves to `libipfs.so` on Linux,
+`libipfs.dylib` on macOS, `ipfs.dll` on Windows:
+
+```csharp
+[DllImport("ipfs", EntryPoint = "ipfs_ffi_version")]
+private static extern IntPtr Version();
+
+[DllImport("ipfs", EntryPoint = "ipfs_ffi_free_string")]
+private static extern void FreeString(IntPtr s);
+```
+
+### What we verify vs. what downstream verifies
+
+- **Here:** the release embed gate extracts every archive, compiles a
+  consumer against the shipped headers, **shared-links** it, and runs
+  it — the mechanical contract P/Invoke depends on. Any C#-breaking ABI
+  change must fail that gate (extend it when the shared target lands).
+- **Downstream:** the C# binding and its smoke tests live in the
+  consumer's repository. Bugs that only manifest through C# marshalling
+  are downstream bugs until proven to violate the contract above — at
+  which point they are ABI bugs here.
+
+### Readiness status (queued, gated)
+
+- `-fPIC` tree-wide + a `libipfs-shared` make target (rsafier's
+  `df46057`, to be cherry-picked with attribution) — lands behind the
+  heap-corruption gate.
+- Thread-local `last_error` — today it is a single global slot, which
+  is wrong for concurrent async P/Invoke callers.
+- `IPFS_FFI_API` export macro in `include/ipfs/ffi/ffi.h` — required
+  for a Windows DLL to export symbols at all.
