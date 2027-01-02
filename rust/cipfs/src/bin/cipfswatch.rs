@@ -398,7 +398,10 @@ mod tests {
     fn symlinked_gitignore_is_honored() {
         let root = tmp("symlink");
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink(".gitignore", root.join(".ipfsignore")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(".gitignore", root.join(".ipfsignore")).unwrap();
         std::fs::write(root.join("a.tmp"), "x").unwrap();
         std::fs::write(root.join("a.txt"), "x").unwrap();
         let got = scan(&std::fs::canonicalize(&root).unwrap(), false);

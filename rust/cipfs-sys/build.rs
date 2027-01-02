@@ -13,13 +13,22 @@ use std::process::Command;
 const LIBIPFS_RELEASE: &str = "0.7.0";
 
 fn download_pinned_archive() -> PathBuf {
-    let asset = match (env::consts::OS, env::consts::ARCH) {
+    // Branch on the cargo --target, not the build script's host (env::consts):
+    // a macOS host checking for windows-msvc must not fetch the darwin asset.
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_else(|_| env::consts::OS.to_string());
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| env::consts::ARCH.to_string());
+    let asset = match (os.as_str(), arch.as_str()) {
         ("macos", "aarch64") => "darwin_arm64",
         ("macos", "x86_64") => "darwin_amd64",
         ("linux", "x86_64") => "linux_amd64",
         // published by the ubuntu-24.04-arm leg since 0.4.9; on older
         // pinned releases the download below 404s with a clear error
         ("linux", "aarch64") => "linux_arm64",
+        ("windows", "x86_64") => panic!(
+            "no prebuilt windows libipfs yet — the windows embed package lands \
+             with PLAN_WINDOWS.md Stage 4 (after Phase 1 green); until then set \
+             CIPFS_LIB_DIR to a dir with a locally built libipfs.a (make libipfs.a)"
+        ),
         (os, arch) => panic!(
             "no prebuilt libipfs.a for {os}/{arch} — set CIPFS_LIB_DIR to a \
              dir containing a locally built libipfs.a (make libipfs.a)"
@@ -121,8 +130,13 @@ fn main() {
     // Homebrew's libssl.3.dylib and dyld rejected it under hardened runtime
     // (Team-ID mismatch; caught by the Homebrew formula test). Emit the ssl
     // libs only when the archive actually needs them.
+    // Host-vs-target note: branch on CARGO_CFG_TARGET_OS (the cargo --target),
+    // NOT cfg!(target_os) — that evaluates for the build script's HOST, which
+    // emitted `framework=` directives for a windows-msvc cargo check from
+    // macOS ("library kind `framework` is only supported on Apple targets").
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let boringssl = is_boringssl_flavor(&search[0]);
-    if cfg!(target_os = "macos") {
+    if target_os == "macos" {
         // Homebrew's prefix is arch-dependent: /opt/homebrew (Apple Silicon)
         // vs /usr/local (Intel) — hardcoding the arm64 path broke the
         // macos-15-intel release leg ("ld: library 'ssl' not found",
@@ -157,6 +171,15 @@ fn main() {
         for f in ["SystemConfiguration", "CoreFoundation", "Security"] {
             println!("cargo:rustc-link-lib=framework={f}");
         }
+    } else if target_os == "windows" {
+        // No C++ runtime / glibc shim directives: the archive's C++ symbols
+        // resolve through the windows embed package (PLAN_WINDOWS.md Stage 4);
+        // msvc linking additionally waits for the shared-DLL import lib.
+        if !boringssl {
+            for l in ["ssl", "crypto"] {
+                println!("cargo:rustc-link-lib={l}");
+            }
+        }
     } else {
         if !boringssl {
             for l in ["ssl", "crypto"] {
@@ -164,7 +187,9 @@ fn main() {
             }
         }
         println!("cargo:rustc-link-lib=stdc++");
-        emit_glibc_isoc23_shim();
+        if target_os == "linux" {
+            emit_glibc_isoc23_shim();
+        }
     }
 }
 
