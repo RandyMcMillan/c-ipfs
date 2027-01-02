@@ -37,6 +37,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 RELAY_PID=""
 if [ "${NOSTR_RELAY:-}" = "" ]; then
     RELAY="ws://127.0.0.1:5577"
+    if nc -z 127.0.0.1 5577 2>/dev/null; then
+        fail "port 5577 already has a listener — a stale relay daemon? kill it first (lsof -nP -iTCP:5577 -sTCP:LISTEN)"
+    fi
     IPFS_PATH="$WORK/relay-repo" "$IPFS_BIN" init >/dev/null 2>&1
     python3 - "$WORK/relay-repo" <<'PY'
 import json, sys
@@ -103,7 +106,12 @@ for sid in $BASE_IDS; do
     publish_event --seckey "$KEY_HEX" --kind 39079 \
         --tag "slice=$sid" --tag "root=$BIN_SHA" --content "$b64" >/dev/null
     COUNT=$((COUNT + 1))
-    sleep 0.2
+    # pace the churn: the relay server has a pre-existing use-after-close
+    # race on rapid connect/publish/disconnect cycles (NULL fn-pointer call,
+    # relay service thread, reproduced 2026-12-31 with a 30-parallel burst).
+    # Sustained connections (xver gate) are unaffected; pacing sidesteps it
+    # until the relay teardown is fixed.
+    sleep 0.7
 done
 echo "published 1 manifest + $COUNT base-slice events (signed by $PUB_HEX)"
 
